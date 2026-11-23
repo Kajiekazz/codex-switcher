@@ -3,9 +3,10 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from codex_switcher.auto_switch import AutoSwitchMonitor
+from codex_switcher import model_access
 from codex_switcher.model_access import ModelAccessGuard, access_error
 from codex_switcher.quota import sanitize_usage
 from codex_switcher.quota_state import usage_state
@@ -97,10 +98,54 @@ class ModelAccessTests(unittest.TestCase):
         self.assertEqual(self.catalog.call_count, 1)
 
     def test_unlisted_and_explicitly_denied_models_are_blocked(self):
-        self.assertFalse(self.guard.check("one@example.com", ["astra"])["ok"])
+        self.assertEqual(self.guard.check("one@example.com", ["astra"])["state"], "model_not_listed")
         self.guard.cache.clear()
         self.catalog.return_value = {"luna": {"allowed": False}}
-        self.assertFalse(self.guard.check("one@example.com", ["luna"])["ok"])
+        self.assertEqual(self.guard.check("one@example.com", ["luna"])["state"], "model_access_denied")
+
+    def test_bundled_catalog_cannot_block_same_plan_resume_and_is_retried_quickly(self):
+        now = [1000.0]
+        guard = ModelAccessGuard(self.store, self.path, path=self.root / "other.json", clock=lambda: now[0])
+
+        def engine(*, cwd, env):
+            self.assertEqual(Path(env["CODEX_HOME"]), cwd)
+            session = Mock()
+            def request(*_args, **_kwargs):
+                if now[0] == 1000.0:
+                    return {"data": [{"model": "older-model"}]}
+                (cwd / "models_cache.json").write_text(json.dumps({
+                    "models": [{"slug": "astra"}], "fetched_at": "2026-11-23T13:00:00Z",
+                }), encoding="utf-8")
+                return {"data": [{"model": "astra"}]}
+            session.request.side_effect = request
+            context = Mock()
+            context.__enter__ = Mock(return_value=session)
+            context.__exit__ = Mock(return_value=False)
+            return context
+
+        with patch.object(model_access, "AppServerSession", side_effect=engine) as app_server:
+            result = guard.check("one@example.com", ["astra"], automatic=True, source_plan="free")
+            self.assertEqual((result["ok"], result["state"]), (True, "model_access_unknown"))
+            cross_plan = guard.check("one@example.com", ["astra"], automatic=True, source_plan="plus")
+            self.assertEqual((cross_plan["ok"], cross_plan["state"]), (False, "model_access_unknown"))
+            app_server.assert_called_once()
+            now[0] += 21
+            recovered = guard.check("one@example.com", ["astra"], automatic=True, source_plan="free")
+            self.assertEqual((recovered["ok"], recovered["state"]), (True, "catalog_only"))
+            self.assertEqual(app_server.call_count, 2)
+
+    def test_catalog_inherits_a_windows_proxy_when_only_no_proxy_is_set(self):
+        with patch.dict("os.environ", {"NO_PROXY": "localhost,127.0.0.1"}, clear=True), patch.object(
+            model_access.urllib_request, "getproxies_registry", return_value={"https": "http://127.0.0.1:1234"}, create=True
+        ) as system:
+            env = model_access._catalog_environment("isolated")
+            self.assertEqual(env["HTTPS_PROXY"], "http://127.0.0.1:1234")
+            self.assertEqual(env["NO_PROXY"], "localhost,127.0.0.1")
+            system.reset_mock()
+            with patch.dict("os.environ", {"https_proxy": "http://127.0.0.1:4321"}):
+                env = {key.lower(): value for key, value in model_access._catalog_environment("isolated").items()}
+            self.assertEqual(env["https_proxy"], "http://127.0.0.1:4321")
+            system.assert_not_called()
 
     def test_real_execution_allows_cross_plan_and_rejection_is_remembered(self):
         self.guard.observe("one@example.com", "luna", True)

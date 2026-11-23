@@ -8,6 +8,7 @@ import threading
 import time
 import sqlite3
 from contextlib import closing
+from urllib import request as urllib_request
 
 from . import config
 from .appserver import AppServerSession
@@ -37,15 +38,37 @@ def thread_models(thread_ids):
         return {}
 
 
+def _catalog_environment(folder):
+    env = dict(os.environ, CODEX_HOME=folder)
+    for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"):
+        env.pop(key, None)
+    # The app-server reads proxy variables. A NO_PROXY-only environment can
+    # hide the Windows proxy from urllib's usual getproxies() lookup.
+    proxies = urllib_request.getproxies_environment()
+    if not any(proxies.get(name) for name in ("https", "all")):
+        system_proxies = getattr(urllib_request, "getproxies_registry", lambda: {})()
+        if system_proxies.get("https"):
+            env["HTTPS_PROXY"] = system_proxies["https"]
+    return env
+
+
+def _matches_remote_catalog(root, models):
+    # model/list can succeed with bundled models after a failed network fetch.
+    # Only the remote fetch writes this cache in a newly created CODEX_HOME.
+    try:
+        snapshot = json.loads((root / "models_cache.json").read_text(encoding="utf-8"))
+        remote = {row["slug"] for row in snapshot["models"]}
+        return bool(snapshot["fetched_at"] and remote and remote == models.keys())
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def read_catalog(auth_bytes):
     # Never change the live auth file or borrow another account's cached catalog.
     with tempfile.TemporaryDirectory(prefix="switcher-models-") as folder:
         root = Path(folder)
         (root / "auth.json").write_bytes(auth_bytes)
-        env = dict(os.environ, CODEX_HOME=folder)
-        for key in ("OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"):
-            env.pop(key, None)
-        with AppServerSession(cwd=root, env=env) as session:
+        with AppServerSession(cwd=root, env=_catalog_environment(folder)) as session:
             session.initialize(timeout=12)
             models, cursor = {}, None
             for _ in range(8):
@@ -60,7 +83,7 @@ def read_catalog(auth_bytes):
                         models[name] = {"allowed": row.get("allowed") if type(row.get("allowed")) is bool else None}
                 cursor = reply.get("nextCursor")
                 if not cursor:
-                    return models
+                    return models if _matches_remote_catalog(root, models) else None
             raise ValueError("incomplete_catalog")
 
 
@@ -137,25 +160,28 @@ class ModelAccessGuard:
                        self.clock() - float(observed[model].get("at") or 0) < 1800 for model in models):
                     return {"ok": True, "state": "confirmed_by_execution"}
                 cached = self.cache.get(signature)
-            if (not cached or self.clock() - cached[0] > 300) and probe:
+            cache_fresh = cached is not None and self.clock() - cached[0] <= (20 if cached[1] is None else 300)
+            if not cache_fresh and probe:
                 try:
                     catalog = self.catalog(raw)
                 except Exception:
                     catalog = None
                 with self.lock:
                     self.cache[signature] = (self.clock(), catalog)
-            elif cached and self.clock() - cached[0] <= 300:
+            elif cache_fresh:
                 catalog = cached[1]
             else:
                 catalog = None
             if catalog is not None:
                 for model in models:
-                    if model not in catalog or catalog[model].get("allowed") is False:
+                    if model not in catalog:
                         return {"ok": False, "state": "model_not_listed", "model": model,
-                                "message": "该账号的模型目录未提供此模型，已暂缓自动续跑；请在 Codex 中确认模型权限"}
-            # Explicit server permission can establish availability; mere
-            # catalog presence may be a bundled fallback. Team members and
-            # workspaces never inherit entitlement from a matching plan name.
+                                "message": f"该账号的官方模型目录未列出 {model}，已暂缓续跑"}
+                    if catalog[model].get("allowed") is False:
+                        return {"ok": False, "state": "model_access_denied", "model": model,
+                                "message": f"该账号的官方目录明确标记 {model} 不可用，已暂缓续跑"}
+            # Catalog presence alone doesn't establish entitlement. Team
+            # members and workspaces never inherit it from a matching plan.
             if catalog is not None and all(catalog[model].get("allowed") is True for model in models):
                 return {"ok": True, "state": "confirmed_by_catalog"}
             workspace_plan = is_team_plan(target_plan)
