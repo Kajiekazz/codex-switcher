@@ -168,6 +168,20 @@ class ConsumeResetCreditTests(unittest.TestCase):
             result = quota.consume_reset_credit(_auth(), "credit", "req")
         self.assertEqual(result["error"], "consume_failed")
 
+    def test_nested_server_rejection_retains_business_reason(self):
+        capture = _Capture({"detail": {"code": "nothing_to_reset", "message": "upstream details"}}, status=400)
+        with mock.patch.object(quota.urllib.request, "urlopen", capture):
+            result = quota.consume_reset_credit(_auth(), "credit", "req")
+        self.assertEqual(result["error"], "nothing_to_reset")
+        self.assertEqual(result["status_code"], 400)
+
+    def test_timeout_during_redemption_leaves_result_unconfirmed(self):
+        with mock.patch.object(quota.urllib.request, "urlopen", side_effect=TimeoutError) as send:
+            result = quota.consume_reset_credit(_auth(), "credit", "req")
+        self.assertEqual(result["error"], "consume_unconfirmed")
+        self.assertEqual(result["cause"], "timeout")
+        send.assert_called_once()
+
     def test_missing_arguments_are_rejected_before_any_request(self):
         capture = _Capture({})
         with mock.patch.object(quota.urllib.request, "urlopen", capture):
@@ -231,6 +245,7 @@ class QuotaServiceConsumeTests(unittest.TestCase):
         ), mock.patch.object(quota, "consume_reset_credit") as consume:
             result = service.consume_reset(email="user@example.com")
         self.assertEqual(result["error"], "no_credit")
+        self.assertEqual(result["phase"], "inventory")
         consume.assert_not_called()
 
     def test_missing_auth_is_reported(self):

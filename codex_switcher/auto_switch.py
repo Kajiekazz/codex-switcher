@@ -975,6 +975,9 @@ class AutoSwitchMonitor:
                 email=current_email,
                 error=error,
                 message=result.get("message"),
+                phase=result.get("phase"),
+                status_code=result.get("status_code"),
+                upstream_code=result.get("upstream_code"),
             )
             with self._lock:
                 self._last_reset = self._identity_fields({

@@ -127,6 +127,8 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 
 `/api/quota/reset` 可选 `profile_id`、唯一 `email`、`credit_id`；不传时使用当前账号并选择最早到期的可用券。成功后尝试刷新额度，响应含 `result`、`quota` 和独立的 `auto_resume` 结果。当前账号额度可用时尝试恢复已标记的额度中断会话；其他账号返回 `not_current_account`。恢复失败不改变已完成的用券结果。手动消费不要求启用自动用券，也不应用其自动策略阈值。
 
+失败时，响应顶层 `error` 和 `message` 可直接用于展示。`result.phase` 区分授权、查券和提交兑换。返回 `consume_unconfirmed` 时，先刷新券数和额度确认实际结果，再决定是否重试。
+
 上游查询路径默认 `/backend-api/wham/rate-limit-reset-credits`，消费路径追加 `/consume`。消费使用 `credit_id` 和程序生成的幂等 UUID `redeem_request_id`；本地接口不接受自定义幂等 ID。上游错误可能包括 `nothing_to_reset`、`no_credit`、`already_redeemed`。
 
 `/api/switch` 的结果同时返回 `previous_profile_id` 和 `target_profile_id`；省略 `restart_desktop` 时使用服务配置，明确布尔值可覆盖本次行为。凭据切换成功但重启失败时，响应仍可能成功，应检查 `switch.desktop_restart`。`switch.auto_resume` 返回切号后的续跑结果：`job` 表示已提交任务，`skipped` 说明未启动原因，`ok:false` 表示续跑失败；这些结果不改变已完成的账号切换。

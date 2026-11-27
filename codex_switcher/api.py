@@ -915,11 +915,18 @@ def make_handler(
                                 recovery = notify(redeemed_ref, result, fresh)
                             except Exception:
                                 recovery = {"ok": False, "error": "resume_callback_failed"}
+                    response = {"ok": bool(result.get("ok")), "result": result, "quota": fresh, "auto_resume": recovery}
+                    if not response["ok"]:
+                        response["error"] = result.get("error") or "reset_failed"
+                        response["message"] = result.get("message") or "使用重置券失败。"
+                        # Record only normalized codes. Upstream bodies can contain private data.
+                        diagnostics = {key: result[key] for key in ("phase", "status_code", "upstream_code", "cause")
+                                       if result.get(key) is not None}
+                        sys.stderr.write("[quota-reset] " + json.dumps({"error": response["error"], **diagnostics}) + "\n")
                     _send_json(
                         self,
-                        200 if result.get("ok") else 400,
-                        {"ok": bool(result.get("ok")), "result": result, "quota": fresh,
-                         "auto_resume": recovery},
+                        200 if response["ok"] else 400,
+                        response,
                     )
                     return
                 if path == "/api/settings":

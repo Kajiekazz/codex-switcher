@@ -917,6 +917,22 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(body["error"], "confirmation_required")
         consume.assert_not_called()
 
+    def test_manual_reset_exposes_error_to_dashboard_and_logs_codes_without_upstream_body(self):
+        upstream = {"ok": False, "error": "nothing_to_reset", "message": "当前用量还不需要重置。",
+                    "phase": "consume", "status_code": 400, "upstream_code": "nothing_to_reset",
+                    "detail": "private upstream diagnostic"}
+        with mock.patch.object(self.quota_service, "consume_reset", create=True, return_value=upstream), \
+                mock.patch("codex_switcher.api.sys.stderr") as log:
+            status, _, body = self.request("POST", "/api/quota/reset", {"confirm": True})
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], upstream["error"])
+        self.assertEqual(body["message"], upstream["message"])
+        recorded = [call.args[0] for call in log.write.call_args_list if call.args[0].startswith("[quota-reset] ")]
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(json.loads(recorded[0].removeprefix("[quota-reset] ")), {
+            "error": "nothing_to_reset", "phase": "consume", "status_code": 400, "upstream_code": "nothing_to_reset",
+        })
+
     def test_manual_reset_returns_recovery_separately_from_redemption_success(self):
         with mock.patch.object(self.quota_service, "consume_reset", create=True,
                                return_value={"ok": True, "windows_reset": 2}), mock.patch.object(

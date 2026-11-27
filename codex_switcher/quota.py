@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import threading
 import time
 import urllib.error
@@ -395,11 +396,22 @@ def consume_reset_credit(
         body={"credit_id": credit_id, "redeem_request_id": redeem_request_id},
         timeout=timeout,
     )
+    if status_code == 0 or status_code >= 500 or (error is not None and 200 <= status_code < 300):
+        return _error("consume_unconfirmed", "未能确认重置券是否已消耗，请先刷新额度和券数再决定是否重试。",
+                      status_code=status_code or None, cause=(error or {}).get("error"))
     if error is not None:
         return error
     assert payload is not None
     code = payload.get("code")
-    if code != "reset":
+    if not isinstance(code, str):
+        # HTTP errors may wrap the business code under detail or error.
+        for key in ("detail", "error"):
+            wrapper = payload.get(key)
+            if isinstance(wrapper, dict) and isinstance(wrapper.get("code"), str):
+                code = wrapper["code"]
+                break
+    code = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else None
+    if code != "reset" or not 200 <= status_code < 300:
         known = {"nothing_to_reset", "no_credit", "already_redeemed"}
         if code in known:
             error_code = code
@@ -792,26 +804,26 @@ class QuotaService:
         try:
             auth_bytes = self.auth_bytes_for(email)
         except ValueError as exc:
-            return _error(getattr(exc, "code", "identity_conflict"), str(exc))
+            return _error(getattr(exc, "code", "identity_conflict"), str(exc), phase="authorization")
         if not auth_bytes:
-            return _error("no_auth_file", "没有可用的 auth 数据。")
+            return _error("no_auth_file", "没有可用的 auth 数据。", phase="authorization")
 
         if not credit_id:
             try:
                 listing = fetch_reset_credits(auth_bytes)
-            except Exception as exc:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 return _error(
-                    "request_failed", "重置券查询失败。", detail=str(exc)[:200]
+                    "request_failed", "重置券查询失败。", phase="inventory"
                 )
             if not listing.get("ok"):
-                return listing
+                return {**listing, "phase": "inventory", "message": "查券失败：" + (listing.get("message") or "无法获取重置券。")}
             available = [
                 item
                 for item in (listing.get("credits") or [])
                 if item.get("status") == "available" and item.get("id")
             ]
             if not available:
-                return _error("no_credit", "账号没有可用的重置券。")
+                return _error("no_credit", "账号没有可用的重置券。", phase="inventory")
             # Spend the credit that expires first so nothing rots unused.
             available.sort(key=lambda item: item.get("expires_at") or "~")
             credit_id = available[0]["id"]
@@ -820,6 +832,7 @@ class QuotaService:
             redeem_request_id = str(uuid.uuid4())
 
         result = consume_reset_credit(auth_bytes, credit_id, redeem_request_id)
+        result["phase"] = "consume"
         state = read_auth_state_bytes(auth_bytes)
         result["email"] = state.get("email")
         result["profile_id"] = state.get("profile_id")
