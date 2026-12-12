@@ -1089,6 +1089,31 @@ class ApiTests(unittest.TestCase):
         with response:
             self.assertNotIn("Access-Control-Allow-Origin", response.headers)
 
+    def test_credentials_return_current_totp_and_refresh_without_disclosing_the_seed(self):
+        email = "saved@example.com"
+        self.store.upsert({"email": email, "password": "fixture-password", "totp": "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"})
+        self.store.upsert({"email": "no-seed@example.com"})
+        self.store.upsert({"email": "bad-seed@example.com", "totp": "A"})
+        path = "/api/accounts/credentials"
+        headers = {"Origin": self.base}
+        with mock.patch("codex_switcher.api.time.time", return_value=59.9):
+            status, _, result = self.request("POST", path, {"email": email}, headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(result["verification"], {"code": "287082", "expires_at": 60})
+        with mock.patch("codex_switcher.api.time.time", return_value=60.0):
+            status, response_headers, result = self.request("POST", path, {"email": email, "code_only": True}, headers=headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(response_headers["Cache-Control"], "no-store")
+        self.assertNotIn("Access-Control-Allow-Origin", response_headers)
+        self.assertNotIn("credentials", result)
+        self.assertEqual(result["verification"]["expires_at"], 90)
+        self.assertNotEqual(result["verification"]["code"], "287082")
+        for address, verification in (("no-seed@example.com", None), ("bad-seed@example.com", {"error": "invalid_totp"})):
+            status, _, result = self.request("POST", path, {"email": address}, headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(result["verification"], verification)
+            self.assertIn("credentials", result)
+
     def test_account_crud_and_metadata(self):
         status, _, body = self.request(
             "POST",

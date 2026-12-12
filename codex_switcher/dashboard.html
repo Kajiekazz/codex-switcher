@@ -459,10 +459,14 @@
   .credential-fields { margin: 0; }
   .credential-fields dt { font-size: 11px; color: var(--muted-fg); margin-bottom: 6px; }
   .credential-fields dd {
-    margin: 0 0 12px; padding: 8px 10px; border-radius: 10px;
+    margin: 0 0 12px; padding: 6px 8px 6px 10px; border-radius: 10px;
     border: 1px solid var(--border); background: var(--surface);
-    font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
   }
+  .credential-value { font-family: monospace; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+  .credential-fields button { flex-shrink: 0; }
+  #credentialCode { font-size: 20px; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+  #credentialCodeTime { margin-left: 6px; }
   .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
   .field > label { font-size: 11px; color: var(--muted-fg); }
   .field input {
@@ -995,12 +999,20 @@
     <h3 id="credentialsTitle">账号凭证</h3>
     <button id="credentialsClose" class="btn ghost small" type="button" autofocus>关闭</button>
   </div>
+  <div id="credentialFields" hidden>
+    <dl class="credential-fields">
+      <dt>邮箱</dt>
+      <dd><span id="credentialEmail" class="credential-value"></span><button class="btn ghost small" type="button" data-copy-credential="Email" aria-label="复制邮箱">复制</button></dd>
+      <dt>密码</dt>
+      <dd><span id="credentialPassword" class="credential-value"></span><button class="btn ghost small" type="button" data-copy-credential="Password" aria-label="复制密码">复制</button></dd>
+      <dt>2FA 验证码 <span id="credentialCodeTime"></span></dt>
+      <dd><span id="credentialCode" class="credential-value"></span><button class="btn ghost small" type="button" data-copy-credential="Code">复制验证码</button></dd>
+      <dt>TOTP 密钥</dt>
+      <dd><span id="credentialTotp" class="credential-value"></span><button class="btn ghost small" type="button" data-copy-credential="Totp" aria-label="复制 TOTP 密钥">复制</button></dd>
+    </dl>
+    <button class="btn small" type="button" data-copy-credential="All">一键复制凭证</button>
+  </div>
   <p id="credentialsStatus" class="msg" role="status"></p>
-  <dl id="credentialFields" class="credential-fields" hidden>
-    <dt>邮箱</dt><dd id="credentialEmail"></dd>
-    <dt>密码</dt><dd id="credentialPassword"></dd>
-    <dt>TOTP 密钥</dt><dd id="credentialTotp"></dd>
-  </dl>
 </dialog>
 
 <div class="modal-backdrop" id="loginModal" aria-hidden="true">
@@ -2148,14 +2160,96 @@
   }
 
   let credentialsRequest = null;
+  let credentialCodeTimer = null;
+  let credentialCodeExpiresAt = 0;
+  let credentialCopyButtons;
+
   function closeCredentialsDialog() {
     if (credentialsRequest) credentialsRequest.abort();
     credentialsRequest = null;
+    clearTimeout(credentialCodeTimer);
+    credentialCodeExpiresAt = 0;
     $("#credentialFields").hidden = true;
-    for (const id of ["#credentialEmail", "#credentialPassword", "#credentialTotp", "#credentialsStatus"]) {
+    for (const id of ["#credentialEmail", "#credentialPassword", "#credentialTotp", "#credentialCode", "#credentialCodeTime", "#credentialsStatus"]) {
       $(id).textContent = "";
     }
+    for (const button of Object.values(credentialCopyButtons)) button.disabled = true;
     $("#credentialsDialog").close();
+  }
+
+  async function readCredentials(email, request, codeOnly = false) {
+    const response = await fetch("/api/accounts/credentials", {
+      method: "POST",
+      mode: "same-origin",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, code_only: codeOnly }),
+      signal: request.signal,
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || "无法读取保存的凭证。");
+    return data;
+  }
+
+  function showCredentialCode(verification, email, request) {
+    if (credentialsRequest !== request) return;
+    const code = $("#credentialCode");
+    const time = $("#credentialCodeTime");
+    const copy = credentialCopyButtons.Code;
+    credentialCodeExpiresAt = 0;
+    copy.disabled = true;
+    time.textContent = "";
+    if (!verification?.code) {
+      code.textContent = verification?.error ? "TOTP 密钥无效" : "未保存 TOTP 密钥";
+      return;
+    }
+    const expiresAt = verification.expires_at * 1000;
+    const update = async () => {
+      if (credentialsRequest !== request) return;
+      const remaining = expiresAt - Date.now();
+      if (remaining > 0) {
+        credentialCodeExpiresAt = expiresAt;
+        code.textContent = verification.code;
+        time.textContent = Math.ceil(remaining / 1000) + " 秒后更新";
+        copy.disabled = false;
+        credentialCodeTimer = setTimeout(update, Math.min(1000, remaining));
+        return;
+      }
+      credentialCodeExpiresAt = 0;
+      copy.disabled = true;
+      time.textContent = "";
+      code.textContent = "正在更新…";
+      try {
+        const data = await readCredentials(email, request, true);
+        showCredentialCode(data.verification, email, request);
+      } catch (_) {
+        if (credentialsRequest !== request) return;
+        code.textContent = "获取失败，正在重试…";
+        credentialCodeTimer = setTimeout(update, 5000);
+      }
+    };
+    update();
+  }
+
+  async function copyCredential(field) {
+    const request = credentialsRequest;
+    if (!request || credentialCopyButtons[field].disabled) return;
+    if (field === "Code" && Date.now() >= credentialCodeExpiresAt) return;
+    const value = name => $("#credential" + name).textContent;
+    const labels = { Email: "邮箱", Password: "密码", Totp: "TOTP 密钥" };
+    const text = field === "All" ? Object.keys(labels).filter(key => !credentialCopyButtons[key].disabled)
+      .map(key => labels[key] + "：" + value(key)).join("\n") : value(field);
+    const status = $("#credentialsStatus");
+    try {
+      await navigator.clipboard.writeText(text);
+      if (credentialsRequest !== request) return;
+      status.className = "msg ok";
+      status.textContent = field === "Code" ? "已复制 2FA 验证码" : "已复制";
+    } catch (_) {
+      if (credentialsRequest !== request) return;
+      status.className = "msg bad";
+      status.textContent = "剪贴板不可用，可选中文字手动复制。";
+    }
   }
 
   async function openCredentialsDialog(email) {
@@ -2167,31 +2261,25 @@
     dialog.showModal();
     const request = new AbortController();
     credentialsRequest = request;
-    const isCurrent = () => credentialsRequest === request && dialog.open;
     try {
-      const response = await fetch("/api/accounts/credentials", {
-        method: "POST",
-        mode: "same-origin",
-        cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-        signal: request.signal,
-      });
-      const data = await response.json();
-      if (!isCurrent()) return;
-      if (!response.ok || !data.credentials) throw new Error(data.message || "无法读取保存的凭证。");
+      const data = await readCredentials(email, request);
+      if (credentialsRequest !== request) return;
+      if (!data.credentials) throw new Error("无法读取保存的凭证。");
       const { password, totp } = data.credentials;
       $("#credentialEmail").textContent = email;
       $("#credentialPassword").textContent = password || "未保存";
       $("#credentialTotp").textContent = totp || "未保存";
+      credentialCopyButtons.Email.disabled = false;
+      credentialCopyButtons.Password.disabled = !password;
+      credentialCopyButtons.Totp.disabled = !totp;
+      credentialCopyButtons.All.disabled = false;
       $("#credentialFields").hidden = false;
       status.textContent = "";
+      showCredentialCode(data.verification, email, request);
     } catch (error) {
-      if (!isCurrent()) return;
+      if (credentialsRequest !== request) return;
       status.className = "msg bad";
       status.textContent = error.message || "无法读取保存的凭证。";
-    } finally {
-      if (credentialsRequest === request) credentialsRequest = null;
     }
   }
 
@@ -5793,6 +5881,12 @@
   $("#smsCancelBtn").addEventListener("click", () => cancelSms(""));
   $("#modalClose").addEventListener("click", closeAccountModal);
   $("#credentialsClose").addEventListener("click", closeCredentialsDialog);
+  credentialCopyButtons = Object.fromEntries(Array.from(
+    $("#credentialsDialog").querySelectorAll("[data-copy-credential]"), button => [button.dataset.copyCredential, button]
+  ));
+  for (const [field, button] of Object.entries(credentialCopyButtons)) {
+    button.addEventListener("click", () => copyCredential(field));
+  }
   $("#credentialsDialog").addEventListener("cancel", (event) => {
     event.preventDefault();
     closeCredentialsDialog();

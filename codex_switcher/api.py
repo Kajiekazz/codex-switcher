@@ -41,6 +41,8 @@ from .accounts import (
     parse_accounts,
     parse_priority,
     public_account,
+    totp_code,
+    totp_remaining,
 )
 from .auth_state import read_auth_state
 from .auto_switch import AutoSwitchMonitor
@@ -403,11 +405,21 @@ def make_handler(
                 if secret is None:
                     respond(404, ok=False, error="account_not_found", message="该账号已从账号池移除。")
                     return
-                credentials = {"email": email, "password": secret.get("password", ""), "totp": secret.get("totp", "")}
+                seed = secret.get("totp") or ""
+                payload = {"ok": True, "verification": None}
+                if body.get("code_only") is not True:
+                    payload["credentials"] = {"email": email, "password": secret.get("password", ""), "totp": seed}
+                if seed:
+                    now = time.time()
+                    try:
+                        payload["verification"] = {"code": totp_code(seed, at=now),
+                                                   "expires_at": int(now) + totp_remaining(at=now)}
+                    except ValueError:
+                        payload["verification"] = {"error": "invalid_totp"}
             except Exception:
                 respond(500, ok=False, error="credentials_unavailable", message="无法读取保存的凭证。")
                 return
-            respond(200, ok=True, credentials=credentials)
+            respond(200, **payload)
 
         def _stream_theme(self) -> None:
             """``GET /api/theme/events`` — long-lived SSE stream of theme state.
