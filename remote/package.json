@@ -1,0 +1,18 @@
+{
+  "name": "switcher-remote",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test server.test.mjs"
+  },
+  "dependencies": {
+    "@opentunnel/client": "0.6.1",
+    "effect": "4.1.0",
+    "qrcode-generator": "2.0.4"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

@@ -22,11 +22,11 @@ class Element {
   removeAttribute(name) { delete this[name]; }
   addEventListener(name, callback) { this.listeners[name] = callback; }
 }
-function harness(sessions) {
+function harness(sessions, lastAccounts = []) {
   const nodes = new Map(), calls = [];
   const $ = id => { if (!nodes.has(id)) nodes.set(id, new Element()); return nodes.get(id); };
   const context = vm.createContext({
-    $, el: (tag, text) => { const e = new Element(); e.textContent = text; return e; },
+    lastAccounts, $, el: (tag, text) => { const e = new Element(); e.textContent = text; return e; },
     refresh: async () => {}, setTimeout() {},
     api: async (url, options) => {
       const body = options && JSON.parse(options.body);
@@ -151,6 +151,73 @@ test('single-account import opens progress and attaches to its existing job', as
   assert.equal(h.ui.state().loginSessionId, 'one');
   assert.match(h.$('#importMsg').textContent, /账号已保存/);
   assert.equal(h.calls.filter(call => call.body).length, 1);
+});
+
+test('two waiting imports retain their own email and verification steps across refresh', async () => {
+  const a = { ...session('first', 'waiting_for_input'), needs_input: true, phase: 'manual_verification',
+    browser_step: 'email', message: '请在浏览器确认登录邮箱。' };
+  const b = { ...session('second', 'waiting_for_input'), needs_input: true, phase: 'manual_verification',
+    browser_step: 'email_verification' };
+  const unrelated = { ...session('other', 'success'), email: a.email };
+  const h = harness([unrelated, b, a]);
+  h.ui.openImportedLogins([a, b].map(s => ({ email: s.email, session: s })));
+  await settle();
+  const list = h.$('#loginBatchList');
+  assert.match(list.children[0].textContent, /待输入或确认邮箱/);
+  assert.match(list.children[1].textContent, /待邮箱验证/);
+  assert.match(h.$('#loginModalTitle').textContent, /0\/2 已完成.*2 待操作/);
+  assert.match(h.$('#loginModalMsg').textContent, /邮箱输入页/);
+  assert.doesNotMatch(h.$('#loginModalMsg').textContent, /使用密码登录/);
+  list.children[1].listeners.click();
+  await settle();
+  assert.match(h.$('#loginModalMsg').textContent, /使用密码登录/);
+  assert.equal(h.ui.state().loginSessionId, b.id);
+  assert.equal(h.calls.some(call => call.body), false);
+  h.ui.closeLoginModal();
+  assert.equal(list.children.length, 0);
+});
+
+test('a saved password highlights the manual choice even with an email code in progress', async () => {
+  const first = { ...session('first', 'waiting_for_input'), driver: 'playwright', needs_input: true,
+    challenge: { kind: 'email', length: 6, id: 'a' } };
+  const second = { ...first, id: 'second', email: 'second@example.com', challenge: { ...first.challenge, id: 'b' } };
+  const h = harness([first, second], [{ email: first.email.toUpperCase(), has_password: true },
+    { email: second.email, has_password: false }]);
+  h.ui.openImportedLogins([first, second].map(s => ({ email: s.email, session: s })));
+  await settle();
+  assert.match(h.$('#loginModalMsg').textContent, /优先.*使用密码登录/);
+  h.$('#loginVerificationCode').value = 'fixture';
+  await h.ui.refreshLoginModal();
+  assert.match(h.$('#loginModalManual').textContent, /选择密码登录/);
+  assert.equal(h.$('#loginModalManual').className, 'btn primary');
+  assert.equal(h.$('#loginVerificationCode').value, 'fixture');
+  assert.equal(h.$('#loginVerificationSubmit').disabled, false);
+  h.$('#loginBatchList').children[1].listeners.click();
+  await settle();
+  assert.doesNotMatch(h.$('#loginModalMsg').textContent, /优先/);
+  assert.equal(h.$('#loginModalManual').className, 'btn ghost');
+  assert.equal(h.$('#loginVerificationCode').value, '');
+  first.challenge = { kind: 'totp', length: 6, id: 'c' };
+  h.ui.openLoginModal(first.email, { session: first });
+  await settle();
+  assert.doesNotMatch(h.$('#loginModalMsg').textContent, /使用密码登录/);
+  assert.equal(h.$('#loginVerificationSubmit').className, 'btn primary');
+  assert.equal(h.calls.some(c => c.body), false);
+});
+
+test('legacy waiting sessions keep a precise manual label but never override the active step', async () => {
+  const a = { ...session('first', 'waiting_for_input'), phase: 'manual_verification',
+    message: '请输入邮箱验证码。请在当前浏览器完成验证。' };
+  const h = harness([a]);
+  h.ui.openLoginModal(a.email, {session: a});
+  await settle();
+  assert.match(h.$('#loginModalMsg').textContent, /邮箱验证/);
+  a.browser_step = 'email';
+  await h.ui.refreshLoginModal();
+  assert.match(h.$('#loginModalMsg').textContent, /邮箱输入页/);
+  a.status = 'success';
+  await h.ui.refreshLoginModal();
+  assert.doesNotMatch(h.$('#loginModalMsg').textContent, /邮箱输入页|待验证/);
 });
 
 test('batch import shows every account and viewing a row never starts a login', async () => {

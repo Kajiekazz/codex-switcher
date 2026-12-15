@@ -154,7 +154,8 @@ test('relative reset times stay anchored to the last reading and a passed deadli
   assert.equal(h.ui.resetMillis(win), null);
   assert.equal(h.ui.resetMoment(h.ui.resetMillis({ reset_at: 0 })), '重置时间未知');
   h.render(sample);
-  assert.match(withClass(h.account(), 'profile-note')[0].textContent, /已用尽，预计.*恢复/);
+  assert.match(withClass(h.account(), 'metric-reset')[0].textContent, /恢复/);
+  assert.equal(withClass(h.account(), 'metric-reset')[0].dataset.recovery, 'true');
   assert.equal(h.account().children[0].dataset.group, 'empty');
   h.advance(3600000);
   h.render(sample);
@@ -163,6 +164,33 @@ test('relative reset times stay anchored to the last reading and a passed deadli
   assert.match(h.account().textContent, /已到重置时间，待刷新/);
   assert.doesNotMatch(h.account().textContent, /预计.*恢复/);
   assert.equal(h.$('#statQuota5h').textContent, '0%');
+});
+
+test('remaining and credit sorting handle mixed plans, zero and missing values without reordering accounts', () => {
+  const h = harness();
+  const accounts = ['low','unknown','weekly','zero','disabled','best'].map((name, i) =>
+    ({ email: name + '@example.com', has_auth_snapshot: true, disabled: name === 'disabled', priority: 10 - i }));
+  const sample = (primary, secondary, credits) => ({
+    ok: true, allowed: true, fetched_at,
+    primary_window: primary === null ? null : {used_percent: primary},
+    secondary_window: {used_percent: secondary},
+    reset_credits: {known: credits !== null, available_count: credits, applicable_available_count: 0},
+  });
+  h.assign({lastAccounts:accounts, poolQuotas:{
+    'low@example.com':sample(1,80,4), 'weekly@example.com':sample(null,48,1),
+    'zero@example.com':sample(100,20,0), 'disabled@example.com':sample(0,0,null),
+    'best@example.com':sample(39,12,1),
+  }});
+  const original = JSON.stringify(accounts);
+  const groups = h.ui.poolGroups(accounts);
+  const order = key => {
+    h.ui.poolView.order = key;
+    return Array.from(h.ui.visiblePool(groups), g => g.account.email.split('@')[0]);
+  };
+  assert.deepEqual(order('remaining'), ['best','weekly','low','zero','unknown','disabled']);
+  assert.deepEqual(order('credits'), ['low','weekly','best','zero','unknown','disabled']);
+  assert.deepEqual(order('manual'), ['low','unknown','weekly','zero','disabled','best']);
+  assert.equal(JSON.stringify(accounts), original);
 });
 
 test('earliest recovery sorts separate workspaces by the last limiting window without mutating priorities', () => {
@@ -259,7 +287,8 @@ test('advanced account controls stay collapsed until requested and remain open a
   assert.equal(details().hidden, false);
   h.render({ ok: true, allowed: true, primary_window: { used_percent: 50 } });
   assert.equal(details().hidden, false);
-  assert.equal(toggle().textContent, '收起');
+  assert.equal(toggle().title, '收起');
+  assert.equal(toggle()['aria-expanded'], 'true');
   toggle().listeners.click();
   assert.equal(details().hidden, true);
   assert.equal(h.calls.length, 0);
@@ -609,7 +638,10 @@ test('temporary quota errors show the reason and retry delay in the account row'
   h.render({ ...quota({ known: true, available_count: 1 }), primary_window: { used_percent: 35 },
     retry_after_seconds: 30, refresh_error: { error: 'request_failed', message: '连接超时' } });
   assert.match(h.account().textContent, /剩余 65%.*网络请求失败：连接超时.*30 秒后自动重试/);
-  assert.doesNotMatch(h.account().textContent, /授权待更新|重新登录/);
+  assert.doesNotMatch(h.account().textContent, /授权待更新/);
+  const actions = withClass(h.account(), 'row-actions')[0];
+  assert.match(actions.textContent, /重试/);
+  assert.doesNotMatch(actions.textContent, /重新登录/);
 });
 
 test('unchanged account polling retains card nodes and updates relative times once per minute', () => {
@@ -633,7 +665,7 @@ test('quota and account identity changes invalidate retained cards immediately',
   h.setCurrentEmail('other@example.com');
   h.render(quota({ known: true, available_count: 0 }));
   assert.notEqual(h.account(), changed);
-  assert.equal(descendants(h.account()).find(node => node.textContent === '设为目标').disabled, false);
+  assert.equal(descendants(h.account()).find(node => node.textContent === '切换').disabled, false);
 });
 
 test('a failed drag save can restore an otherwise unchanged server order', () => {

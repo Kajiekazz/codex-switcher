@@ -47,10 +47,13 @@ from .accounts import (
 from .auth_state import read_auth_state
 from .auto_switch import AutoSwitchMonitor
 from .appserver import AppServerError
+from .task_workspace import TaskError
 from .desktop import DesktopClient, DesktopDisplayCache
 from .goal_resume import GoalResumeError, GoalResumeService
 from .login import LoginError, LoginManager
 from .onboarding import Onboarding
+from .remote_access import RemoteAccess
+from .remote_gate import LOCAL_ONLY, check_write, remote_json
 from .quota import QuotaService
 from .identity import is_team_plan, profile_ref
 from .store import AccountStore
@@ -106,6 +109,8 @@ THEME_BUS = _ThemeBus()
 
 
 def _cors_headers(handler: BaseHTTPRequestHandler) -> None:
+    if getattr(handler, "remote_request", False) is True:
+        return
     handler.send_header("Access-Control-Allow-Origin", "*")
     handler.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
     handler.send_header("Access-Control-Allow-Headers", "Content-Type")
@@ -113,6 +118,8 @@ def _cors_headers(handler: BaseHTTPRequestHandler) -> None:
 
 
 def _send_json(handler: BaseHTTPRequestHandler, status: int, payload: dict, *, cors: bool = True) -> None:
+    if getattr(handler, "remote_request", False) is True:
+        payload = remote_json(handler.path.split("?", 1)[0], payload)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
@@ -154,6 +161,8 @@ def _read_json(handler: BaseHTTPRequestHandler) -> dict:
         raise ValueError(f"invalid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("JSON body must be an object")
+    if getattr(handler, "remote_request", False) is True and not check_write(handler.path.split("?", 1)[0], data):
+        raise ValueError(LOCAL_ONLY)
     return data
 
 
@@ -285,7 +294,17 @@ def _login_overlay(login_manager: LoginManager, accounts=None) -> dict[str, dict
                             "purpose": session.get("purpose", "login"), "profile_id": session.get("profile_id")}
     for session in login_manager.active_map().values():
         email = session["email"].lower()
+        # The pool only needs a display hint. Keep challenge data in its
+        # individual login dialog, even for a batch with several open windows.
+        step = ""
+        if session["status"] == "waiting_for_input":
+            candidate = session.get("browser_step")
+            if candidate in ("email", "email_verification", "password", "verification", "external"):
+                step = candidate
+            if (session.get("challenge") or {}).get("kind") == "email":
+                step = "email_verification"
         overlay[email] = {
+            "browser_step": step,
             "state": session["status"],
             "session_id": session["id"],
             "device_code": session["device_code"],
@@ -379,7 +398,8 @@ def make_handler(
         def do_OPTIONS(self):  # noqa: N802
             self.send_response(204)
             path = self.path.split("?", 1)[0]
-            if path != ACCOUNT_CREDENTIALS_PATH and not path.startswith(ACCOUNT_TRASH_PATH):
+            if (path != ACCOUNT_CREDENTIALS_PATH and not path.startswith(ACCOUNT_TRASH_PATH)
+                    and not path.startswith(("/api/remote/", "/api/tasks/"))):
                 _cors_headers(self)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -395,11 +415,69 @@ def make_handler(
             return (ip_address(self.client_address[0]).is_loopback and host in local_hosts
                     and (origin == f"http://{host}" or (origin is None and not require_origin)))
 
+        def _task(self, path, query=None):
+            def send(status, data):
+                _send_json(self, status, data, cors=False)
+            write = self.command == "POST"
+            if ((getattr(self, "remote_request", False) is not True and not self._local_dashboard(require_origin=write))
+                    or self.headers.get("X-Switcher-Task") != "dashboard"
+                    or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+                return send(403, {"ok": False, "error": "dashboard_required"})
+            action = path.removeprefix("/api/tasks/")
+            try:
+                workspace = goal_resume.workspace
+                if write:
+                    if self.headers.get_content_type() != "application/json":
+                        return send(415, {"ok": False, "error": "json_required"})
+                    return send(200, workspace.write(action, _read_json(self)))
+                if action == "detail":
+                    return send(200, workspace.detail(query.get("thread_id", [""])[0]))
+                if action == "models":
+                    return send(200, workspace.models(force=query.get("force") == ["1"]))
+                return send(404, {"ok": False, "error": "not_found"})
+            except (TaskError, GoalResumeError) as exc:
+                return send(409, {"ok": False, "error": exc.code, "message": str(exc)})
+            except (AppServerError, OSError, ValueError, TypeError):
+                return send(503, {"ok": False, "error": "task_unavailable", "message": "未能确认操作结果，请刷新后核对。"})
+            except Exception:
+                return send(500, {"ok": False, "error": "internal_error", "message": "任务暂时不可用。"})
+
+        def _remote(self, path):
+            def send(status, **payload):
+                _send_json(self, status, payload, cors=False)
+
+            write = self.command == "POST"
+            if (not self._local_dashboard(require_origin=write)
+                    or self.headers.get("X-Switcher-Remote") != "dashboard"
+                    or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+                return send(403, ok=False, error="local_origin_required", message="请在本机管理远程访问。")
+            remote = self.server.remote_access
+            action = path.removeprefix("/api/remote/")
+            if not write and action in {"status", "details"}:
+                return send(200, ok=True, **remote.status(details=action == "details"))
+            if not write or action not in {"start", "stop", "approve", "revoke"}:
+                return send(404, ok=False, error="not_found")
+            if self.headers.get_content_type() != "application/json":
+                return send(415, ok=False, error="json_required")
+            try:
+                body = _read_json(self)
+                if body.get("confirm") is not True or not set(body) <= {"confirm", "minutes", "device_id"}:
+                    return send(400, ok=False, error="invalid_request", message="请在电脑上确认本次操作。")
+                if action == "start":
+                    state = remote.start(body.get("minutes", 480))
+                elif action == "stop":
+                    state = remote.stop()
+                else:
+                    state = remote.decide(body.get("device_id"), allow=action == "approve")
+            except ValueError:
+                return send(400, ok=False, error="invalid_request", message="请求已失效或参数不正确，请刷新后重试。")
+            return send(200, ok=True, **state)
+
         def _trash(self, action):
             def respond(status, **payload):
                 _send_json(self, status, payload, cors=False)
 
-            if not self._local_dashboard():
+            if not self._local_dashboard() and not getattr(self, "remote_request", False):
                 return respond(403, ok=False, error="local_origin_required", message="请从本机 Switcher 页面管理垃圾箱。")
             if action == "list":
                 return respond(200, ok=True, items=store.list_trash())
@@ -528,6 +606,10 @@ def make_handler(
             path = raw_path.split("?", 1)[0]
             query = parse_qs(raw_path.split("?", 1)[1]) if "?" in raw_path else {}
             try:
+                if path.startswith("/api/remote/"):
+                    return self._remote(path)
+                if path.startswith("/api/tasks/"):
+                    return self._task(path, query)
                 if path == ACCOUNT_CREDENTIALS_PATH:
                     _send_json(self, 405, {"ok": False, "error": "method_not_allowed"}, cors=False)
                     return
@@ -911,6 +993,10 @@ def make_handler(
         def do_POST(self):  # noqa: N802
             path = self.path.split("?", 1)[0]
             try:
+                if path.startswith("/api/remote/"):
+                    return self._remote(path)
+                if path.startswith("/api/tasks/"):
+                    return self._task(path)
                 if path in {ACCOUNT_TRASH_PATH + "/restore", ACCOUNT_TRASH_PATH + "/purge"}:
                     self._trash(path.rsplit("/", 1)[1])
                     return
@@ -2160,6 +2246,8 @@ def create_server(
         onboarding=onboarding,
         app_runtime=app_runtime,
     )
+    remote_access = RemoteAccess(handler)
+
     class QuotaHTTPServer(ThreadingHTTPServer):
         # Windows defaults to five pending connections. One dashboard load
         # plus an extension refresh already exceeds that when the CPU is busy.
@@ -2176,6 +2264,7 @@ def create_server(
             super().server_bind()
 
         def server_close(self):
+            remote_access.close()
             handler.desktop_display_cache.close()
             dispose_desktop = getattr(type(desktop_client), "dispose", None)
             if callable(dispose_desktop):
@@ -2211,6 +2300,7 @@ def create_server(
     server.auto_switch = auto_switch  # type: ignore[attr-defined]
     server.desktop_client = desktop_client  # type: ignore[attr-defined]
     server.goal_resume = goal_resume  # type: ignore[attr-defined]
+    server.remote_access = remote_access  # type: ignore[attr-defined]
     return server
 
 

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>远程访问 · Codex Switcher</title>
+<style>
+*{box-sizing:border-box}body{margin:0;display:grid;min-height:100dvh;place-items:center;background:#09090b;color:#fafafa;font:14px/1.65 system-ui,"Microsoft YaHei UI",sans-serif}
+main{margin:20px;width:min(420px,calc(100% - 40px));background:#1c1c20;border:1px solid #ffffff18;border-radius:20px;padding:28px}
+header{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:600;letter-spacing:-.3px}
+header b{background:#fafafa;font-size:12px;color:#18181b;padding:5px 7px;border-radius:9px}
+h1{font-size:21px;margin:26px 0 4px}p{margin:8px 0 0;color:#b6b6c1}
+strong{display:block;font:600 30px/1.4 Consolas,monospace;text-align:center;letter-spacing:.22em;padding:12px;background:#111114;border-radius:12px;margin-top:20px}
+strong:empty{display:none}
+</style>
+</head>
+<body>
+<main>
+  <header><b>CS</b> Codex Switcher</header>
+  <h1 id="title" role="status">正在连接电脑…</h1>
+  <p id="hint">正在验证远程访问链接。</p>
+  <strong id="code"></strong>
+</main>
+<script>
+(async () => {
+  const invite = location.hash.slice(1)
+  history.replaceState(null, "", "/")
+  const title = document.getElementById("title")
+  const hint = document.getElementById("hint")
+  const code = document.getElementById("code")
+  function denied(message) {
+    title.textContent = "无法连接"
+    hint.textContent = message
+    code.textContent = ""
+  }
+  async function send(path, body) {
+    const response = await fetch("/_switcher/" + path, {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body),
+      redirect:"error", cache:"no-store", signal:AbortSignal.timeout(8000),
+    })
+    return response.json()
+  }
+  try {
+    const hasLink = /^[A-Za-z0-9_-]{43}$/.test(invite)
+    let state = hasLink ? await send("pair", {invite}) : await send("check", {})
+    if (state.state === "pending") {
+      title.textContent = "请在电脑上允许访问"
+      hint.textContent = "打开 Switcher 右上角的「远程访问」，核对数字后点「允许」。请求在两分钟内有效。"
+      code.textContent = state.code || ""
+    }
+    const end = Date.now() + 125000
+    while (state.state === "pending" && Date.now() < end) {
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      state = await send("check", {})
+    }
+    if (state.state === "allowed") {
+      location.replace("/")
+      return
+    }
+    denied(state.message || "请在电脑上复制完整链接或重新扫码。浏览器需允许本站使用 Cookie。")
+  } catch {
+    denied("连接中断，请检查电脑上的远程访问状态并重新扫码。")
+  }
+})()
+</script>
+</body>
+</html>

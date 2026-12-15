@@ -6,6 +6,7 @@ const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '../codex_switcher/dashboard.html'), 'utf8');
 const fragment = html.slice(html.indexOf('  function autoResultLabel('), html.indexOf('  function renderSms('));
+const quick = html.slice(html.indexOf('  const savingQuick ='), html.indexOf('  // The impact preview'));
 const binding = html.split('\n').find(line => line.includes('$("#toggleAutoSwitch").addEventListener('));
 
 function harness() {
@@ -21,14 +22,15 @@ function harness() {
     return nodes.get(selector);
   };
   const context = vm.createContext({
-    $, window: { confirm: () => accept }, async refresh() {}, renderAutoSwitch() {},
+    $, autoSwitchState: {}, goalState: {}, activePage: 'accounts', moduleNotice() {},
+    document: { querySelectorAll: () => [] }, window: { confirm: () => accept }, async refresh() {}, renderAutoSwitch() {},
     api: async (url, options) => {
       calls.push({ url, body: JSON.parse(options.body) });
       return {};
     },
   });
   const manual = html.slice(html.indexOf('  function updateSwitchButton('), html.indexOf('  function renderSwitch('));
-  vm.runInContext(fragment + manual + binding + '\nglobalThis.render = renderSwitchToggles; globalThis.update = updateSwitchButton;', context);
+  vm.runInContext(fragment + quick + manual + binding + '\nglobalThis.render = renderSwitchToggles; globalThis.update = updateSwitchButton;', context);
   return { $, calls, render: context.render, update: context.update, decline() { accept = false; } };
 }
 

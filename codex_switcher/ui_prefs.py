@@ -18,7 +18,7 @@ import time
 from . import config
 
 THEMES = ("light", "dark", "auto")
-DEFAULT_THEME = "light"
+DEFAULT_THEME = "dark"
 
 _LOCK = threading.Lock()
 

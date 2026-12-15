@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const script = fs.readFileSync(path.join(__dirname, '../extension/sidepanel.js'), 'utf8');
 const html = fs.readFileSync(path.join(__dirname, '../extension/sidepanel.html'), 'utf8');
 const helpers = script.slice(script.indexOf('function profileRef('), script.indexOf('function renderStatus('));
-const render = script.slice(script.indexOf('function updateSwitchButton('), script.indexOf('async function refreshSnapshots('));
+const render = script.slice(script.indexOf('function paintSwitchBadge('), script.indexOf('async function refreshSnapshots('));
 const actions = script.slice(script.indexOf('async function doSwitch('), script.indexOf('$("#refreshBtn").addEventListener('));
 
 function harness() {
