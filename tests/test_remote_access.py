@@ -57,6 +57,22 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.gate.check(a), "invalid")
         self.assertIsNone(self.gate.request(INVITE, "Windows"))
 
+    def test_unlimited_gate_retains_approvals_but_not_pending_requests(self):
+        self.gate.activate(URL, None)
+        allowed, _ = self.gate.request(INVITE, "Windows")
+        pending, _ = self.gate.request(INVITE, "iPhone")
+        device, _ = self.gate.list()
+        self.assertTrue(self.gate.decide(device["id"], True))
+        self.now += 365 * 24 * 60 * 60
+        self.assertTrue(self.gate.matches(HOST))
+        self.assertEqual(self.gate.check(allowed), "allowed")
+        self.assertEqual(self.gate.check(pending), "invalid")
+        self.assertTrue(self.gate.decide(device["id"], False))
+        self.assertEqual(self.gate.check(allowed), "invalid")
+        self.gate.close()
+        self.assertFalse(self.gate.matches(HOST))
+        self.assertIsNone(self.gate.request(INVITE, "iPad"))
+
     def test_limit_releases_after_timeouts(self):
         for _ in range(MAX_DEVICES):
             self.assertTrue(self.gate.request(INVITE, "iPhone"))
@@ -139,7 +155,10 @@ class LifecycleTests(unittest.TestCase):
         self.remote.start(10)
         self.proc.ready()
         wait_for(lambda: self.remote.status()["phase"] == "ready")
-        self.remote.start(480)
+        self.remote.start(0)  # A second start must not silently extend a timed share.
+        self.assertEqual(self.remote.status()["minutes"], 10)
+        self.assertGreater(self.remote.status()["expires"], time.time() * 1000)
+        self.assertEqual(self.remote._active.timer.interval, 600)
         self.launch.assert_called_once_with()
         self.assertNotIn("url", self.remote.status())
         self.assertEqual(self.remote.status(details=True)["url"], URL)
@@ -155,8 +174,31 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.remote.start(10)
 
+    def test_unlimited_cancels_startup_deadline_and_survives_reconnect(self):
+        self.remote.start(0)
+        run = self.remote._active
+        initial = run.timer
+        self.assertEqual(initial.interval, 135)
+        self.proc.ready()
+        wait_for(lambda: self.remote.status()["phase"] == "ready")
+        self.assertTrue(initial.finished.is_set())
+        self.assertIsNone(run.timer)
+        # A callback already waiting for the lock must also lose to ready.
+        initial.function(*initial.args)
+        for event, phase in (("reconnecting", "reconnecting"), ("connected", "ready")):
+            self.proc.emit(event)
+            wait_for(lambda: self.remote.status()["phase"] == phase)
+            state = self.remote.status(details=True)
+            self.assertEqual(state["minutes"], 0)
+            self.assertIsNone(state["expires"])
+            self.assertEqual(state["url"], URL)
+        self.remote.stop()
+        self.assertTrue(self.proc.stopped.is_set())
+        self.assertFalse(run.gate.matches(HOST))
+        self.assertEqual(self.remote.status(details=True), {"phase": "stopped"})
+
     def test_reject_invalid_duration_or_url(self):
-        for minutes in (0, False, 3, "60", 1.1):
+        for minutes in (None, False, True, -1, 3, "0", "60", 0.0, 1.1):
             with self.assertRaises(ValueError):
                 self.remote.start(minutes)
         self.launch.assert_not_called()
@@ -245,8 +287,8 @@ class RemoteApiTests(unittest.TestCase):
     def control(self, key, **extra):
         return self.call("/api/remote/" + key, {"confirm": True, **extra}, local=True)
 
-    def open(self):
-        self.assertEqual(self.control("start")[0], 200)
+    def open(self, **options):
+        self.assertEqual(self.control("start", **options)[0], 200)
         self.proc.ready()
         wait_for(lambda: self.remote.status()["phase"] == "ready")
         init = json.loads(self.proc.stdin.getvalue())
@@ -280,8 +322,25 @@ class RemoteApiTests(unittest.TestCase):
             self.assertEqual(self.call("/api/remote/start", body, local=True)[0], 400)
         self.launch.assert_not_called()
 
+    def test_unlimited_requires_explicit_zero_and_device_approval(self):
+        for value in [None, False, "0", 0.0]:
+            self.assertEqual(self.control("start", minutes=value)[0], 400)
+        self.open(minutes=0)
+        status = self.call("/api/remote/status", local=True)[1]
+        self.assertEqual(status["minutes"], 0)
+        self.assertIsNone(status["expires"])
+        self.assertNotIn("url", status)
+        self.assertEqual(self.call("/api/goals")[0], 401)
+        self.pair()
+        self.assertEqual(self.call("/api/goals")[0], 200)
+        self.server.shutdown()
+        self.server.server_close()
+        self.assertTrue(self.proc.stopped.is_set())
+        self.assertNotIn("url", self.remote.status(details=True))
+
     def test_same_html_and_real_handler_after_approval(self):
         self.open()
+        self.assertEqual(self.remote.status()["minutes"], 480)
         self.assertNotIn(b'api/accounts/quotas', self.call("/")[1])
         self.assertEqual(self.call("/api/goals")[0], 401)
         self.assertEqual(self.call("/_switcher/pair", {"invite": "wrong"})[0], 403)

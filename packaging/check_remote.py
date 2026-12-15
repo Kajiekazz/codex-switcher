@@ -123,10 +123,12 @@ def run(folder, output, channel, data):
         expect(page.locator("#remoteState")).to_have_text("尚未开启")
         assert not calls
         assert page.locator("#remoteMinutes").input_value() == "480"
-        page.locator("#remoteMinutes").select_option("10")
+        page.locator("#remoteMinutes").select_option("0")
         page.locator("#remoteStart").click()
         expect(page.locator("#remoteState")).to_have_text("远程访问已开启", timeout=15000)
         assert calls == [1]
+        expect(page.locator("#remoteExpires")).to_have_text("不限时")
+        assert remote.status()["minutes"] == 0 and remote.status()["expires"] is None
         page.evaluate("""Object.defineProperty(navigator.clipboard,"writeText",
                         {value: async text=>{window.copied=text}})""")
         page.locator("#remoteCopy").click()
@@ -182,6 +184,7 @@ def run(folder, output, channel, data):
         expect(page.locator("html")).to_have_attribute("data-theme", "light")
         page.locator("#remoteBtn").click()
         expect(page.locator("#remoteUrl")).to_have_text(url)
+        expect(page.locator("#remoteExpires")).to_have_text("不限时")
         page.locator(".remote-device").get_by_role("button", name="撤销").click()
         expect(page.locator(".remote-device")).to_have_count(0)
         other.reload()
@@ -192,6 +195,16 @@ def run(folder, output, channel, data):
         expect(page.locator("#remoteUrl")).to_have_text("")
         assert "url" not in remote.status(details=True)
         assert calls == [1]
+        # A fresh timed share must regain its deadline, with a new invitation.
+        page.locator("#remoteMinutes").select_option("10")
+        page.locator("#remoteStart").click()
+        expect(page.locator("#remoteState")).to_have_text("远程访问已开启", timeout=15000)
+        expect(page.locator("#remoteExpires")).to_contain_text("到期")
+        assert remote.status()["minutes"] == 10 and remote.status()["expires"] > 0
+        assert page.locator("#remoteUrl").text_content() not in ("", url)
+        assert calls == [1, 1]
+        page.locator("#remoteStop").click()
+        expect(page.locator("#remoteState")).to_have_text("已断开")
         ctx.close()
 
     try:
@@ -209,7 +222,7 @@ def run(folder, output, channel, data):
         thread.join(2)
     assert not errors, errors
     assert not blocked, blocked
-    print("PASS QR, copy, pairing, shared dashboard, sync, refresh, revoke and stop; loopback only")
+    print("PASS unlimited and timed access, QR, copy, pairing, shared dashboard, sync, refresh, revoke and stop; loopback only")
 
 
 if __name__ == "__main__":

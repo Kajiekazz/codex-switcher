@@ -132,7 +132,7 @@ class AccessGate:
 
     def _prune(self):
         now = self._clock()
-        if now >= self._expires:
+        if self._expires is not None and now >= self._expires:
             self.close()
         for key, item in list(self._devices.items()):
             if item["state"] == "pending" and now - item["created"] >= WAIT_SECONDS:

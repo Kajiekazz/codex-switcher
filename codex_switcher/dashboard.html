@@ -1334,6 +1334,7 @@
     <select id="remoteMinutes">
       <option value="10">10 分钟</option><option value="60">1 小时</option>
       <option value="480" selected>8 小时</option><option value="1440">24 小时</option>
+      <option value="0">不限时（手动断开）</option>
     </select>
   </label>
   <div id="remoteDevices" aria-live="polite"></div>
@@ -1342,7 +1343,7 @@
     <div class="remote-line"><b>完整外网链接</b><span id="remoteViewed"></span></div>
     <a id="remoteUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"></a>
   </div>
-  <p>通过 OpenTunnel 连接。请只允许自己的设备。关闭网页后远程访问仍有效，到期、断开连接或退出 Switcher 后失效。</p>
+  <p>通过 OpenTunnel 连接，请只允许自己的设备。关闭网页后仍可访问。不限时连接会在手动断开或退出 Switcher 后失效。</p>
   <div class="modal-actions">
     <span id="remoteResult" role="status"></span>
     <div class="row-actions">
@@ -7435,7 +7436,7 @@
       idle: ["尚未开启", "其他设备可打开同一个 Switcher，查看账号、切换工作区和管理续跑任务。每台新设备都需要在这里确认。"],
       connecting: ["正在建立连接", "首次申请证书可能需要一点时间。成功后会显示二维码和完整链接。"],
       ready: ["远程访问已开启", "扫码或在另一台设备打开完整链接。请核对两端显示的数字，再允许访问。"],
-      reconnecting: ["正在重连", "网络中断后将自动重连，原链接和到期时间不变。"],
+      reconnecting: ["正在重连", "网络中断后将自动重连，原链接和开放时长不变。"],
       stopped: ["已断开", "原链接已失效。重新开启将生成新的二维码和链接。"],
       expired: ["已到期", "远程访问已自动断开，原链接失效。"],
       timeout: ["连接超时", "请检查网络后重新开启。"],
@@ -7504,12 +7505,14 @@
       $("#remoteState").textContent = label;
       $("#remoteState").dataset.tone = phase === "ready" ? "good" : ["failed","timeout","reconnecting","missing"].includes(phase) ? "warn" : "";
       $("#remoteInfo").textContent = hint;
-      $("#remoteExpires").textContent = data.expires ? new Date(data.expires).toLocaleString("zh-CN", {
+      const unlimited = data.minutes === 0 && data.expires === null;
+      $("#remoteExpires").textContent = unlimited ? "不限时" : data.expires ? new Date(data.expires).toLocaleString("zh-CN", {
         month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit", hour12:false }) + " 到期" : "";
       start.hidden = $("#remoteDuration").hidden = active || phase === "missing";
       stop.hidden = !active;
       stop.textContent = phase === "connecting" ? "取消连接" : "断开连接";
-      if (!active || !data.url || !data.qr || data.expires <= Date.now()) {
+      const expired = !unlimited && (!Number.isFinite(data.expires) || data.expires <= Date.now());
+      if (!active || !data.url || !data.qr || expired) {
         clearLink();
         return;
       }
@@ -7518,7 +7521,9 @@
         link.textContent = data.url;
         link.href = data.url;
         drawCode(data.qr);
-        expiryTimer = setTimeout(() => { clearLink(); if (!busy) update(); }, Math.max(0, data.expires - Date.now()));
+        if (!unlimited) {
+          expiryTimer = setTimeout(() => { clearLink(); if (!busy) update(); }, Math.max(0, data.expires - Date.now()));
+        }
       }
       const devices = data.devices || [];
       $("#remoteViewed").textContent = devices.filter(d => d.state === "allowed").length + " 台已允许";

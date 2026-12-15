@@ -13,7 +13,7 @@ from pathlib import Path
 from . import config
 from .remote_gate import AccessGate, RemoteServer
 
-DURATIONS = (10, 60, 480, 1440)
+DURATIONS = (10, 60, 480, 1440, 0)  # 0 keeps this share open until stopped.
 PUBLIC_URL = re.compile(r"https://[0-9a-f]{32}\.[a-z0-9-]{1,63}\.opentunnel\.xyz/#[A-Za-z0-9_-]{43}")
 
 
@@ -105,6 +105,10 @@ class RemoteAccess:
     def _schedule(self, run, seconds, reason):
         if run.timer:
             run.timer.cancel()
+        if seconds is None:
+            # An unlimited share must still cancel the initial connection deadline.
+            run.timer = None
+            return
         run.timer = threading.Timer(seconds, self._finish, args=(run, reason))
         run.timer.daemon = True
         run.timer.start()
@@ -143,11 +147,13 @@ class RemoteAccess:
                     if kind == "ready" and not run.ready:
                         if not _valid_ready(event):
                             break
-                        expires = time.time() + run.minutes * 60
+                        seconds = run.minutes * 60 if run.minutes else None
+                        expires = time.time() + seconds if seconds is not None else None
                         run.gate.activate(event["url"], expires)
-                        run.ready = {"url": event["url"], "qr": event["qr"], "expires": int(expires * 1000)}
+                        run.ready = {"url": event["url"], "qr": event["qr"],
+                                     "expires": int(expires * 1000) if expires is not None else None}
                         self._phase = "ready"
-                        self._schedule(run, run.minutes * 60, "expired")
+                        self._schedule(run, seconds, "expired")
                     elif kind in {"connected", "reconnecting"} and run.ready:
                         self._phase = "ready" if kind == "connected" else "reconnecting"
         except (FileNotFoundError, ImportError):
@@ -177,13 +183,14 @@ class RemoteAccess:
 
     def _finish(self, run, phase):
         with self._lock:
-            if self._active is not run:
+            if self._active is not run or (phase == "timeout" and run.ready):
                 return
             run.gate.close()
             self._active = None
             self._phase = phase
             run.ready = {}
-            run.timer.cancel()
+            if run.timer:
+                run.timer.cancel()
         # Keep the port reserved until this share's worker has gone away.
         if run.proc and run.proc.poll() is None:
             self._terminate(run.proc)
