@@ -1,0 +1,68 @@
+name: OpenTunnel Windows demo
+
+on:
+  push:
+    branches: [experiment/opentunnel-windows]
+    paths:
+      - 'experiments/opentunnel-demo/**'
+      - '.github/workflows/opentunnel-demo.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
+    defaults:
+      run:
+        working-directory: experiments/opentunnel-demo
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: experiments/opentunnel-demo
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: '1.4.4'
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Offline unit tests
+        run: npm test
+      - name: Compile and check PE architecture
+        run: |
+          bun run build.mjs ${{ matrix.arch }} 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build.log -Tail 16 | ForEach-Object { Write-Output "::error::$_" }
+            exit 1
+          }
+      - name: Run offline self-test in packaged EXE
+        run: |
+          $result = & ".\out\Switcher-OpenTunnel-Demo-${{ matrix.arch }}.exe" --self-test 2>&1
+          $result | Write-Output
+          if ($LASTEXITCODE -ne 0 -or "$result" -notmatch 'PASS: offline') {
+            $result | ForEach-Object { Write-Output "::error::$_" }
+            exit 1
+          }
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: Switcher-OpenTunnel-Demo-${{ matrix.arch }}
+          path: experiments/opentunnel-demo/out/*
+          if-no-files-found: error
+          compression-level: 6
+          retention-days: 14
