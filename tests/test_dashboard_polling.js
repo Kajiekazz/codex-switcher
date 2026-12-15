@@ -291,6 +291,7 @@ test('pending pool shows completed members immediately; short polling never forc
   assert.match(h.notice('#poolQuotaNotice'), /1 个工作区/);
   await h.fire(1500);
   assert.equal(h.ctx.poolQuotas.profile_b.used, 50);
+  assert.equal(h.ctx.$('#poolQuotaBtn').textContent, '刷新额度');
   assert.deepEqual(h.calls.map(call => call.url), ['/api/accounts/quotas?background=1&force=1', '/api/accounts/quotas?background=1']);
   assert.equal(h.timers.size, 0);
 });
@@ -303,6 +304,8 @@ test('manual refresh preserves old successful data while a new cache is pending'
   h.ctx.poolQuotas = { profile_a: h.ctx.lastCurrentQuota };
   await Promise.all([h.ctx.refreshQuota(true), h.ctx.refreshPoolQuotas(true)]);
   assert.equal(h.values('quota').at(-1).used, 30); assert.equal(h.values('quota').at(-1).pending, true);
+  assert.equal(h.ctx.$('#poolQuotaBtn').textContent, '刷新中…');
+  assert.equal(h.notice('#poolQuotaNotice'), '', 'routine refresh must not push the task list down');
   assert.equal(h.ctx.poolQuotas.profile_a.used, 30);
   assert.equal(h.ctx.poolQuotas.profile_a.fetched_at, '2026-01-01T00:00:00Z');
 });

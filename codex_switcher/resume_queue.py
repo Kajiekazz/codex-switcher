@@ -43,15 +43,33 @@ def _classify(result, goal, current, pause, dispatching):
     # manual turn in the same chat is not a Switcher execution receipt.
     successor = (not result.get("continue_once") and matched and after_start and current.get("trigger") in {"goal", "goal_continuation"}
                  and goal and current.get("turn_id") != receipt.get("turn_id"))
-    own_running = state == "running" or (successor and current.get("state") == "running")
+    different_turn = bool(current.get("turn_id") and matched and current["turn_id"] != receipt["turn_id"])
+    own_running = (state == "running" and not different_turn) or (successor and current.get("state") == "running")
     if pause:
+        # A graceful pause lets this exact turn finish. A confirmed interrupt
+        # can precede the rollout update, but never covers a later turn.
+        if pause.get("stopped_turn_id") and pause["stopped_turn_id"] == current.get("turn_id") and not pause.get("error"):
+            return "recent", "paused", "已停止，任务已保留"
+        if current.get("state") == "running" and current.get("turn_id"):
+            paused_turn = pause.get("stopped_turn_id") or pause.get("turn_id")
+            if ((paused_turn and paused_turn != current["turn_id"]) or
+                    (not paused_turn and not own_running and not pause.get("needs_manual_stop"))):
+                return "recent", "paused", "已暂停，Codex 另有回合在运行"
+        if current.get("state") == "running" and pause.get("after_turn"):
+            if pause.get("error"):
+                return "attention", "pause_failed", "暂停未完成"
+            return "running", "finishing", "本轮结束后暂停"
         if current.get("state") == "running":
             return "running", "running", "暂停未完成 · 当前回合仍在运行" if pause.get("error") else "后续续跑已暂停 · 当前回合待停止"
         if dispatching:
             return "waiting", "cancelling", "正在取消投递"
         if result.get("pending") and not result.get("owned_queue"):
             return "attention", "external_queue", "后续恢复已暂停 · 仍有外部排队消息"
-        stopped = current.get("state") in {"ended", "interrupted"} and _time(current.get("at")) >= _time(pause.get("at"))
+        stopped = (current.get("state") in {"ended", "interrupted"} and
+                   (_time(current.get("at")) >= _time(pause.get("at"))
+                    or bool(pause.get("turn_id") and current.get("turn_id") == pause["turn_id"])))
+        if pause.get("after_turn") and not stopped and not pause.get("error"):
+            return "attention", "stop_unconfirmed", "已暂停后续续跑，本轮状态待确认"
         uncertain = state in {"confirming", "started", "unconfirmed"} and not result.get("cancelled")
         if (pause.get("needs_manual_stop") or uncertain) and not stopped:
             return "attention", "stop_unconfirmed", "后续续跑已暂停 · 停止待确认"
@@ -70,7 +88,7 @@ def _classify(result, goal, current, pause, dispatching):
         return "waiting", "queued", "已排队"
     if own_running:
         return "running", "running", "正在续跑"
-    if state in {"started", "unconfirmed", "confirming"} and current.get("state") == "running":
+    if state in {"running", "started", "unconfirmed", "confirming"} and current.get("state") == "running":
         return "waiting", "running_unattributed", "会话运行中 · 本次续跑待确认"
     if result.get("continue_once") and state == "completed":
         return "recent", "completed", "单次续跑已结束"
@@ -111,14 +129,18 @@ def _classify(result, goal, current, pause, dispatching):
     return "attention", "unconfirmed", "未确认启动"
 
 
-def build_queue(*, history, latest, pending, job, goals, items, execution, pauses):
+def build_queue(*, history, latest, pending, job, goals, items, execution, pauses,
+                registered=None, watching=None, capacity=None, auto_enabled=False):
+    # Registration is an opt-in, never a fabricated dispatch or receipt.
+    registered = registered or {}
+    watching = watching or {}
     attempts = {}
     for entry in history:  # newest first
         if entry.get("dry_run"):
             continue
         results = {row.get("thread_id"): row for row in entry.get("results", [])}
         for tid in dict.fromkeys(entry.get("thread_ids", []) + list(results)):
-            if not tid:
+            if not tid or tid in watching:
                 continue
             result = results.get(tid) or {}
             if result.get("already_running"):
@@ -127,7 +149,8 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
                 **result, "job_id": entry.get("id"), "requested_at": entry.get("started_at"),
                 "finished_at": entry.get("finished_at"), "dispatch_state": entry.get("state"),
                 "error": result.get("error") or (entry.get("error") if not result else None),
-                "continue_once": result.get("continue_once", entry.get("continue_once", True)),
+                "continue_once": result.get("continue_once", (entry.get("continuation_modes") or {}).get(
+                    tid, "once" if entry.get("continue_once", True) else "continuous") == "once"),
                 "started_via": result.get("started_via") or entry.get("started_via"),
             })
     outstanding = set()
@@ -137,15 +160,20 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
         for tid in outstanding:
             attempts.setdefault(tid, [{"requested_at": job.get("started_at"), "job_id": job.get("id"),
                                        "started_via": job.get("started_via"), "continue_once": job.get("continue_once", True)}])
-    labels = thread_labels([tid for tid in attempts if tid not in items])
+    for tid, pause in pauses.items():
+        # A paused task must outlive the bounded request log.
+        if pause.get("managed") and not pause.get("removed_job_id") and tid not in watching:
+            attempts.setdefault(tid, [])
+    labels = thread_labels([tid for tid in dict.fromkeys([*attempts, *registered]) if tid not in items])
     goal_index = {row["thread_id"]: row for row in goals}
     rows = []
     for tid, records in attempts.items():
         pause = pauses.get(tid)
-        if pause and pause.get("removed_job_id") and pause["removed_job_id"] == records[0].get("job_id"):
+        if pause and pause.get("removed_job_id"):
             continue
         previous = latest.get(tid) or {}
-        result = {**records[0], **(previous if previous.get("job_id") == records[0].get("job_id") else {})}
+        head = records[0] if records else {"continue_once": pause.get("continue_once", True), "requested_at": pause.get("at")}
+        result = {**head, **(previous if previous.get("job_id") == head.get("job_id") else {})}
         if tid in pending:
             # A newer failed request must not conceal an older owned message.
             result.update(pending[tid])
@@ -154,6 +182,17 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
         group, state, label = _classify(result, goal, current, pause, tid in outstanding)
         if tid in outstanding and not pause and job.get("initialization_retry_at"):
             group, state, label = "waiting", "reconnecting", "连接 Codex 失败 · 等待重试"
+        retry = (capacity or {}).get(tid) or {}
+        if (not pause and tid in registered and auto_enabled and not result.get("pending")
+                and group not in {"running", "waiting"} and state not in {"archived", "cancelled", "completed"}
+                and (not current.get("turn_id") or not (result.get("execution") or {}).get("turn_id")
+                     or current.get("turn_id") == result["execution"]["turn_id"])):
+            if (retry.get("state") == "waiting_retry" and not retry.get("job_id")
+                    and current.get("capacity_limited") and current.get("state") in {"interrupted", "ended"}):
+                group, state, label = "waiting", "capacity_retry", "模型繁忙，等待重试"
+            elif (current.get("usage_limited") and current.get("state") in {"interrupted", "ended"}
+                  and (goal or {}).get("status") not in {"complete", "blocked", "budget_limited"}):
+                group, state, label = "waiting", "waiting_quota", "等待额度恢复"
         receipt = result.get("execution") or {}
         startup = str(result.get("started_via") or "").startswith("startup")
         capacity = result.get("started_via") == "capacity_recovery"
@@ -172,19 +211,41 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
             or result.get("requested_at"),
             "goal_status": (goal or {}).get("status"), "objective": (goal or {}).get("objective"),
             "paused": bool(pause), "pause": pause,
-            "needs_manual_stop": bool(pause and (current.get("state") == "running" or state == "stop_unconfirmed")),
+            "needs_manual_stop": bool(pause and state in {"running", "stop_unconfirmed"}),
+            "can_interrupt": bool(current.get("state") == "running" and current.get("turn_id")
+                                  and state in {"running", "finishing", "pause_failed"}),
+            "retry_at": retry.get("after") if state == "capacity_retry" else None,
             "can_cancel": bool(not pause and ((result.get("owned_queue") and result.get("pending")) or tid in outstanding)),
             "can_pause": bool((not pause and (group in {"waiting", "running"} or (goal or {}).get("status") == "active")) or (pause or {}).get("error")),
             "can_retry": bool(group == "attention" and not result.get("pending") and current.get("state") != "running"
-                              and not current.get("archived") and state != "archived" and not pause),
+                              and not current.get("archived") and state == "failed" and not pause),
             "can_resume": bool(group == "recent" and current.get("state") != "running" and not current.get("archived")),
-            "can_remove": True,
+            "can_remove": current.get("state") != "running" or state in {"running", "finishing", "pause_failed"},
             "error": (pause or {}).get("error") or result.get("error") or receipt.get("error_code"),
             "attempts": records[:10], "result": result,
         })
     rows.sort(key=lambda row: _time(row.get("requested_at")), reverse=True)
     counts = {key: sum(row["group"] == key for row in rows) for key in ("waiting", "running", "attention", "recent")}
     # Keep every actionable chat; only the historical tail is bounded.
-    recent = [row for row in rows if row["group"] == "recent"][:20]
-    return {"items": [row for row in rows if row["group"] != "recent"] + recent, "counts": counts,
+    active = [row for row in rows if row["group"] != "recent" or row["state"] == "paused"]
+    recent = [row for row in rows if row["group"] == "recent" and row["state"] != "paused"][:20]
+    listed = {row["thread_id"] for row in active + recent}
+    registrations = []
+    for tid, mode in registered.items():
+        if tid in listed or (pauses.get(tid) or {}).get("removed_job_id"):
+            continue
+        goal = goal_index.get(tid) or {}
+        info = items.get(tid) or labels.get(tid) or {}
+        current = execution.get(tid) or {}
+        registrations.append({
+            "thread_id": tid, "title": info.get("title") or goal.get("thread_name") or goal.get("thread_title") or tid[:8],
+            "cwd": info.get("cwd") or goal.get("cwd"), "project_name": info.get("project_name"),
+            "goal_status": goal.get("status"), "objective": goal.get("objective"),
+            "continue_once": mode == "once", "registration_only": True,
+            "different_turn": bool(mode == "once" and tid in watching and current.get("turn_id")
+                                   and current["turn_id"] != watching[tid]),
+            "archived": bool(current.get("archived") or info.get("archived") or goal.get("archived")),
+            "paused": bool(pauses.get(tid)), "activity_at": current.get("at"),
+        })
+    return {"items": active + recent, "registrations": registrations, "counts": counts,
             "active": counts["waiting"] + counts["running"], "parallel": True}

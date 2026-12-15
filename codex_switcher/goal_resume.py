@@ -130,6 +130,14 @@ def _enable_auto_resume_defaults(thread_ids: list[str]) -> None:
             settings.save({"auto_resume_threads": json.dumps(ids + additions)})
 
 
+def _forget_auto_mark(thread_id: str) -> None:
+    """Removal clears enrollment, without disabling defaults for a future task."""
+    with _AUTO_RESUME_LOCK:
+        ids = _thread_id_setting("auto_resume_threads")
+        if thread_id in ids:
+            settings.save({"auto_resume_threads": json.dumps([tid for tid in ids if tid != thread_id])})
+
+
 def set_auto_resume(thread_id: str, enabled: bool) -> list[str]:
     thread_id = (thread_id or "").strip()
     if not thread_id:
@@ -209,9 +217,18 @@ class GoalResumeService:
         self._mode_path = self._history_path.with_name("resume-modes.json")
         try:
             modes = json.loads(self._mode_path.read_text(encoding="utf-8"))
-            self._modes = {tid: mode for tid, mode in modes.items() if mode in {"once", "continuous"}}
+            self._modes = {tid: mode for tid, mode in modes.items() if mode in ("once", "continuous")}
         except (OSError, ValueError, AttributeError):
             self._modes = {}
+        # Keep resume-modes.json a string map so previous builds can still
+        # load it. A registration has no job id or execution receipt of its own.
+        self._registration_path = self._history_path.with_name("resume-registrations.json")
+        try:
+            marks = json.loads(self._registration_path.read_text(encoding="utf-8"))
+            self._watching = {tid: row for tid, row in marks.items()
+                              if isinstance(row, dict) and row.get("turn_id") and tid in self._modes}
+        except (OSError, ValueError, AttributeError):
+            self._watching = {}
         self._pause_path = self._history_path.with_name("resume-pauses.json")
         try:
             saved_pauses = json.loads(self._pause_path.read_text(encoding="utf-8"))
@@ -604,7 +621,7 @@ class GoalResumeService:
             "capacity_recovery": self.capacity_recovery.status(),
         }
 
-    def list(self, include_subagents: bool = False, *, force: bool = False) -> dict:
+    def list(self, include_subagents: bool = False, *, force: bool = False, inspect_ids=()) -> dict:
         try:
             goals = list(self._goals_provider())
         except Exception as exc:  # noqa: BLE001 - display must not 500
@@ -641,8 +658,12 @@ class GoalResumeService:
                     items[item["thread_id"]] = item
         # Bound cold-start I/O. Marked/recently dispatched chats are always
         # observed; other chats get evidence when explicitly dispatched.
-        observed = list(dict.fromkeys(auto_resume_ids() + list(payload["last_resume"])
-                                     + list(items)[:20]))
+        payload["auto_resume"] = self.auto_resume_status()
+        with self._lock:
+            paused_tasks = [tid for tid, row in self._pauses.items() if row.get("managed") and not row.get("removed_job_id")]
+        visible = [tid for tid in inspect_ids if tid in items][:30]
+        observed = list(dict.fromkeys(payload["auto_resume"]["thread_ids"] + paused_tasks
+                                     + list(payload["last_resume"]) + (visible or list(items)[:20])))
         execution = self._execution_provider(observed)
         for tid, item in items.items():
             item["continuable"] = not item.get("internal")
@@ -650,31 +671,92 @@ class GoalResumeService:
         payload["execution"] = execution
         with self._lock:
             pauses = {tid: dict(row) for tid, row in self._pauses.items()}
+            watching = {tid: row["turn_id"] for tid, row in self._watching.items()}
+            registered = {tid: self._modes.get(tid) or (
+                "once" if payload["last_resume"].get(tid, {}).get("continue_once") else "continuous"
+            ) for tid in payload["auto_resume"]["thread_ids"]}
         payload["resume_queue"] = build_queue(
             history=self.history(), latest=payload["last_resume"], pending=payload["pending_resume"],
             job=payload["job"], goals=goals, items=items, execution=execution, pauses=pauses,
+            registered=registered, watching=watching, auto_enabled=payload["auto_resume"]["enabled"],
+            capacity=(payload["capacity_recovery"] or {}).get("entries"),
         )
         payload["paused_threads"] = pauses
-        payload["auto_resume"] = self.auto_resume_status()
         payload["history_path"] = self.history_path()
         payload["error"] = error
         return payload
 
     # ---------------------------------------------------------- auto resume
+    def _registered_ids(self) -> list[str]:
+        # Previous releases left the preference on when removing a task.
+        # Respect those removals without rewriting settings during reads.
+        ids = auto_resume_ids()
+        with self._lock:
+            return [tid for tid in ids if not self._pauses.get(tid, {}).get("removed_job_id")]
+
     def auto_resume_status(self) -> dict:
         return {
             "enabled": _flag("auto_resume_after_switch"),
-            "thread_ids": auto_resume_ids(),
+            "thread_ids": self._registered_ids(),
             "last": self._last_auto,
         }
 
     def set_auto_resume_thread(self, thread_id: str, enabled: bool) -> dict:
-        ids = set_auto_resume(thread_id, enabled)
-        return {"ok": True, "thread_ids": ids}
+        with self._control_lock:
+            if enabled and self._pauses.get(thread_id, {}).get("removed_job_id"):
+                raise GoalResumeError("removed", "任务已移除，请通过添加会话重新加入。")
+            set_auto_resume(thread_id, enabled)
+            if not enabled and thread_id in self._watching:
+                with self._lock:
+                    registration = self._watching.pop(thread_id)
+                    previous = registration.get("previous_job_id")
+                    if previous:
+                        # Do not resurrect an old dispatch after unmarking.
+                        self._pauses[thread_id] = {"at": _now_iso(), "removed_job_id": previous}
+                        self._save_pauses()
+                    self._save_registrations()
+            return {"ok": True, "thread_ids": self._registered_ids()}
+
+    def register_running(self, thread_id: str, turn_id: str) -> dict:
+        """Opt into recovery of an observed desktop turn without dispatching."""
+        if not self.enabled():
+            raise GoalResumeError("goal_resume_disabled", "会话续跑当前不可用")
+        if not all(isinstance(value, str) and value.strip() for value in (thread_id, turn_id)):
+            raise GoalResumeError("turn_required", "请先确认正在运行的会话")
+        with self._control_lock:
+            current = self._execution_provider([thread_id]).get(thread_id) or {}
+            if (current.get("state") != "running" or current.get("turn_id") != turn_id
+                    or current.get("archived")):
+                raise GoalResumeError("turn_changed", "本轮已经结束或发生变化，请刷新后再选择。")
+            latest = self._last_resume_by_thread().get(thread_id) or {}
+            if (thread_id in self._pending_by_thread() or
+                    (self.running() and thread_id in (self._job or {}).get("thread_ids", [])) or
+                    ((latest.get("execution") or {}).get("turn_id") == turn_id
+                     and (latest.get("execution") or {}).get("state") == "running")):
+                raise GoalResumeError("already_queued", "该会话已有续跑请求，请在任务中查看。")
+            pause = self._pauses.get(thread_id) or {}
+            if pause and not pause.get("removed_job_id"):
+                raise GoalResumeError("paused_by_user", "该任务已暂停，请在续跑任务中继续。")
+            try:
+                goal = next((row for row in self._goals_provider() if row.get("thread_id") == thread_id), {})
+            except Exception as exc:
+                raise GoalResumeError("goals_unavailable", "暂时无法读取目标，请刷新后重试。") from exc
+            mode = "continuous" if goal.get("status") == "active" else "once"
+            with self._lock:
+                self._modes[thread_id] = mode
+                previous = next((entry.get("id") for entry in reversed(self._history)
+                                 if not entry.get("dry_run") and thread_id in entry.get("thread_ids", [])), None)
+                self._watching[thread_id] = {"turn_id": turn_id, "at": _now_iso(), "previous_job_id": previous}
+                self._save_modes()
+                self._save_registrations()
+                set_auto_resume(thread_id, True)
+                if self._pauses.pop(thread_id, None):
+                    self._save_pauses()
+            return {"ok": True, "thread_ids": self._registered_ids(), "mode": mode}
 
     def capture_before_switch(self, *, allow_capacity_blocked: bool = False) -> dict:
         """Capture marked chats before auth/desktop changes, never arm them."""
-        wanted = auto_resume_ids()
+        wanted = self._registered_ids()
         goals = {row["thread_id"]: row for row in self._goals_provider()}
         execution = self._execution_provider(wanted)
         eligible, skipped, running_turns = {}, [], {}
@@ -684,8 +766,7 @@ class GoalResumeService:
             current = execution.get(tid) or {}
             once = self.continuation_mode(tid) == "once"
             last = latest.get(tid) or {}
-            receipt = last.get("execution") or {}
-            unfinished_once = once and bool(last) and not last.get("cancelled") and receipt.get("state") != "completed"
+            unfinished_once = once and self._unfinished_once(tid, last, current)
             retry_blocked_capacity = (
                 allow_capacity_blocked and status == "blocked"
                 and current.get("capacity_limited") and not current.get("usage_limited")
@@ -695,6 +776,8 @@ class GoalResumeService:
                 reason = "paused_by_user"
             elif current.get("archived") or thread_archived(config.state_db_path(), tid):
                 reason = "archived"
+            elif self._different_registered_turn(tid, current):
+                reason = "registration_turn_changed"
             elif (status in {"complete", "budget_limited"}
                     or (status == "blocked" and not retry_blocked_capacity)
                     or (status == "paused" and not unfinished_once)):
@@ -715,6 +798,29 @@ class GoalResumeService:
         return {"eligible": eligible, "running_turns": running_turns, "skipped": skipped,
                 "continuation_modes": {tid: self.continuation_mode(tid) for tid in eligible}, "at": _now_iso()}
 
+    def _different_registered_turn(self, tid, current, before=None):
+        """A watch-only one-turn enrollment does not follow a later manual turn."""
+        with self._lock:
+            mark = self._watching.get(tid)
+            if not mark or self._modes.get(tid) != "once":
+                return False
+            expected = mark["turn_id"]
+        return (bool(before) and before != expected) or (current.get("turn_id") or before) != expected
+
+    def _unfinished_once(self, tid, last, current):
+        with self._lock:
+            registration = self._watching.get(tid)
+        if registration:
+            return (current.get("turn_id") == registration.get("turn_id") and
+                    (current.get("state") in {"running", "interrupted"} or current.get("usage_limited")
+                     or current.get("capacity_limited") or current.get("reason") == "writer_not_confirmed"))
+        receipt = last.get("execution") or {}
+        return (bool(last) and not last.get("cancelled") and not last.get("skipped_by_user")
+                and receipt.get("state") != "completed" and not (
+                    current.get("state") == "ended" and not current.get("usage_limited")
+                    and not current.get("capacity_limited") and current.get("turn_id")
+                    and current.get("turn_id") == receipt.get("turn_id")))
+
     def continuation_mode(self, thread_id):
         with self._lock:
             if thread_id in self._modes:
@@ -727,6 +833,14 @@ class GoalResumeService:
         tmp = self._mode_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._modes), encoding="utf-8")
         os.replace(tmp, self._mode_path)
+
+    def _save_registrations(self):
+        try:
+            tmp = self._registration_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._watching), encoding="utf-8")
+            os.replace(tmp, self._registration_path)
+        except OSError as exc:
+            raise GoalResumeError("registration_save_failed", "无法保存自动恢复登记") from exc
 
     def required_models(self):
         if not self.enabled() or not _flag("auto_resume_after_switch"):
@@ -754,7 +868,7 @@ class GoalResumeService:
             return {"ok": True, "skipped": "goal_resume_disabled"}
         if not _flag("auto_resume_after_switch"):
             return {"ok": True, "skipped": "auto_resume_disabled"}
-        if not auto_resume_ids():
+        if not self._registered_ids():
             return {"ok": True, "skipped": "no_marked_goal"}
         if not getattr(self._desktop, "ready_for_resume", lambda: True)():
             return {"ok": False, "skipped": "desktop_restart_failed",
@@ -778,7 +892,7 @@ class GoalResumeService:
 
     def quota_recovery_signal(self) -> tuple:
         """Read local identities of idle, opted-in quota failures; never dispatch."""
-        if not self.enabled() or not _flag("auto_resume_after_switch") or not auto_resume_ids():
+        if not self.enabled() or not _flag("auto_resume_after_switch") or not self._registered_ids():
             return ()
         if not getattr(self._desktop, "ready_for_resume", lambda: True)():
             return ()
@@ -797,14 +911,14 @@ class GoalResumeService:
         return bool(self.quota_recovery_signal())
 
     def capacity_recovery_snapshot(self) -> dict:
-        if not self.enabled() or not _flag("auto_resume_after_switch") or not auto_resume_ids():
+        if not self.enabled() or not _flag("auto_resume_after_switch") or not self._registered_ids():
             return {"targets": {}, "active": []}
         if not getattr(self._desktop, "ready_for_resume", lambda: True)():
             return {"targets": {}, "active": []}
         # Remote compaction overload can mark the goal blocked before ending
         # the turn. The confirmed capacity failure still authorizes a retry.
         context = self.capture_before_switch(allow_capacity_blocked=True)
-        states = self._execution_provider(auto_resume_ids())
+        states = self._execution_provider(self._registered_ids())
         pending, latest = self._pending_by_thread(), self._last_resume_by_thread()
         targets, active, unsubmitted = {}, [], {}
         initialization_failures = {}
@@ -877,7 +991,7 @@ class GoalResumeService:
         """Explain every boot decision, including Codex's own stopped goals."""
         if not self.enabled() or not _flag("auto_resume_after_switch"):
             return {"enabled": False, "thread_ids": [], "skipped": [], "paused_goals": {}}
-        wanted = auto_resume_ids()
+        wanted = self._registered_ids()
         goals = {row["thread_id"]: row for row in self._goals_provider()}
         states = self._execution_provider(wanted)
         pending = self._pending_by_thread()
@@ -888,14 +1002,15 @@ class GoalResumeService:
             status = goal.get("status")
             last = latest.get(tid) or {}
             once = self.continuation_mode(tid) == "once"
-            unfinished_once = once and bool(last) and not last.get("cancelled") and (
-                last.get("execution") or {}).get("state") != "completed"
+            unfinished_once = once and self._unfinished_once(tid, last, state)
             if self.is_paused(tid):
                 reason = "paused_in_switcher"
             elif goal.get("archived") or state.get("archived") or thread_archived(config.state_db_path(), tid):
                 reason = "archived"
             elif tid in pending:
                 reason = "already_queued"
+            elif self._different_registered_turn(tid, state):
+                reason = "registration_turn_changed"
             elif state.get("state") == "running":
                 reason = "already_running"
             elif status in {"complete", "blocked", "budget_limited"}:
@@ -966,7 +1081,7 @@ class GoalResumeService:
                 "skipped": "auto_resume_disabled",
                 "cancelled_stale_job": cancelled_stale,
             }
-        wanted = auto_resume_ids()
+        wanted = self._registered_ids()
         if not wanted:
             return {
                 "ok": True,
@@ -1001,6 +1116,9 @@ class GoalResumeService:
                 continue
             current = current_states.get(tid) or {}
             previous_turn = (context.get("running_turns") or {}).get(tid)
+            if reason and self._different_registered_turn(tid, current, previous_turn):
+                skipped_goals.append({"thread_id": tid, "reason": "registration_turn_changed"})
+                continue
             if reason == "running_before_switch" and (
                 current.get("state") == "ended" or (
                     current.get("state") == "running" and previous_turn
@@ -1218,6 +1336,23 @@ class GoalResumeService:
             if self._thread and self._thread.is_alive():
                 raise GoalResumeError("job_running", "已有续跑任务在执行")
             if not dry_run:
+                if skip_running and not started_via:
+                    pending = self._pending_by_thread()
+                    latest = self._last_resume_by_thread()
+                    for tid in ids:
+                        if tid in pending:
+                            raise GoalResumeError("already_queued", "该会话已在等待 Codex 执行，请勿重复提交。")
+                        last = latest.get(tid) or {}
+                        if (tid not in self._pauses and tid not in self._watching and not last.get("cancelled")
+                                and (last.get("execution") or {}).get("state") in {"running", "confirming", "started"}):
+                            raise GoalResumeError("awaiting_execution", "上次续跑仍在确认中，请稍后刷新状态。")
+                for tid in ids:
+                    if self._pauses.get(tid, {}).get("removed_job_id"):
+                        _forget_auto_mark(tid)
+                if self._watching.keys() & set(ids):
+                    for tid in ids:
+                        self._watching.pop(tid, None)
+                    self._save_registrations()
                 _enable_auto_resume_defaults([tid for tid, mode in modes.items() if mode == "continuous"])
                 self._modes.update(modes)
                 self._save_modes()
@@ -1312,22 +1447,27 @@ class GoalResumeService:
         with self._control_lock:
             return self._pause(thread_ids)
 
-    def _pause(self, thread_ids: list[str]) -> dict:
-        """Pause future work and the goal; never pretend to interrupt a foreign turn.
-
-        Desktop turns belong to the desktop's app-server. A separate client's
-        turn/interrupt cannot control them. Return the required manual stop
-        explicitly, while persisting pause intent even when a goal RPC fails.
-        """
+    def _pause(self, thread_ids: list[str], *, states=None) -> dict:
+        """Pause future work and the goal, leaving the current turn alone."""
         ids = list(dict.fromkeys(tid.strip() for tid in thread_ids if isinstance(tid, str) and tid.strip()))
         if not ids:
             raise GoalResumeError("thread_required", "请选择要暂停的会话")
         if len(ids) > 50:
             raise GoalResumeError("too_many_threads", "一次最多暂停 50 个会话")
-        states = self._execution_provider(ids)
+        if states is None:
+            states = self._execution_provider(ids)
+        managed = self._managed_ids()
         with self._lock:
+            if self._watching.keys() & set(ids):
+                raise GoalResumeError("registration_only", "会话仅登记了自动恢复，可取消登记，不会暂停当前回合。")
             for tid in ids:
-                self._pauses[tid] = {"at": _now_iso(), "needs_manual_stop": states.get(tid, {}).get("state") == "running"}
+                current = states.get(tid) or {}
+                running = current.get("state") == "running"
+                self._pauses[tid] = {
+                    "at": _now_iso(), "needs_manual_stop": False, "after_turn": running,
+                    "turn_id": current.get("turn_id") if running else None,
+                    "managed": tid in managed, "continue_once": self.continuation_mode(tid) == "once",
+                }
             self._save_pauses()
         try:
             cancellation = self.cancel_queued(ids)
@@ -1358,29 +1498,79 @@ class GoalResumeService:
                         row["error"] = row.get("error") or "queue_cancel_failed"
                     uncertain = (latest.get(tid, {}).get("execution") or {}).get("state") in {"running", "started", "confirming", "unconfirmed"}
                     removed = (cancelled.get(tid) or {}).get("state") == "already_removed"
-                    if uncertain or removed:
-                        self._pauses[tid]["needs_manual_stop"] = True
+                    row["after_turn"] = self._pauses[tid]["after_turn"]
+                    row["needs_manual_stop"] = bool((uncertain or removed) and not row["after_turn"])
+                    self._pauses[tid]["needs_manual_stop"] = row["needs_manual_stop"]
                     self._save_pauses()
-                    row["needs_manual_stop"] = self._pauses[tid]["needs_manual_stop"]
-                row["state"] = "needs_manual_stop" if row["needs_manual_stop"] else "pause_failed" if row.get("error") else "paused"
+                row["state"] = ("pause_failed" if row.get("error") else "finishing" if row["after_turn"]
+                                else "needs_manual_stop" if row["needs_manual_stop"] else "paused")
                 results.append(row)
         finally:
             if session is not None:
                 session.close()
         return {"ok": not any(row.get("error") for row in results), "results": results}
 
-    def remove(self, thread_ids: list[str]) -> dict:
-        """Cancel, pause and force-interrupt managed chats before hiding them."""
+    def _managed_ids(self) -> set[str]:
+        with self._lock:
+            ids = set()
+            for entry in self._history:
+                if entry.get("dry_run"):
+                    continue
+                skipped = {row.get("thread_id") for row in entry.get("results", []) if row.get("already_running")}
+                ids.update(tid for tid in entry.get("thread_ids", []) if tid not in skipped)
+            ids.update(tid for tid, row in self._pauses.items() if row.get("managed"))
+            return ids - set(self._watching) - {tid for tid, row in self._pauses.items() if row.get("removed_job_id")}
+
+    def remove(self, thread_ids: list[str], *, expected_turns=None) -> dict:
+        """Stop the requested work, then hide only confirmed removals."""
+        return self._stop_managed(thread_ids, remove=True, expected_turns=expected_turns)
+
+    def interrupt(self, thread_ids: list[str], *, expected_turns: dict) -> dict:
+        """Stop the observed turns immediately and keep the paused tasks."""
+        return self._stop_managed(thread_ids, remove=False, expected_turns=expected_turns)
+
+    def _stop_managed(self, thread_ids, *, remove, expected_turns):
         ids = list(dict.fromkeys(tid.strip() for tid in thread_ids if isinstance(tid, str) and tid.strip()))
         if not ids:
-            raise GoalResumeError("thread_required", "请选择要删除的续跑任务")
+            raise GoalResumeError("thread_required", "请选择要停止或移除的任务")
         if len(ids) > 50:
-            raise GoalResumeError("too_many_threads", "一次最多删除 50 个续跑任务")
+            raise GoalResumeError("too_many_threads", "一次最多处理 50 个续跑任务")
         with self._control_lock:
-            known = {tid for entry in self.history() if not entry.get("dry_run") for tid in entry.get("thread_ids", [])}
+            known = self._managed_ids()
             if any(tid not in known for tid in ids):
-                raise GoalResumeError("not_managed", "只能删除 Switcher 的续跑记录")
-            paused = self._pause(ids)
+                raise GoalResumeError("not_managed", "只能操作 Switcher 发起的续跑任务")
+            if not remove and not isinstance(expected_turns, dict):
+                raise GoalResumeError("turn_required", "请刷新页面确认当前回合。")
+            states = self._execution_provider(ids)
+            if expected_turns is None:
+                # Pin legacy delete requests to the first observation as well.
+                expected_turns = {tid: (states.get(tid) or {}).get("turn_id")
+                                  if (states.get(tid) or {}).get("state") == "running" else None for tid in ids}
+            if not isinstance(expected_turns, dict):
+                raise GoalResumeError("turn_required", "请刷新页面确认当前回合。")
+            latest = self._last_resume_by_thread()
+            for tid in ids:
+                wanted = expected_turns.get(tid)
+                if not (remove and tid in expected_turns and wanted is None):
+                    if not isinstance(wanted, str) or not wanted.strip():
+                        raise GoalResumeError("turn_required", "请刷新页面确认当前回合。")
+                state = states.get(tid) or {}
+                if state.get("state") != "running":
+                    if not remove:
+                        raise GoalResumeError("turn_changed", "本轮已结束或无法确认，请刷新状态。")
+                    continue
+                if not wanted or wanted != state.get("turn_id"):
+                    raise GoalResumeError("turn_changed", "当前回合已变化，未停止新回合。")
+                pause = self._pauses.get(tid) or {}
+                previous = pause.get("stopped_turn_id") or pause.get("turn_id")
+                receipt = (latest.get(tid) or {}).get("execution") or {}
+                turn = receipt.get("turn_id")
+                successor = (self.continuation_mode(tid) == "continuous"
+                             and state.get("trigger") in {"goal", "goal_continuation"})
+                if ((previous and previous != wanted) or (turn and turn != wanted and not successor)
+                        or (turn != wanted and state.get("trigger") in {"user", "manual", "user_input"})):
+                    raise GoalResumeError("turn_changed", "该回合不属于本次续跑，未停止。")
+            paused = self._pause(ids, states=states)
             latest = self._last_resume_by_thread()
             results = []
             for row in paused["results"]:
@@ -1389,12 +1579,16 @@ class GoalResumeService:
                 try:
                     state = (self._execution_provider([tid]) or {}).get(tid) or {}
                     if state.get("state") == "running" and state.get("turn_id"):
+                        if expected_turns.get(tid) != state["turn_id"]:
+                            raise DesktopIpcError("当前回合已变化，未停止新回合")
                         outcome.update(self._desktop_control.interrupt(tid, state["turn_id"]))
+                        if not outcome.get("stopped") or outcome.get("turn_id") != state["turn_id"]:
+                            raise DesktopIpcError("desktop_stop_not_confirmed")
                         outcome["needs_manual_stop"] = False
                     elif state.get("state") in {"ended", "interrupted"}:
                         outcome.update(stopped=True, needs_manual_stop=False, evidence="rollout")
-                    elif row.get("needs_manual_stop"):
-                        raise DesktopIpcError("无法确认当前回合，未移除记录；请刷新后重试")
+                    elif row.get("needs_manual_stop") or row.get("after_turn"):
+                        raise DesktopIpcError("无法确认当前回合，已保留任务，请刷新后重试")
                     queue_state = (row.get("queue") or {}).get("state")
                     if queue_state == "failed":
                         raise DesktopIpcError("排队消息未撤回，未移除记录")
@@ -1411,10 +1605,13 @@ class GoalResumeService:
                     job_id = next((entry["id"] for entry in self.history() if not entry.get("dry_run") and tid in entry.get("thread_ids", [])), None)
                     with self._lock:
                         self._pauses[tid].pop("error", None)
-                        self._pauses[tid].update(removed_job_id=job_id, needs_manual_stop=False,
+                        self._pauses[tid].update(needs_manual_stop=False, after_turn=False,
                                                  stopped_turn_id=outcome.get("turn_id"), stop_evidence=outcome.get("evidence"))
+                        if remove:
+                            self._pauses[tid]["removed_job_id"] = job_id or "expired"
+                            _forget_auto_mark(tid)
                         self._save_pauses()
-                    outcome.update(removed=True, state="removed")
+                    outcome.update(removed=remove, state="removed" if remove else "paused", after_turn=False)
                     outcome.pop("error", None)
                 except DesktopIpcError as exc:
                     outcome["error"] = str(exc)[:300]
@@ -1422,7 +1619,7 @@ class GoalResumeService:
                         self._pauses[tid]["error"] = outcome["error"]
                         self._save_pauses()
                 results.append(outcome)
-            return {"ok": all(row["removed"] for row in results), "results": results}
+            return {"ok": all(row["state"] in {"paused", "removed"} for row in results), "results": results}
 
     def _delete_queued(self, session, thread_id: str, queued_id: str) -> bool:
         response = session.request("thread/queue/delete", {

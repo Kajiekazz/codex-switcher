@@ -24,7 +24,7 @@ pythonw switcher.pyw
 
 启动器默认启用登录助手，使用 Playwright 驱动；退出使用托盘菜单或 `pythonw switcher.pyw --exit`。日志写入当前数据目录的 `logs/app.log`。前台服务和托盘启动器分别管理自身生命周期，切换方式前先退出已有实例。
 
-自动切号、自动重启、自动用券等开关在设置中调整，见[配置参考](reference.md#启动参数)。持续续跑默认开启该会话的切号自动恢复，统一暂停开关位于设置。续跑先补建缺失目标，失败时仍投递「继续」并单独记录警告。控制台 HTML 在请求时读取，修改 `dashboard.html` 后刷新页面即可；修改服务端 Python 代码后重启服务。
+自动切号、自动重启、自动用券等开关在设置中调整，见[配置参考](reference.md#启动参数)。「持续到完成」默认开启该会话的自动恢复，统一暂停开关位于设置。续跑先补建缺失目标，失败时仍投递「继续」并单独记录警告。控制台 HTML 在请求时读取，修改 `dashboard.html` 后刷新页面即可；修改服务端 Python 代码后重启服务。
 
 ## 测试
 
@@ -53,7 +53,7 @@ python -m unittest discover -s tests -p "test_resume_queue.py" -v
 
 ## 更新文档截图
 
-在仓库根目录运行以下命令，生成账号池、续跑队列和扩展侧栏的截图：
+在仓库根目录运行以下命令可生成账号池、续跑任务和扩展侧栏的截图。
 
 ```powershell
 python packaging/capture_docs.py

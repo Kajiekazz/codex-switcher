@@ -243,7 +243,7 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(body["ok"])
         self.assertTrue(body["switching_enabled"])
         self.assertTrue(body["switching_implemented"])
-        self.assertEqual(body["session_api_version"], 5)
+        self.assertEqual(body["session_api_version"], 6)
 
     def test_accounts_quotas_skips_accounts_without_snapshot(self):
         self.store.upsert({"email": "nopass@example.com", "password": "x"})
@@ -833,6 +833,27 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 207)
         self.assertTrue(body["results"][0]["needs_manual_stop"])
         pause.assert_called_once_with(["chat"])
+
+    def test_register_needs_a_current_turn_and_confirms_without_dispatch(self):
+        with mock.patch.object(self.goal_resume, "start") as start, mock.patch.object(
+                self.goal_resume, "_execution_provider", return_value={"chat": {"state": "running", "turn_id": "now"}}):
+            for body, expected in (({}, 400), ({"confirm": True}, 400),
+                    ({"confirm": True, "thread_id": "chat", "turn_id": "old"}, 409),
+                    ({"confirm": True, "thread_id": "chat", "turn_id": "now"}, 200)):
+                status, _, outcome = self.request("POST", "/api/goals/register", body)
+                self.assertEqual(status, expected, outcome)
+            self.assertIn("chat", outcome["thread_ids"])
+            start.assert_not_called()
+
+    def test_immediate_stop_is_confirmed_and_scoped_to_the_displayed_turn(self):
+        payload = {"thread_ids": ["chat"], "expected_turns": {"chat": "one"}}
+        with mock.patch.object(self.goal_resume, "interrupt", return_value={"ok": True, "results": []}) as interrupt:
+            status, _, body = self.request("POST", "/api/goals/interrupt", payload)
+            self.assertEqual(status, 400)
+            interrupt.assert_not_called()
+            status, _, body = self.request("POST", "/api/goals/interrupt", dict(payload, confirm=True))
+            self.assertEqual(status, 200)
+            interrupt.assert_called_once_with(["chat"], expected_turns={"chat": "one"})
 
     def test_remove_validates_confirmation_and_managed_targets(self):
         for payload, error in (({"thread_ids": ["chat"]}, "confirmation_required"),

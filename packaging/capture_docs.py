@@ -62,13 +62,17 @@ def fixtures():
     def quota(profile, five, seven, credits):
         return dict(ok=True, source='live', email=profile['email'], profile_id=profile['profile_id'],
                     workspace_id=profile['workspace_id'], account_id=profile['account_id'],
-                    user_id=profile['user_id'], plan=profile['plan'], allowed=True,
-                    limit_reached=False, pending=False, stale=False, fetched_at=ago(),
+                    user_id=profile['user_id'], plan=profile['plan'], allowed=max(five, seven) < 100,
+                    limit_reached=max(five, seven) == 100, pending=False, stale=False, fetched_at=ago(),
                     primary_window=dict(used_percent=five, reset_at=EPOCH + 4 * 3600, window_seconds=18000),
                     secondary_window=dict(used_percent=seven, reset_at=EPOCH + 5 * 86400, window_seconds=604800),
                     reset_credits=dict(known=True, available_count=credits, applicable_available_count=0))
     quotas = {profile['profile_id']: quota(profile, five, seven, credits)
-              for profile, five, seven, credits in zip(profiles, (35, 12, 58), (62, 24, 41), (2, 0, 1))}
+              for profile, five, seven, credits in zip(profiles, (35, 12, 100), (62, 24, 82), (2, 0, 1))}
+    quotas['profile_demo_team']['primary_window']['reset_at'] = EPOCH + 1800
+    quotas['profile_demo_team']['secondary_window']['reset_at'] = EPOCH + 86400 + 900
+    quotas['profile_demo_pro']['primary_window']['reset_at'] = EPOCH + 7200
+    quotas['profile_demo_pro']['secondary_window']['reset_at'] = EPOCH + 2 * 86400 - 3600
     threads = [dict(thread_id='10000001-1111-4111-8111-111111111111', title='完善网站并通过验收',
                     cwd='C:/Projects/demo-website', project_name='demo-website', has_goal=True,
                     goal_status='active', goal_objective='完成网站功能、修复问题并通过验收测试',
@@ -102,19 +106,28 @@ def fixtures():
             continue_once=once, requested_at=receipt['requested_at'],
             started_at=receipt['execution'].get('started_at'), objective=thread['goal_objective'],
             goal_status=thread['goal_status'], can_cancel=state == 'queued', can_pause=group != 'recent',
+            can_interrupt=state == 'running', paused=state == 'paused',
             can_resume=group == 'recent', can_remove=True, result=receipt, attempts=[dict(receipt,
                 started_via='switch:lin@example.com' if source == 'automatic' else 'manual')]))
-    goals = dict(ok=True, session_api_version=5, enabled=True, running=False, job=None, history=[],
+    ordinary = [dict(thread_id='10000004-1111-4111-8111-111111111111', title='核对首页在移动端的布局',
+                     project_name='demo-website', updated_at=ago(1), continuable=True,
+                     execution=dict(state='running', turn_id='demo-turn-04', at=ago(1))),
+                dict(thread_id='10000005-1111-4111-8111-111111111111', title='整理设计规范',
+                     project_name='demo-website', updated_at=ago(30), continuable=True, execution=dict(state='ended')),
+                dict(thread_id='10000006-1111-4111-8111-111111111111', title='检查文档中的链接',
+                     project_name='demo-app', updated_at=ago(53), continuable=True, execution=dict(state='ended'))]
+    goals = dict(ok=True, session_api_version=6, enabled=True, running=False, job=None, history=[],
         goals=[dict(thread_id=t['thread_id'], objective=t['goal_objective'], status=t['goal_status'], armable=True)
                for t in threads],
-        sessions=dict(total=3, shown=3, truncated=False, counts=dict(goals=3),
-                      pinned=[threads[0]], recent=threads[1:], projects=[]),
+        sessions=dict(total=6, shown=6, truncated=False, counts=dict(goals=3),
+                      pinned=[threads[0]], recent=threads[1:] + ordinary, projects=[]),
         auto_resume=dict(enabled=True, thread_ids=[threads[0]['thread_id']]),
         last_resume=receipts, pending_resume={threads[1]['thread_id']: receipts[threads[1]['thread_id']]},
-        execution={threads[0]['thread_id']: threads[0]['execution']},
+        execution={t['thread_id']: t['execution'] for t in [threads[0], *ordinary]},
         resume_queue=dict(items=rows, counts=dict(running=1, waiting=1, attention=0, recent=1), active=2, parallel=True),
         queue_watch=dict(pending=1), execution_watch=dict(active=1))
     return {
+        '/api/health': dict(ok=True, service='codex-switcher', session_api_version=6),
         '/api/theme': dict(ok=True, theme='dark'),
         '/api/status': dict(ok=True, version=__version__, auth=auth, switching=switching,
                             accounts=dict(total=2, by_status=dict(active=1, ready=1)), auto_switch=auto),
@@ -159,7 +172,7 @@ def main():
             route.fulfill(status=200, content_type='application/json', body=json.dumps(data[parsed.path]))
         elif parsed.path == '/api/theme/events':
             route.fulfill(status=200, content_type='text/event-stream', body='data: {"theme":"dark"}\n\n')
-        elif parsed.path in ('/', '/extension/sidepanel.html', '/extension/sidepanel.js'):
+        elif parsed.path in ('/', '/extension/sidepanel.html', '/extension/local-service.js', '/extension/sidepanel.js'):
             file = ROOT / ('codex_switcher/dashboard.html' if parsed.path == '/' else parsed.path.lstrip('/'))
             route.fulfill(status=200, content_type='application/javascript' if parsed.path.endswith('.js') else 'text/html',
                           body=file.read_text(encoding='utf-8'))
@@ -183,7 +196,7 @@ def main():
                 window.chrome = {
                     runtime: {getManifest: () => ({version: ''' + json.dumps(manifest['version']) + '''}),
                               sendMessage: (_message, callback) => callback && callback({ok:true})},
-                    storage: {local: {get: async defaults => defaults}},
+                    storage: {local: {get: async defaults => defaults, set: async () => {}}},
                 };
             })();''')
             page = context.new_page()
@@ -195,12 +208,15 @@ def main():
             expect(page.locator('#accountsWrap .workspace-entry')).to_have_count(2)
             expect(page.locator('#accountsWrap')).to_contain_text('产品设计团队')
             expect(page.locator('#accountsWrap')).to_contain_text('剩余 0 张券')
+            expect(page.locator('#accountsWrap .metric-value')).to_have_text(['65%', '38%', '88%', '76%', '0%', '18%'])
+            expect(page.locator('#accountsWrap .metric-reset').first).to_have_text('今天 20:00 重置')
+            expect(page.locator('#accountsWrap .profile-note')).to_have_text('已用尽，预计今天 18:00 恢复')
             expect(page.locator('#accountsWrap .workspace-entry').nth(1)
                    .get_by_role('button', name='用券', exact=True)).to_be_disabled()
             expect(page.locator('#authBadge')).to_have_text('已登录')
-            expect(page.locator('#resumeQueueCount')).to_contain_text('续跑中 1 · 等待 1')
-            expect(page.locator('#resumeQueue')).to_contain_text('持续续跑')
-            expect(page.locator('#resumeQueue')).to_contain_text('单次续跑')
+            expect(page.locator('#resumeQueueList .resume-queue-row')).to_have_count(3)
+            expect(page.locator('#resumeQueue')).to_contain_text('持续到完成')
+            expect(page.locator('#resumeQueue')).to_contain_text('只跑一轮')
             page.locator('#trendChart path.line-5h').wait_for(state='attached')
             page.wait_for_function('Array.from(document.images).every(image => image.complete)')
             # Capture natural components without rearranging the page. Enough

@@ -68,12 +68,12 @@ function harness() {
     el: (tag, text, cls) => new Element(tag, text, cls),
     pill: (text, tone) => new Element('span', text, tone),
     empty: text => new Element('div', text), initials: () => 'T', statusTone: () => '',
-    usedPercent: window => window && typeof window.used_percent === 'number' ? window.used_percent : null,
     kv: (box, label, value) => box.appendChild(new Element('div', label + ':' + value)),
-    setMeter() {}, setStat(selector, value, _tone, hint) {
+    setMeter(selector, value, tone) { $(selector).style.width = value + '%'; $(selector).className = tone; },
+    setStat(selector, value, _tone, hint) {
       $(selector).textContent = value;
       if (hint !== undefined) $(selector + 'Hint').textContent = hint;
-    }, formatReset: () => '', formatAge: () => '',
+    }, formatAge: () => '',
     formatDate: () => '', formatDuration: () => '',
     confirm: () => true, window: { confirm: () => true },
     pendingReads: new Map(), readGeneration: 0, trendFetchedAt: 0,
@@ -85,7 +85,7 @@ function harness() {
     },
     async refreshPoolQuotas() {}, refresh() {}, refreshTrend() {}, async saveAccountOrder() {},
   });
-  vm.runInContext(script + '\nglobalThis.ui = {renderAuth, renderSwitch, renderAccounts, renderQuota, poolCredits, poolQuotaLine, planLabel, movedToTrash, openTrash, loadTrash, changeTrash, renderSwitchOrder};', ctx);
+  vm.runInContext(script + '\nglobalThis.ui = {renderAuth, renderSwitch, renderAccounts, renderQuota, quotaRemaining, remainingLabel, resetMillis, resetMoment, quotaMetric, poolGroups, visiblePool, poolView, poolCredits, poolQuotaLine, planLabel, movedToTrash, openTrash, loadTrash, changeTrash, renderSwitchOrder};', ctx);
   return {
     $, ui: ctx.ui, calls,
     advance(ms) { clock += ms; },
@@ -104,6 +104,166 @@ function harness() {
 const quota = reset_credits => ({ ok: true, email: 'test@example.com', reset_credits });
 const descendants = node => [node, ...node.children.flatMap(descendants)];
 const resetAction = h => descendants(h.account()).find(node => node.tagName === 'button' && node.textContent === '用券');
+
+const withClass = (node, cls) => descendants(node).filter(child => child.className.split(' ').includes(cls));
+const sampleMs = 1800000000000;
+const fetched_at = new Date(sampleMs).toISOString();
+
+test('remaining percentages and progress bars agree in the pool, overview and quota detail', () => {
+  const h = harness();
+  h.render({ ok: true, allowed: true, fetched_at,
+    primary_window: { used_percent: 35, window_seconds: 18000, reset_after_seconds: 3600 },
+    secondary_window: { used_percent: 62, window_seconds: 604800, reset_at: new Date(2027, 0, 20, 14, 5).getTime() / 1000 } });
+  const [short, long] = withClass(h.account(), 'pool-metric');
+  assert.equal(withClass(short, 'metric-value')[0].textContent, '65%');
+  assert.equal(withClass(long, 'metric-value')[0].textContent, '38%');
+  assert.equal(withClass(long, 'metric-reset')[0].textContent, '1 月 20 日 14:05 重置');
+  assert.equal(h.$('#statQuota7dHint').textContent, '1 月 20 日 14:05 重置');
+  assert.equal(h.$('#statQuota5h').textContent, '65%');
+  assert.equal(h.$('#quota7dLabel').textContent, '剩余 38%');
+  const meter = withClass(short, 'remaining-track')[0];
+  assert.equal(meter['aria-label'], '5 小时剩余额度');
+  assert.equal(meter['aria-valuenow'], '65');
+  assert.equal(meter.children[0].style.width, '65%');
+  assert.equal(h.$('#quota5hBar').style.width, '65%');
+});
+
+test('remaining values distinguish tiny positive amounts, missing windows and invalid readings from zero', () => {
+  const { quotaRemaining, remainingLabel, quotaMetric } = harness().ui;
+  for (const used_percent of [null, undefined, false, -1, 101, NaN, Infinity, '']) {
+    assert.equal(quotaRemaining({ used_percent }), null);
+  }
+  assert.equal(remainingLabel(quotaRemaining({ used_percent: 99.9999 })), '<1%');
+  assert.equal(remainingLabel(quotaRemaining({ used_percent: 0.01 })), '>99%');
+  assert.equal(remainingLabel(quotaRemaining({ used_percent: 100 })), '0%');
+  const missing = quotaMetric({ ok: true, window_states: { primary_window: 'not_applicable' } }, 'primary_window');
+  assert.equal(withClass(missing, 'metric-value')[0].textContent, '不适用');
+  assert.equal(withClass(missing, 'metric-reset')[0].textContent, '');
+  assert.equal(withClass(missing, 'remaining-track')[0].style.visibility, 'hidden');
+  assert.doesNotMatch(missing.textContent, /0%/);
+});
+
+test('relative reset times stay anchored to the last reading and a passed deadline waits for new data', () => {
+  const h = harness();
+  const win = { used_percent: 100, reset_after_seconds: 3600 };
+  const sample = { ok: true, allowed: false, fetched_at, primary_window: win };
+  const fixed = sampleMs + 3600000;
+  assert.equal(h.ui.resetMillis(win, fetched_at), fixed);
+  assert.equal(h.ui.resetMillis({ reset_at: fixed }), fixed);
+  assert.equal(h.ui.resetMillis({ reset_at: fixed / 1000 }), fixed);
+  assert.equal(h.ui.resetMillis(win), null);
+  assert.equal(h.ui.resetMoment(h.ui.resetMillis({ reset_at: 0 })), '重置时间未知');
+  h.render(sample);
+  assert.match(withClass(h.account(), 'profile-note')[0].textContent, /已用尽，预计.*恢复/);
+  assert.equal(h.account().children[0].dataset.group, 'empty');
+  h.advance(3600000);
+  h.render(sample);
+  assert.equal(h.ui.resetMillis(win, fetched_at), fixed);
+  assert.equal(h.account().children[0].dataset.group, 'pending');
+  assert.match(h.account().textContent, /已到重置时间，待刷新/);
+  assert.doesNotMatch(h.account().textContent, /预计.*恢复/);
+  assert.equal(h.$('#statQuota5h').textContent, '0%');
+});
+
+test('earliest recovery sorts separate workspaces by the last limiting window without mutating priorities', () => {
+  const h = harness();
+  const accounts = [
+    { email: 'case@example.com', name: 'One', priority: 100, has_auth_snapshot: true, profiles: [
+      { profile_id: 'late', workspace_name: 'Desk', plan: 'plus' },
+      { profile_id: 'early', workspace_name: 'Studio', plan: 'team' }] },
+    { email: 'other@example.com', name: 'Two', priority: 75, has_auth_snapshot: true },
+    { email: 'unknown@example.com', name: 'Unknown', has_auth_snapshot: true },
+  ];
+  const window = reset_after_seconds => ({ used_percent: 100, reset_after_seconds });
+  const empty = { ok: true, allowed: false, fetched_at };
+  h.assign({ lastAccounts: accounts, poolQuotas: {
+    late: { ...empty, primary_window: window(500), secondary_window: window(7200) },
+    early: { ...empty, primary_window: window(1000) },
+    'other@example.com': { ...empty, secondary_window: window(3600) },
+    'unknown@example.com': { ...empty, primary_window: window(200), secondary_window: window(null) },
+  } });
+  const before = JSON.stringify(accounts);
+  const rendered = () => {
+    h.ui.renderAccounts(accounts);
+    return descendants(h.$('#accountsWrap')).filter(node => node.dataset.profileRef).map(node => node.dataset.profileRef);
+  };
+  const groups = h.ui.poolGroups(accounts);
+  assert.equal(groups[0].views[0].recovery, sampleMs + 7200000);
+  assert.equal(groups[2].views[0].recovery, Infinity);
+  assert.equal(h.ui.visiblePool(groups).length, 3);
+  assert.deepEqual(rendered(), ['late', 'early', 'other@example.com', 'unknown@example.com']);
+  assert.equal(h.account().draggable, true);
+  h.ui.poolView.order = 'recovery';
+  assert.deepEqual(rendered(), ['early', 'other@example.com', 'late', 'unknown@example.com']);
+  assert.equal(h.account().draggable, false);
+  assert.equal(h.$('#poolCount').textContent, '3 个账号 · 4 个工作区');
+  h.ui.poolView.order = 'manual';
+  for (const query of ['STUDIO', 'Team']) {
+    h.ui.poolView.query = query;
+    assert.deepEqual(rendered(), ['early']);
+    assert.equal(h.account().draggable, false);
+  }
+  assert.equal(JSON.stringify(accounts), before);
+  assert.equal(h.calls.length, 0);
+});
+
+test('available filter excludes stale, disabled, rejected and unconfirmed workspaces', () => {
+  const h = harness();
+  const accounts = ['ok', 'stale', 'disabled', 'rejected', 'unknown'].map(key =>
+    ({ email: key + '@example.com', has_auth_snapshot: true, disabled: key === 'disabled' }));
+  const available = { ok: true, allowed: true, primary_window: { used_percent: 40 } };
+  h.assign({ lastAccounts: accounts, poolQuotas: {
+    'ok@example.com': available,
+    'stale@example.com': { ...available, stale: true },
+    'disabled@example.com': available,
+    'rejected@example.com': { ...available, refresh_error: { status_code: 401 } },
+    'unknown@example.com': { ok: true },
+  } });
+  h.ui.renderAccounts(accounts);
+  const filter = label => h.$('#poolFilters').children.find(button => button.textContent.startsWith(label));
+  assert.equal(filter('待更新').textContent, '待更新2');
+  filter('有额度').listeners.click();
+  assert.equal(h.$('#accountsWrap').children.length, 1);
+  assert.equal(h.account().dataset.email, 'ok@example.com');
+  filter('需处理').listeners.click();
+  assert.equal(h.account().dataset.email, 'rejected@example.com');
+  assert.match(withClass(h.account(), 'profile-note')[0].textContent, /刷新失败，显示上次数据/);
+  assert.equal(withClass(h.account(), 'metric-value')[0].textContent, '60%');
+  assert.equal(h.calls.length, 0);
+});
+
+test('an ordinary background refresh keeps usable and exhausted rows in their existing filters', () => {
+  const h = harness();
+  for (const [filter, used] of [['available', 28], ['empty', 100]]) {
+    h.ui.poolView.filter = filter;
+    const value = { ok: true, allowed: used < 100, fetched_at,
+      primary_window: { used_percent: used, reset_after_seconds: 1800 } };
+    h.render(value);
+    const identity = () => withClass(h.account(), 'pool-identity')[0].textContent;
+    const initial = identity();
+    h.render({ ...value, stale: true, pending: true });
+    assert.equal(identity(), initial);
+    assert.equal(h.account().children[0].dataset.group, filter);
+    assert.match(withClass(h.account(), 'quota-line')[0].textContent, /正在刷新/);
+  }
+});
+
+test('advanced account controls stay collapsed until requested and remain open across refreshes', () => {
+  const h = harness();
+  h.render({ ok: true, allowed: true });
+  const details = () => withClass(h.account(), 'pool-more')[0];
+  const toggle = () => descendants(h.account()).find(n => n['aria-expanded']);
+  assert.equal(details().hidden, true);
+  assert.equal(toggle()['aria-expanded'], 'false');
+  toggle().listeners.click();
+  assert.equal(details().hidden, false);
+  h.render({ ok: true, allowed: true, primary_window: { used_percent: 50 } });
+  assert.equal(details().hidden, false);
+  assert.equal(toggle().textContent, '收起');
+  toggle().listeners.click();
+  assert.equal(details().hidden, true);
+  assert.equal(h.calls.length, 0);
+});
 
 test('same-email workspaces show independent current identity and redeem only the selected profile', async () => {
   const h = harness();
@@ -256,7 +416,8 @@ test('Pro explicitly missing a primary limit is not shown as five-hour quota', (
   assert.equal(h.$('#quotaPrimaryName').textContent, '主窗口');
   assert.equal(h.$('#quota5hLabel').textContent, '不适用');
   assert.equal(h.$('#quotaSecondaryName').textContent, '7 天窗口');
-  assert.match(h.$('#quota7dLabel').textContent, /已用 80%/);
+  assert.equal(h.$('#quota7dLabel').textContent, '剩余 20%');
+  assert.equal(h.$('#quota7dBar').style.width, '20%');
 });
 
 test('Free custom windows and unknown usage do not become full quota', () => {
@@ -388,7 +549,7 @@ test('pending refresh keeps usage, coupon inventory and original sampling age vi
   h.assign({ formatAge: () => '2 分钟前', formatDate: value => value });
   h.render({ ...quota({ known: true, available_count: 2 }), pending: true,
     primary_window: { used_percent: 35 }, fetched_at: '2026-01-01T00:00:00Z' });
-  assert.match(h.account().textContent, /已用 35%.*2 分钟前.*正在刷新/);
+  assert.match(h.account().textContent, /剩余 65%.*2 分钟前.*正在刷新/);
   assert.match(h.account().textContent, /剩余 2 张券/);
   assert.match(h.$('#quotaBox').textContent, /2026-01-01T00:00:00Z · 2 分钟前/);
   assert.match(h.$('#quotaBox').textContent, /正在后台更新，显示上次数据/);
@@ -398,9 +559,9 @@ test('refresh failure is distinguished from unavailable quota while preserving k
   const h = harness();
   h.render({ ...quota({ known: true, available_count: 0 }), stale: true,
     primary_window: { used_percent: 60 }, refresh_error: { message: 'network down' } });
-  assert.match(h.account().textContent, /已用 60%.*刷新失败，保留上次数据/);
+  assert.match(h.account().textContent, /剩余 40%.*刷新失败，保留上次数据/);
   assert.match(h.$('#quotaBox').textContent, /刷新失败，显示上次数据/);
-  assert.match(h.$('#quota5hLabel').textContent, /已用 60%/);
+  assert.equal(h.$('#quota5hLabel').textContent, '剩余 40%');
   assert.equal(h.$('#quotaResetBtn').disabled, true);
 });
 
@@ -413,7 +574,7 @@ test('rejected single-workspace authorization stays visible with a targeted relo
     refresh_error: { error: 'auth_error', status_code: 401 } } },
     openLoginModal: (email, options) => logins.push({ email, options }) });
   h.ui.renderAccounts([{ email: profile.email, has_auth_snapshot: true, profiles: [profile] }]);
-  assert.match(h.account().textContent, /已用 35%.*授权被拒绝（HTTP 401）.*请重新登录或检查工作区权限.*300 秒后自动重试/);
+  assert.match(h.account().textContent, /剩余 65%.*授权被拒绝（HTTP 401）.*请重新登录或检查工作区权限.*300 秒后自动重试/);
   assert.match(h.account().textContent, /授权待更新/);
   assert.doesNotMatch(h.account().textContent, /可切换/);
   const login = descendants(h.account()).find(n => n.tagName === 'button' && n.textContent === '重新登录');
@@ -434,7 +595,7 @@ test('one rejected workspace does not mark the other same-email workspace as inv
   }, openLoginModal: (email, options) => logins.push({ email, options }) });
   h.ui.renderAccounts([{ email: personal.email, has_auth_snapshot: true, profiles: [personal, team] }]);
   const sections = descendants(h.account()).filter(n => n.className === 'workspace-entry');
-  assert.doesNotMatch(sections[0].textContent, /授权待更新|授权被拒绝|封禁|删除/);
+  assert.doesNotMatch(sections[0].textContent, /授权待更新|授权被拒绝|封禁|账号已删除/);
   assert.match(sections[1].textContent, /授权待更新.*授权被拒绝（HTTP 403）.*正在重试/);
   assert.doesNotMatch(sections[1].textContent, /封禁|账号已删除/);
   const login = descendants(sections[1]).find(n => n.tagName === 'button' && n.textContent === '重新登录');
@@ -447,7 +608,7 @@ test('temporary quota errors show the reason and retry delay in the account row'
   const h = harness();
   h.render({ ...quota({ known: true, available_count: 1 }), primary_window: { used_percent: 35 },
     retry_after_seconds: 30, refresh_error: { error: 'request_failed', message: '连接超时' } });
-  assert.match(h.account().textContent, /已用 35%.*网络请求失败：连接超时.*30 秒后自动重试/);
+  assert.match(h.account().textContent, /剩余 65%.*网络请求失败：连接超时.*30 秒后自动重试/);
   assert.doesNotMatch(h.account().textContent, /授权待更新|重新登录/);
 });
 

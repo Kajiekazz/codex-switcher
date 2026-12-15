@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const html = fs.readFileSync(path.join(__dirname, '../codex_switcher/dashboard.html'), 'utf8');
-const fragment = html.slice(html.indexOf('  function renderSwitchToggles('), html.indexOf('  function renderSms('));
+const fragment = html.slice(html.indexOf('  function autoResultLabel('), html.indexOf('  function renderSms('));
 const binding = html.split('\n').find(line => line.includes('$("#toggleAutoSwitch").addEventListener('));
 
 function harness() {
@@ -38,6 +38,15 @@ test('automatic switching remains available without a manual permission checkbox
   h.render({ switching: { enabled: false }, auto_switch: { enabled: false } });
   assert.equal(h.$('#toggleAutoSwitch').disabled, false);
   assert.match(h.$('#toggleHint').textContent, /只在手动点/);
+});
+
+test('the switch status uses a readable result for quota and recovery checks', () => {
+  const h = harness();
+  for (const [last_result, expected] of [['quota_ok', '当前额度可用'], ['no_candidate', '等待可用账号'], ['quota_recovered', '额度已恢复']]) {
+    h.render({ auto_switch: { enabled: true, running: true, last_result } });
+    assert.ok(h.$('#toggleHint').textContent.includes(expected));
+    assert.ok(!h.$('#toggleHint').textContent.includes(last_result));
+  }
 });
 
 test('the automatic switch checkbox submits its own setting', async () => {

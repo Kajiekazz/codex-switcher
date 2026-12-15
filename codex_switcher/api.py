@@ -613,7 +613,7 @@ def make_handler(
                             ),
                             "goal_resume_enabled": goal_resume.enabled(),
                             "goal_resume_running": goal_resume.running(),
-                            "session_api_version": 5,
+                            "session_api_version": 6,
                             "theme_subscribers": THEME_BUS.count(),
                             "login_enabled": config.login_enabled(),
                             "login_driver": config.login_driver(),
@@ -838,8 +838,9 @@ def make_handler(
                             query.get("subagents", ["0"])[0] == "1"
                         ),
                         force=query.get("force", ["0"])[0] == "1",
+                        inspect_ids=query.get("inspect", [])[:30],
                     )
-                    payload["session_api_version"] = 5
+                    payload["session_api_version"] = 6
                     _send_json(self, 200, {"ok": True, **payload})
                     return
                 if path == "/api/sms/status":
@@ -1801,7 +1802,21 @@ def make_handler(
                     _send_json(self, 200, {"ok": True, "job": job})
                     return
 
-                if path == "/api/goals/remove":
+                if path == "/api/goals/register":
+                    body = _read_json(self)
+                    if body.get("confirm") is not True:
+                        _send_json(self, 400, {"ok": False, "error": "confirmation_required"})
+                        return
+                    try:
+                        outcome = goal_resume.register_running(body.get("thread_id"), body.get("turn_id"))
+                    except GoalResumeError as exc:
+                        _send_json(self, 409 if exc.code == "turn_changed" else 400,
+                                   {"ok": False, "error": exc.code, "message": exc.message})
+                        return
+                    _send_json(self, 200, outcome)
+                    return
+
+                if path in {"/api/goals/remove", "/api/goals/interrupt"}:
                     body = _read_json(self)
                     if body.get("confirm") is not True:
                         _send_json(self, 400, {"ok": False, "error": "confirmation_required"})
@@ -1810,7 +1825,8 @@ def make_handler(
                         _send_json(self, 400, {"ok": False, "error": "thread_ids_required"})
                         return
                     try:
-                        outcome = goal_resume.remove(body["thread_ids"])
+                        action = goal_resume.interrupt if path.endswith("/interrupt") else goal_resume.remove
+                        outcome = action(body["thread_ids"], expected_turns=body.get("expected_turns"))
                     except (GoalResumeError, AppServerError) as exc:
                         _send_json(self, 400, {"ok": False, "error": getattr(exc, "code", "remove_failed"), "message": str(exc)})
                         return
@@ -1877,7 +1893,10 @@ def make_handler(
 
                 if path == "/api/goals/auto-resume":
                     body = _read_json(self)
-                    thread_id = (body.get("thread_id") or "").strip()
+                    if not isinstance(body.get("enabled"), bool):
+                        _send_json(self, 400, {"ok": False, "error": "invalid_option", "message": "enabled 必须是布尔值"})
+                        return
+                    thread_id = body["thread_id"].strip() if isinstance(body.get("thread_id"), str) else ""
                     if not thread_id:
                         _send_json(
                             self,
@@ -1889,9 +1908,13 @@ def make_handler(
                             },
                         )
                         return
-                    payload = goal_resume.set_auto_resume_thread(
-                        thread_id, body.get("enabled") is True
-                    )
+                    try:
+                        payload = goal_resume.set_auto_resume_thread(
+                            thread_id, body.get("enabled") is True
+                        )
+                    except GoalResumeError as exc:
+                        _send_json(self, 400, {"ok": False, "error": exc.code, "message": exc.message})
+                        return
                     _send_json(self, 200, payload)
                     return
 

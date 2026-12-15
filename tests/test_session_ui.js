@@ -28,6 +28,8 @@ class Element {
   addEventListener(event, callback) { this.listeners[event] = callback; }
   setAttribute(name, value) { this[name] = value; }
   focus() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
 }
 
 function harness(initial = {}, storage = new Map()) {
@@ -60,7 +62,7 @@ function harness(initial = {}, storage = new Map()) {
       calls.push({ url, body });
       if (answer) return answer(url, body);
       if (url.startsWith('/api/goals') && !options) return {
-        session_api_version: 5, enabled: true, goals: [], sessions: { total: 0 }, auto_resume: { enabled: false, thread_ids: [] },
+        session_api_version: 6, enabled: true, goals: [], sessions: { total: 0 }, auto_resume: { enabled: false, thread_ids: [] },
       };
       if (url === '/api/goals/auto-resume') return { thread_ids: body.enabled ? [body.thread_id] : [] };
       if (url === '/api/goals/cancel-queued') return { results: body.thread_ids.map(thread_id => ({ thread_id, state: 'cancelled' })) };
@@ -71,7 +73,8 @@ function harness(initial = {}, storage = new Map()) {
     globalThis.ui = {
       goalJobThreads, canCreateGoal, goalResultLabel, autoResumeControl, goalLabel,
       renderGoals, renderGoalJob, renderGoalHistory, goalResumeBadge, sessionRow,
-      toggleAutoResume, enableAutoResume, restartAndRetry, cancelGoalResume,
+      toggleAutoResume, enableAutoResume, registerRunning, cancelGoalResume, interruptContinuation,
+      taskRows, taskPresentation, blockedResume, pickerSections, renderPicker, openGoalPicker, closeGoalPicker,
       submitCreateGoals, refreshGoals, runGoalResume, autoResumeSummary, stopGoalPoll,
       queueRow, renderResumeQueue, pauseContinuations, removeContinuations, openLongGoal, closeLongGoal, updateLongGoalControls,
       setState(value) { goalState = value; syncAutoResume(); },
@@ -79,6 +82,7 @@ function harness(initial = {}, storage = new Map()) {
       query(value) { goalQuery = value; },
       select(ids) { goalSelected.clear(); ids.forEach(id => goalSelected.add(id)); }
     };`, context);
+  $('#goalPicker').open = true;
   context.ui.setState({ backendCompatible: true, enabled: true, goals: [], sessions: { total: 0 }, autoResume: { enabled: false, threadIds: [] }, ...initial });
   return { ui: context.ui, $, calls, confirmations, timers, storage,
     advance(ms) { clock += ms; },
@@ -111,9 +115,11 @@ test('rendered rows do not label completed or skipped threads as queued', () => 
 
 test('marking an automatic target does not enable the global switch', async () => {
   const h = harness();
+  h.respond((url, body) => body ? { thread_ids: ['target'] } : {
+    session_api_version: 6, enabled: true, auto_resume: { enabled: false, thread_ids: ['target'] } });
   await h.ui.toggleAutoResume('target', true);
   assert.equal(h.ui.state().autoResume.enabled, false);
-  assert.equal(h.ui.autoResumeControl('target').label, '切号自动恢复：已暂停（全局）');
+  assert.equal(h.ui.autoResumeControl('target').label, '自动恢复已全局暂停');
   assert.match(h.$('#goalMsg').textContent, /总开关目前暂停/);
   assert.equal(h.calls.some(call => call.url === '/api/settings'), false);
 });
@@ -127,15 +133,29 @@ test('the master switch is an explicit hot-applied pause/resume control', async 
   assert.equal(h.confirmations.length, 0);
 });
 
-test('explicit retry just queues the threads again, without takeover flags or settings writes', async () => {
-  const h = harness();
-  await h.ui.restartAndRetry(['busy']);
-  assert.deepEqual(h.calls[0], { url: '/api/goals/resume',
-    body: { thread_ids: ['busy'], dry_run: false, confirm: true, continue_once: false } });
-  assert.equal(h.calls.some(call => call.url === '/api/settings'), false);
-  assert.equal(h.confirmations.length, 0);
-  assert.match(h.$('#goalMsg').textContent, /已重新排队 1 个目标/);
-  assert.match(h.$('#goalMsg').textContent, /进度在 Codex 里看/);
+test('automatic registration is separate from submission and does not modify goals', async () => {
+  const h = harness({ sessions: { recent: [thread('busy', { execution: { state: 'running', turn_id: 'one' } })] } });
+  h.respond((url, body) => body ? { thread_ids: ['busy'] } : { session_api_version: 6, enabled: true,
+    auto_resume: { enabled: true, thread_ids: ['busy'] },
+    resume_queue: { registrations: [{ thread_id: 'busy', registration_only: true, continue_once: true }] } });
+  await h.ui.registerRunning('busy', 'one');
+  assert.deepEqual(h.calls.filter(call => call.body), [{ url: '/api/goals/register',
+    body: { confirm: true, thread_id: 'busy', turn_id: 'one' } }]);
+  assert.equal(h.ui.taskRows().length, 1);
+  assert.match(h.$('#resumeQueueList').textContent, /仅自动恢复.*取消自动恢复/);
+  assert.doesNotMatch(h.$('#resumeQueueList').textContent, /立即停止|删除任务|正在续跑/);
+});
+
+test('a later ordinary turn can be registered without taking over the conversation', () => {
+  const current = { state: 'running', turn_id: 'later' };
+  const item = { thread_id: 'ordinary', registration_only: true, different_turn: true, continue_once: true };
+  const h = harness({ execution: { ordinary: current }, autoResume: { enabled: true, threadIds: ['ordinary'] },
+    resumeQueue: { registrations: [item] } });
+  const row = h.ui.queueRow(item);
+  assert.match(row.textContent, /当前回合还未登记.*登记本轮.*取消自动恢复/);
+  assert.doesNotMatch(row.textContent, /立即停止|删除任务|正在续跑/);
+  assert.match(h.ui.sessionRow(thread('ordinary', { has_goal: false })).textContent, /加入自动恢复/);
+  assert.deepEqual(h.calls, []);
 });
 
 test('stop selection ignores finished and skipped threads and targets only remaining work', async () => {
@@ -218,11 +238,11 @@ test('queue disappearance does not claim that a turn started', () => {
   assert.match(archived.title, /取消归档/);
 });
 
-test('the header badge counts messages still waiting in the queue', () => {
-  const h = harness({ queueWatch: { pending: 2 } });
+test('filter totals correspond to visible tasks, never to unrelated queue messages', () => {
+  const h = harness({ queueWatch: { pending: 2 }, resumeQueue: { items: [{ thread_id: 'one', group: 'waiting', state: 'queued' }] } });
   h.ui.renderGoals();
-  assert.match(h.$('#goalResumeBadge').textContent, /可继续会话/);
-  assert.match(h.$('#goalResumeBadge').textContent, /队列 2/);
+  assert.match(h.$('#resumeFilters').textContent, /管理中1.*等待中1/);
+  assert.doesNotMatch(h.$('#resumeFilters').textContent, /等待中2/);
 });
 
 test('a filtered list does not offer to delete unseen automatic marks', () => {  const h = harness({ autoResume: { enabled: true, threadIds: ['not-in-current-page'] } });
@@ -253,7 +273,7 @@ test('late status responses cannot overwrite a newer rendered state', async () =
 
 test('active goal polling owns its cadence while manual refresh still runs immediately', async () => {
   const h = harness();
-  h.respond(() => ({ enabled: true, session_api_version: 5, sessions: { total: 0 }, execution_watch: { active: 1 } }));
+  h.respond(() => ({ enabled: true, session_api_version: 6, sessions: { total: 0 }, execution_watch: { active: 1 } }));
   await h.ui.refreshGoals();
   assert.equal(h.calls[0].url, '/api/goals?force=1');
   assert.equal(h.timers.length, 1);
@@ -275,8 +295,8 @@ test('automatic goal reads share an in-progress request without delaying manual 
   assert.equal(h.calls.length, 1);
   const manual = h.ui.refreshGoals();
   assert.equal(h.calls.length, 2);
-  resolve[1]({ session_api_version: 5, sessions: { total: 2 } }); await manual;
-  resolve[0]({ session_api_version: 5, sessions: { total: 1 } }); await Promise.all([automatic, duplicate]);
+  resolve[1]({ session_api_version: 6, sessions: { total: 2 } }); await manual;
+  resolve[0]({ session_api_version: 6, sessions: { total: 1 } }); await Promise.all([automatic, duplicate]);
   assert.equal(h.ui.state().sessions.total, 2);
 });
 
@@ -295,10 +315,10 @@ test('an old backend blocks new mutations until the service is updated', async (
   assert.equal(h.$('#goalPreviewBtn').disabled, true);
   h.ui.openLongGoal('current');
   assert.equal(h.$('#longGoalContinue').disabled, true);
-  assert.equal(h.$('#goalStopBtn').disabled, true);
+  assert.equal(h.$('#resumeAdd').disabled, true);
   const before = h.calls.length;
   await h.ui.runGoalResume(false);
-  await h.ui.restartAndRetry(['current']);
+  await h.ui.registerRunning('current', 'turn');
   await h.ui.submitCreateGoals();
   await h.ui.enableAutoResume();
   await h.ui.toggleAutoResume('current', true);
@@ -344,7 +364,7 @@ test('retrying a paused goal preserves the selected single-turn mode', async () 
   const row = h.ui.queueRow({ thread_id: 'paused', label: '需处理', group: 'attention', goal_status: 'paused',
     can_retry: true, continue_once: true });
   const actions = row.children.find(child => child.className === 'row-actions');
-  const resume = actions.children.find(child => child.textContent === '继续');
+  const resume = actions.children.find(child => child.textContent === '重试');
   await resume.listeners.click();
   assert.equal(h.calls[0].body.continue_once, true);
 });
@@ -354,7 +374,8 @@ test('a goal active flag does not show a running turn or a stop action', () => {
   const row = h.ui.sessionRow(thread('idle'), null, new Set(), 'recent');
   assert.doesNotMatch(row.textContent, /会话运行中|前往 Codex 停止/);
   const running = h.ui.sessionRow(thread('running', { execution: { state: 'running' } }), null, new Set(), 'recent');
-  assert.match(running.textContent, /会话运行中.*前往 Codex 停止/);
+  assert.match(running.textContent, /会话运行中.*加入自动恢复/);
+  assert.doesNotMatch(running.textContent, /立即停止|前往 Codex 停止/);
 });
 
 test('resuming a long-running goal is a separate explicit operation', async () => {
@@ -364,13 +385,18 @@ test('resuming a long-running goal is a separate explicit operation', async () =
   assert.equal(h.confirmations.length, 0);
 });
 
-test('each session exposes explicit single and continuous actions', async () => {
-  const find = (node, text) => node.textContent === text && node.listeners.click ? node : node.children.map(child => find(child, text)).find(Boolean);
-  for (const [label, once] of [['单次续跑', true], ['持续续跑', false]]) {
+test('the picker uses a single mode choice for selected sessions', async () => {
+  assert.match(html, /<option value="once">只跑一轮<\/option><option value="continuous">持续到完成<\/option>/);
+  for (const [mode, once] of [['once', true], ['continuous', false]]) {
     const h = harness({ sessions: { total: 1, recent: [thread('choice')] } });
     const row = h.ui.sessionRow(thread('choice'), null, new Set(), 'recent');
-    await find(row, label).listeners.click();
+    const box = row.children[0].children[0];
+    box.checked = true;
+    box.listeners.change();
+    h.$('#goalResumeMode').value = mode;
+    await h.ui.runGoalResume(false);
     assert.equal(h.calls[0].body.continue_once, once);
+    assert.equal(h.$('#goalPicker').open, false);
   }
 });
 
@@ -383,7 +409,8 @@ test('clicking continuation during an active turn stays informational and sends 
   assert.doesNotMatch(h.$('#goalMsg').className, /bad|warn/);
   assert.match(h.$('#resumeRequestFeedback').textContent, /busy.*未新增排队.*也未修改长期目标/);
   assert.equal(h.$('#resumeRequestFeedback').hidden, false);
-  assert.match(h.ui.sessionRow(initial.sessions.recent[0], null, new Set()).textContent, /本次操作：未新增排队/);
+  assert.match(h.ui.sessionRow(initial.sessions.recent[0], null, new Set()).textContent, /加入自动恢复/);
+  assert.equal(h.ui.taskRows().length, 0);
   assert.equal(h.ui.state().resumeQueue, undefined);
   const reloaded = harness(initial, h.storage);
   reloaded.ui.renderGoals();
@@ -394,12 +421,12 @@ test('clicking continuation during an active turn stays informational and sends 
 test('backend active-turn races show the same non-queued result without inventing a task', async () => {
   const h = harness({ sessions: { recent: [thread('race')] } });
   h.respond((url, body) => body ? { job: { noop: true, state: 'already_running', skipped_running: ['race'] } } :
-    { session_api_version: 5, enabled: true, sessions: { recent: [thread('race', { execution: { state: 'running' } })] } });
+    { session_api_version: 6, enabled: true, sessions: { recent: [thread('race', { execution: { state: 'running' } })] } });
   await h.ui.runGoalResume(false, ['race'], false);
   assert.equal(h.calls.filter(call => call.body).length, 1);
   assert.match(h.$('#resumeRequestFeedback').textContent, /未新增排队.*会话正在运行/);
   assert.doesNotMatch(h.$('#resumeRequestFeedback').textContent, /服务已受理|正在续跑/);
-  assert.match(h.$('#resumeQueueCount').textContent, /续跑中 0.*等待 0/);
+  assert.equal(h.ui.taskRows().length, 0);
 });
 
 test('a slow submission stays visible and cannot be submitted twice before acceptance', async () => {
@@ -407,7 +434,7 @@ test('a slow submission stays visible and cannot be submitted twice before accep
   h.ui.select(['slow']);
   let accept;
   h.respond((url, body) => body ? new Promise(resolve => { accept = resolve; }) :
-    { session_api_version: 5, enabled: true, sessions: { recent: [thread('slow')] },
+    { session_api_version: 6, enabled: true, sessions: { recent: [thread('slow')] },
       // The previous attempt is not evidence that this new request completed.
       last_resume: { slow: { job_id: 'old', ok: true, execution: { state: 'completed' } } } });
   const submission = h.ui.runGoalResume(false, ['slow'], true);
@@ -427,7 +454,7 @@ test('the click receipt follows its own queue entry through start and completion
   let phase = 'queued';
   const labels = { queued: '已排队', running: '正在续跑', completed: '单次续跑已结束' };
   h.respond((url, body) => body ? { job: { id: 'own' } } : {
-    session_api_version: 5, enabled: true, sessions: { recent: [thread('target')] },
+    session_api_version: 6, enabled: true, sessions: { recent: [thread('target')] },
     resume_queue: { items: [{ thread_id: 'target', title: 'target', state: phase,
       group: phase === 'completed' ? 'recent' : phase === 'running' ? 'running' : 'waiting',
       label: labels[phase], result: { job_id: 'own' } }] },
@@ -494,8 +521,10 @@ test('bulk mode selection controls all explicitly selected sessions', async () =
 test('queue cancellation remains available after the dispatch job has finished', async () => {
   const h = harness({ running: false, lastResume: { pending: { owned_queue: true, pending: true } } });
   h.ui.renderGoals();
-  assert.equal(h.$('#goalStopBtn').disabled, false);
+  assert.doesNotMatch(html, /取消全部排队/);
   await h.ui.cancelGoalResume();
+  assert.equal(h.calls.length, 0);
+  await h.ui.cancelGoalResume(['pending']);
   assert.deepEqual(h.calls[0], { url: '/api/goals/cancel-queued', body: { confirm: true, thread_ids: ['pending'] } });
 });
 
@@ -527,22 +556,22 @@ test('missing execution evidence becomes a warning with a concrete action', () =
 
 test('receipt monitoring keeps polling after the queue and dispatch job are both done', async () => {
   const h = harness();
-  h.respond(() => ({ session_api_version: 5, enabled: true, goals: [],
+  h.respond(() => ({ session_api_version: 6, enabled: true, goals: [],
     sessions: { total: 0 }, execution_watch: { active: 1 }, queue_watch: { pending: 0 } }));
   await h.ui.refreshGoals();
   assert.equal(h.ui.state().executionWatch.active, 1);
   assert.equal(h.timers.length, 1);
 });
 
-test('queue actions show pending manual stop without claiming a completed interruption', async () => {
+test('graceful pause waits for the turn to finish without requesting manual intervention', async () => {
   const h = harness({ resumeQueue: { items: [{ thread_id: 'chat', title: 'target', group: 'running',
     state: 'running', label: '正在续跑', can_pause: true }], counts: { running: 1 } } });
   h.respond((url, body) => url === '/api/goals/pause'
-    ? { results: [{ thread_id: 'chat', goal_paused: true, needs_manual_stop: true }] }
-    : { session_api_version: 5, enabled: true, resume_queue: { items: [], counts: {} } });
+    ? { results: [{ thread_id: 'chat', goal_paused: true, after_turn: true, needs_manual_stop: true }] }
+    : { session_api_version: 6, enabled: true, resume_queue: { items: [], counts: {} } });
   await h.ui.pauseContinuations(['chat', 'chat']);
   assert.deepEqual(h.calls[0], { url: '/api/goals/pause', body: { confirm: true, thread_ids: ['chat'] } });
-  assert.match(h.$('#resumeQueueMsg').textContent, /当前回合仍需前往 Codex 停止/);
+  assert.match(h.$('#resumeQueueMsg').textContent, /本轮结束后暂停/);
   assert.doesNotMatch(h.$('#resumeQueueMsg').textContent, /已停止/);
   assert.equal(h.confirmations.length, 0);
 });
@@ -551,9 +580,9 @@ test('the queue uses the same automatic recovery state as the session row', () =
   const h = harness({ autoResume: { enabled: true, threadIds: ['chat'] } });
   const row = h.ui.queueRow({ thread_id: 'chat', title: 'target', group: 'running', label: '正在续跑',
     needs_manual_stop: true, attempts: [] });
-  assert.match(row.textContent, /切号自动恢复：已开启/);
-  assert.match(row.textContent, /前往 Codex 停止/);
-  assert.equal(h.ui.autoResumeControl('chat').label, '切号自动恢复：已开启');
+  assert.equal(row.children.find(node => node.role === 'switch')['aria-checked'], 'true');
+  assert.doesNotMatch(row.textContent, /前往 Codex 停止/);
+  assert.equal(h.ui.autoResumeControl('chat').label, '自动恢复已开启');
 });
 
 test('the unified goal entry reuses the existing objective and never calls create', async () => {
@@ -575,7 +604,7 @@ test('creating a goal through the unified entry saves paused before an explicit 
   h.respond((url, body) => {
     if (url === '/api/goals/create') { created = true; return { created: [{ thread_id: 'ordinary' }] }; }
     if (url === '/api/goals/resume') return { job: { id: 'test-job' } };
-    return { session_api_version: 5, enabled: true,
+    return { session_api_version: 6, enabled: true,
       goals: created ? [{ thread_id: 'ordinary', status: 'paused', objective: 'concrete outcome' }] : [],
       sessions: { total: 1, recent: [thread('ordinary', { has_goal: false })] } };
   });
@@ -588,6 +617,70 @@ test('creating a goal through the unified entry saves paused before an explicit 
   assert.equal(h.calls.filter(call => call.url === '/api/goals/resume').length, 1);
 });
 
+test('the task board stays independent of the picker and deduplicates pinned chats', () => {
+  const pinned = thread('pinned'), next = thread('next');
+  const h = harness({ sessions: { total: 2, pinned: [pinned], projects: [{ id: 'p', items: [pinned, next] }], recent: [next] } });
+  h.$('#goalPicker').open = false;
+  h.ui.renderGoals();
+  assert.equal(h.$('#goalList').children.length, 0);
+  assert.match(h.$('#resumeQueueList').textContent, /暂无续跑任务/);
+  assert.deepEqual(Array.from(h.ui.pickerSections(), section => Array.from(section.items, item => item.thread_id)), [['pinned'], ['next']]);
+  h.ui.select(['pinned']);
+  h.ui.closeGoalPicker();
+  h.ui.renderPicker();
+  assert.equal(h.$('#goalResumeBtn').disabled, true);
+  assert.doesNotMatch(html, /id="goalStopBtn"|id="resumeQueuePauseAll"|codexGoalSelection/);
+});
+
+test('a stop keeps the task and sends the expected turn id only after confirmation', async () => {
+  const h = harness();
+  const row = {thread_id: 'chat', title: 'managed'};
+  h.confirm(false);
+  await h.ui.interruptContinuation(row, 'turn-a');
+  assert.equal(h.calls.length, 0);
+  h.confirm(true);
+  h.respond((url, body) => body ? {results: [{thread_id: 'chat', stopped: true, state: 'paused'}]} :
+    {session_api_version: 6, enabled: true, resume_queue: {items: [{...row, group: 'recent', state: 'paused', can_resume: true}]}});
+  await h.ui.interruptContinuation(row, 'turn-a');
+  assert.deepEqual(h.calls.filter(call => call.body), [{url: '/api/goals/interrupt', body: {
+    confirm: true, thread_ids: ['chat'], expected_turns: {chat: 'turn-a'} }}]);
+  assert.match(h.$('#resumeQueueMsg').textContent, /已停止.*保留/);
+  assert.match(h.$('#resumeQueueList').textContent, /已暂停.*继续/);
+});
+
+test('an unconfirmed submission needs a new read and explicit confirmation before retry', async () => {
+  const row = { thread_id: 'unknown', title: 'unknown', group: 'attention', state: 'unconfirmed',
+    result: {job_id: 'first', pending: false}, continue_once: true };
+  const h = harness({resumeQueue: {items: [row]}, sessions: {recent: [thread('unknown')]}});
+  const descendants = node => [node, ...node.children.flatMap(descendants)];
+  const button = () => descendants(h.ui.queueRow(row)).find(node => node.textContent === '核对后重试');
+  const snapshot = {session_api_version:6, enabled:true, resume_queue:{items:[row]}, sessions:{recent:[thread('unknown')]}};
+  h.respond((url, body) => body ? {job:{id:'second'}} : snapshot);
+  await h.ui.runGoalResume(false, ['unknown'], true);
+  assert.equal(h.calls.length, 0);
+  h.confirm(false);
+  await button().listeners.click();
+  assert.equal(h.calls.filter(call => call.body).length, 0);
+  assert.equal(h.confirmations.length, 1);
+  h.confirm(true);
+  await button().listeners.click();
+  assert.equal(h.calls.filter(call => call.body).length, 1);
+  assert.equal(h.calls.find(call => call.body).body.continue_once, true);
+  snapshot.execution = {unknown: {state:'running', turn_id:'later'}};
+  await button().listeners.click();
+  assert.equal(h.calls.filter(call => call.body).length, 1);
+});
+
+test('queued one-shot and continuous tasks have distinct primary controls', () => {
+  const h = harness();
+  const queued = {thread_id:'one', group:'waiting', state:'queued', can_pause:true, can_cancel:true};
+  const actions = row => h.ui.queueRow(row).children.find(node => node.className === 'row-actions').textContent;
+  assert.match(actions({...queued,continue_once:true}), /撤回排队/);
+  assert.doesNotMatch(actions({...queued,continue_once:true}), /暂停/);
+  assert.match(actions({...queued,continue_once:false}), /暂停/);
+  assert.doesNotMatch(actions({...queued,continue_once:false}), /撤回排队/);
+});
+
 test('a pending owned message blocks another continuation request', async () => {
   const h = harness({ pendingResume: { ordinary: { pending: true, owned_queue: true } },
     sessions: { total: 1, recent: [thread('ordinary', { has_goal: false })] } });
@@ -598,7 +691,7 @@ test('a pending owned message blocks another continuation request', async () => 
 
 test('the managed queue continues polling across goal turns after the first receipt is terminal', async () => {
   const h = harness();
-  h.respond(() => ({ session_api_version: 5, enabled: true, resume_queue: { items: [], counts: {}, active: 1 },
+  h.respond(() => ({ session_api_version: 6, enabled: true, resume_queue: { items: [], counts: {}, active: 1 },
     execution_watch: { active: 0 } }));
   await h.ui.refreshGoals();
   assert.equal(h.timers.length, 1);
@@ -624,19 +717,18 @@ test('delete requests targeted force-stop and leaves a failed stop visible', asy
   const h = harness();
   h.respond((url) => url === '/api/goals/remove'
     ? { results: [{ thread_id: 'chat', removed: false, error: 'desktop_stop_not_confirmed' }] }
-    : { session_api_version: 5, enabled: true });
+    : { session_api_version: 6, enabled: true });
   await h.ui.removeContinuations(['chat']);
   assert.deepEqual(h.calls[0], { url: '/api/goals/remove', body: { confirm: true, thread_ids: ['chat'] } });
   assert.match(h.$('#resumeQueueMsg').textContent, /未删除.*desktop_stop_not_confirmed/);
 });
 
-test('unchanged session refreshes preserve existing nodes, expanded details and target text being edited', () => {
+test('unchanged session refreshes preserve existing nodes and target text being edited', () => {
   const h = harness({ sessions: { total: 1, recent: [thread('chat', { has_goal: false })] } });
   const descendants = node => [node, ...node.children.flatMap(descendants)];
   h.ui.renderGoals();
   const section = h.$('#goalList').children[0];
-  const details = descendants(section).find(node => node.className === 'session-detail');
-  details.open = true; details.listeners.toggle();
+  assert.ok(descendants(section).some(node => node.textContent === '设置目标'));
   h.ui.openLongGoal('chat');
   h.$('#longGoalObjective').value = 'unfinished user input';
   for (let tick = 0; tick < 20; tick++) {
@@ -646,16 +738,14 @@ test('unchanged session refreshes preserve existing nodes, expanded details and 
     h.ui.renderGoals();
   }
   assert.equal(h.$('#goalList').children[0], section);
-  assert.equal(details.open, true);
   assert.equal(h.$('#longGoalObjective').value, 'unfinished user input');
   h.advance(60000); h.ui.renderGoals();
   assert.notEqual(h.$('#goalList').children[0], section);
-  const updated = descendants(h.$('#goalList')).find(node => node.className === 'session-detail');
-  assert.equal(updated.open, true);
+  assert.ok(descendants(h.$('#goalList')).some(node => node.textContent === '设置目标'));
   assert.equal(h.$('#longGoalObjective').value, 'unfinished user input');
 });
 
-test('selection and changing execution state invalidate session cards without losing checked rows', () => {
+test('a checked row which began running is removed from the next submission', () => {
   const h = harness({ sessions: { total: 1, recent: [thread('chat')] } });
   const descendants = node => [node, ...node.children.flatMap(descendants)];
   h.ui.renderGoals();
@@ -666,8 +756,10 @@ test('selection and changing execution state invalidate session cards without lo
   h.ui.setState({ ...h.ui.state(), execution: { chat: { state: 'running' } } });
   h.ui.renderGoals();
   assert.match(h.$('#goalList').textContent, /会话运行中/);
-  assert.equal(descendants(h.$('#goalList')).find(node => node.className === 'goal-check').checked, true);
-  assert.equal(descendants(h.$('#goalList')).find(node => node.tagName === 'button' && node.textContent === '单次续跑').disabled, true);
+  const box = descendants(h.$('#goalList')).find(node => node.className === 'goal-check');
+  assert.equal(box.checked, false);
+  assert.equal(box.disabled, true);
+  assert.equal(h.$('#goalResumeBtn').disabled, true);
 });
 
 test('session search and show-more actions still rebuild a previously unchanged list', () => {
@@ -685,7 +777,7 @@ test('session search and show-more actions still rebuild a previously unchanged 
 
 test('suspending active goal polling releases its timer and foreground reads can resume immediately', async () => {
   const h = harness();
-  h.respond(() => ({ enabled: true, session_api_version: 5, execution_watch: { active: 1 } }));
+  h.respond(() => ({ enabled: true, session_api_version: 6, execution_watch: { active: 1 } }));
   await h.ui.refreshGoals();
   assert.equal(h.timers.filter(Boolean).length, 1);
   h.ui.stopGoalPoll();
@@ -700,16 +792,16 @@ test('unchanged continuation queue retains its expanded records and updates chan
   const h = harness({ resumeQueue: { items: [row], counts: { recent: 1 } } });
   const descendants = node => [node, ...node.children.flatMap(descendants)];
   h.ui.renderResumeQueue();
-  const original = h.$('#resumeQueueList').children[1];
+  const original = h.$('#resumeQueueList').children[0];
   const detail = descendants(original).find(node => node.className === 'resume-queue-detail');
-  detail.open = true; detail.listeners.toggle();
+  descendants(original).find(node => node.textContent === '详情').listeners.click();
   h.ui.renderResumeQueue();
-  assert.equal(h.$('#resumeQueueList').children[1], original);
-  assert.equal(detail.open, true);
+  assert.equal(h.$('#resumeQueueList').children[0], original);
+  assert.equal(detail.hidden, false);
   h.ui.setState({ ...h.ui.state(), running: true }); h.ui.renderResumeQueue();
-  const updated = h.$('#resumeQueueList').children[1];
+  const updated = h.$('#resumeQueueList').children[0];
   assert.notEqual(updated, original);
-  assert.equal(descendants(updated).find(node => node.className === 'resume-queue-detail').open, true);
+  assert.equal(descendants(updated).find(node => node.className === 'resume-queue-detail').hidden, false);
   assert.equal(descendants(updated).find(node => node.tagName === 'button' && node.textContent === '继续').disabled, true);
 });
 
@@ -719,7 +811,7 @@ test('goal responses completed after hiding skip rendering until the foreground 
   h.respond(() => new Promise(resolve => { finish = resolve; }));
   const pending = h.ui.refreshGoals();
   h.hidden(true);
-  finish({ enabled: true, session_api_version: 5, sessions: { total: 1, recent: [thread('chat')] }, execution_watch: { active: 1 } });
+  finish({ enabled: true, session_api_version: 6, sessions: { total: 1, recent: [thread('chat')] }, execution_watch: { active: 1 } });
   await pending;
   assert.equal(h.$('#goalList').children.length, 0);
   assert.equal(h.timers.length, 0);

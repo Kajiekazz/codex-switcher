@@ -99,21 +99,13 @@
     display: grid; place-items: center;
     font-size: 12px; font-weight: 700; letter-spacing: -.02em;
   }
-  .brand-title { font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
+  .brand-title { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
   .brand-sub { font-size: 11px; color: var(--muted-fg); margin-top: 1px; }
   .topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   #githubLink { text-decoration: none; }
   #githubLink svg { width: 16px; height: 16px; flex: none; }
 
   .page { max-width: 1200px; margin: 0 auto; padding: 28px 24px 140px; }
-  .page-head {
-    display: flex; align-items: flex-end; justify-content: space-between;
-    gap: 16px; flex-wrap: wrap; margin: 10px 0 22px;
-  }
-  .page-head h1 { font-size: 22px; margin: 0; letter-spacing: -.02em; font-weight: 600; }
-  .page-head p { margin: 6px 0 0; color: var(--muted-fg); font-size: 12px; }
-  .head-pills { display: flex; gap: 8px; flex-wrap: wrap; }
-
   .stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
   .stat {
     background: var(--surface);
@@ -182,9 +174,6 @@
   .kv-v.warn { color: var(--warning); }
   .kv-v.bad { color: var(--danger); }
   .kv-v.info { color: var(--info); }
-  #poolBox { display: flex; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 12px; }
-  #poolBox .kv-row { display: flex; gap: 6px; align-items: baseline; }
-
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
     height: 26px; padding: 0 10px;
@@ -302,16 +291,87 @@
     overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
   }
   .quota-line { font-size: 11px; color: var(--muted-fg); margin-top: 3px; line-height: 1.5; }
-  /* Drag affordance belongs to the account pool only. */
-  #accountsWrap .account-row { cursor: grab; }
+  #accounts { --pool-cols: minmax(200px, 1.25fr) repeat(2, minmax(132px, .86fr)) 104px 130px; }
+  #accounts .card-head { margin-bottom: 10px; }
+  #accounts h2 { font-size: 16px; }
+  #poolCount { margin-left: 6px; }
+  #poolQuotaBtn { min-width: 66px; }
+  #poolQuotaBtn[aria-busy="true"] { color: var(--muted-fg); }
+  #accounts .msg:empty, #accounts [hidden] { display: none !important; }
+  #poolToolbar, .pool-tools, #poolFilters { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+  #poolToolbar { justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .pool-tools { gap: 8px; min-width: 0; }
+  #poolSearch { width: 196px; min-width: 130px; flex: 1 1 156px; }
+  #poolSort { width: auto; height: 28px; font-size: 11px; border-radius: 8px; padding: 0 8px; }
+  #accountsWrap { display: grid; gap: 1px; margin: 0; }
+  #accountsWrap > .account-row {
+    padding: 0; border: 0; display: block; min-width: 0;
+    background: var(--surface-strong); overflow: hidden;
+  }
+  #accountsWrap .account-row[draggable="true"] { cursor: grab; }
   #accountsWrap .account-row.dragging { opacity: .45; cursor: grabbing; }
-  #accountsWrap .account-row.drop-target { outline: 2px dashed var(--accent, #8b5cf6); outline-offset: 2px; }
-  #accountsWrap .account-row.has-workspaces { display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: start; }
-  #accountsWrap .has-workspaces > .avatar { grid-column: 1; grid-row: 1; }
-  #accountsWrap .has-workspaces > .row-main { grid-column: 2; grid-row: 1; }
-  #accountsWrap .has-workspaces > .row-meta, #accountsWrap .has-workspaces > .row-actions { grid-column: 2; justify-content: flex-start; }
-  .workspace-entry { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
-  .workspace-entry .row-actions { justify-content: flex-start; margin-top: 6px; }
+  #accountsWrap .account-row.drop-target { outline: 2px dashed var(--accent); outline-offset: 1px; }
+  #accountsWrap > .account-row:first-child { border-top-left-radius: 14px; border-top-right-radius: 14px; }
+  #accountsWrap > .account-row:last-child { border-bottom-left-radius: 14px; border-bottom-right-radius: 14px; }
+  #poolColumns, .pool-entry, .workspace-entry {
+    display: grid; grid-template-columns: var(--pool-cols); align-items: center; gap: 0 26px;
+    padding: 16px 18px; min-width: 0; font-variant-numeric: tabular-nums;
+  }
+  #poolColumns { font-size: 11px; color: var(--muted-fg); padding-top: 4px; padding-bottom: 8px; }
+  #poolColumns > :nth-child(2) { grid-column: span 2; }
+  #poolColumns > :last-child { text-align: right; }
+  .workspace-entry + .workspace-entry { border-top: 1px solid var(--border); }
+  .pool-identity, .pool-metric { min-width: 0; }
+  .profile-heading { display: flex; gap: 8px; align-items: center; }
+  .profile-name, .profile-info, .profile-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .profile-name { font-size: 13px; font-weight: 600; }
+  .profile-info, .profile-note { color: var(--muted-fg); font-size: 11px; margin-top: 4px; }
+  .profile-note { color: #a35c02; white-space: normal; overflow-wrap: anywhere; }
+  .dark .profile-note { color: #fbbf24; }
+  .profile-note.pending, .dark .profile-note.pending { color: var(--muted-fg); }
+  .profile-flag { border-radius: 6px; flex: none; padding: 2px 6px; font-size: 10px; background: rgba(16,185,129,.11); color: #087958; }
+  .dark .profile-flag { color: #34d399; }
+  .metric-top { display: flex; align-items: baseline; justify-content: space-between; gap: 4px; }
+  .metric-period, .metric-reset { font-size: 11px; color: var(--muted-fg); }
+  .metric-value { font-size: 16px; line-height: 1.25; letter-spacing: -.02em; font-weight: 600; }
+  .pool-metric { --fill: var(--success); }
+  .pool-metric.low { --fill: var(--warning); }
+  .pool-metric.empty-window { --fill: var(--danger); }
+  .pool-metric.empty-window .metric-value { color: var(--danger); }
+  .pool-metric.unknown { --fill: var(--muted-fg); }
+  .pool-metric.unknown .metric-value { color: var(--muted-fg); font-size: 12px; }
+  .remaining-track { height: 5px; background: var(--border); margin: 6px 0; overflow: hidden; border-radius: 999px; }
+  .remaining-track > i { display: block; height: 100%; border-radius: inherit; background: var(--fill); }
+  .metric-reset { min-height: 16px; }
+  .pool-credit { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .credit-count { font-size: 12px; }
+  #accountsWrap .pool-credit .btn { height: 23px; padding: 0 9px; }
+  .pool-more { grid-column: 1 / -1; padding-top: 12px; margin-top: 14px; border-top: 1px solid var(--border); cursor: default; }
+  .pool-more .row-actions { margin-top: 10px; justify-content: flex-start; }
+  .pool-more .quota-line, .pool-more .hint { white-space: normal; overflow-wrap: anywhere; }
+  @media (max-width: 1000px) {
+    #accounts { --pool-cols: minmax(160px, 1.15fr) repeat(2, minmax(114px, .8fr)) 82px 128px; }
+    #poolColumns, .pool-entry, .workspace-entry { column-gap: 16px; padding-left: 14px; padding-right: 14px; }
+  }
+  @media (max-width: 805px) {
+    #poolColumns { display: none; }
+    #poolToolbar .pool-tools { flex: 1 1 100%; }
+    #poolSearch { max-width: none; }
+    .pool-entry, .workspace-entry { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px 20px; }
+    .pool-identity { grid-column: 1 / -1; }
+    .pool-credit { flex-direction: row; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pool-more { margin: 0; }
+    .metric-period::after { content: "剩余"; }
+    .metric-period { font-size: 10px; }
+  }
+  @media (max-width: 480px) {
+    .pool-entry, .workspace-entry { gap: 12px; padding: 12px; }
+    .pool-entry > .row-actions, .workspace-entry > .row-actions { gap: 4px; }
+    #accountsWrap .btn.small { padding: 0 7px; }
+    .metric-value { font-size: 14px; }
+    .metric-top { flex-wrap: wrap; }
+    .credit-count { font-size: 11px; }
+  }
   .who-name { font-size: 15px; font-weight: 600; line-height: 1.3; }
   .who-sub { font-size: 11px; color: var(--muted-fg); margin-top: 1px; }
   .search {
@@ -320,71 +380,94 @@
     min-width: 200px; flex: 1 1 220px; max-width: 320px;
   }
   .search:focus { outline: 2px solid var(--accent, #8b5cf6); outline-offset: 1px; }
-  #goalSearch { max-width: 240px; }
-  /* 会话 has six controls; a single flex row wraps them into a ragged second
-     line, so the head becomes two deliberate rows: title, then the toolbar. */
-  #goals .card-head { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 10px; }
-  #goals .card-head .row-actions { justify-content: flex-end; }
-  .strip {
-    margin-top: 10px; padding: 8px 10px; border-radius: 10px; font-size: 12px;
-    background: var(--surface-strong); border: 1px solid var(--border);
-    color: var(--muted-fg);
+  /* One task per chat. All destructive controls live on the affected row. */
+  #resumeQueue .msg:empty, #goalPicker .msg:empty, #resumeQueue [hidden] { display: none; }
+  #resumeQueue .card-head { margin-bottom: 10px; }
+  #resumeTitle { font-size: 16px; }
+  #resumeQueueCount, #goalCount { margin-left: 6px; }
+  #resumeFilters { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .resume-filter {
+    display: flex; align-items: center; border: 0; border-radius: 9px; padding: 7px 10px;
+    color: var(--muted-fg); background: transparent; font-size: 12px; gap: 7px;
   }
-  .strip.live { border-color: rgba(59, 130, 246, .45); color: var(--fg); }
-  .strip.live.stale { border-color: rgba(245, 158, 11, .55); color: var(--warning); }
-  .strip.live.stale::before { background: var(--warning); animation: none; }
-  .strip.live { position: relative; padding-left: 22px; }
-  .strip.live::before {
-    content: ""; position: absolute; left: 9px; top: 50%; width: 6px; height: 6px;
-    margin-top: -3px; border-radius: 50%; background: var(--info);
-    animation: pulse 1.6s ease-in-out infinite;
-  }
-  .create-goal {
-    margin-top: 8px; padding: 10px; border-radius: 10px; display: flex;
-    flex-wrap: wrap; gap: 8px; align-items: center;
-    background: var(--surface-strong); border: 1px solid var(--border);
-  }
-  /* Author `display: flex` would otherwise beat the UA `[hidden]` rule and
-     leave the form on screen even while the hidden attribute is set. */
-  .create-goal[hidden] { display: none !important; }
-  .create-goal .search { max-width: none; flex: 1 1 260px; min-width: 180px; }
-  .create-goal .hint { flex: 1 1 100%; margin: 0; }
-  .session-head {
-    display: flex; align-items: baseline; gap: 8px; margin: 14px 0 4px;
-    font-size: 11px; font-weight: 600; letter-spacing: .02em; color: var(--muted-fg);
-  }
-  .session-head .sub { font-weight: 400; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .session-head .path {
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-weight: 400; font-size: 10px; opacity: .75;
-    max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
-  .session-more { margin: 6px 0 2px; }
-  .session-detail { margin-top: 5px; font-size: 11px; color: var(--muted-fg); }
-  .session-detail > summary { cursor: pointer; width: fit-content; }
-  .session-detail .btn { margin-top: 5px; }
+  .resume-filter:hover, .resume-filter[aria-pressed="true"] { background: var(--surface-strong); color: var(--fg); }
+  .resume-filter[aria-pressed="true"] { box-shadow: 0 1px 3px var(--border); font-weight: 600; }
+  .resume-filter span { font-size: 11px; font-variant-numeric: tabular-nums; opacity: .8; }
+  #resumeQueueList, #resumeQueueRecentList { margin-top: 12px; display: grid; gap: 1px; }
   .resume-queue-row {
-    border-top: 1px solid var(--border); padding: 12px 0;
-    display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 2fr); gap: 3px 12px;
+    display: grid; grid-template-columns: minmax(160px, 1fr) minmax(132px, .58fr) 112px 212px;
+    align-items: center; gap: 0 16px; padding: 14px 16px; background: var(--surface-strong);
   }
-  .resume-queue-row > .row-title { grid-column: 1; grid-row: 1; }
-  .resume-queue-row > .row-sub { grid-column: 1; grid-row: 2; }
-  .resume-queue-row > .row-actions { grid-column: 2; grid-row: 2; justify-content: flex-end; }
-  .resume-queue-row > .hint { grid-column: 1 / -1; grid-row: 3; }
-  .resume-queue-row .row-title { white-space: normal; overflow-wrap: anywhere; }
-  .resume-queue-meta { grid-column: 2; grid-row: 1; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
-  .resume-queue-detail { grid-column: 1 / -1; grid-row: 4; font-size: 11px; margin-top: 4px; color: var(--muted-fg); }
-  .resume-queue-detail > summary { cursor: pointer; }
-  .resume-queue-detail .hint { overflow-wrap: anywhere; }
-  .resume-request-feedback { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
-  .resume-request-feedback .msg { margin-top: 5px; overflow-wrap: anywhere; }
+  .resume-queue-row:first-child { border-radius: 14px 14px 0 0; }
+  .resume-queue-row:last-child { border-radius: 0 0 14px 14px; }
+  .resume-queue-row:only-child { border-radius: 14px; }
+  .resume-queue-row > *, .task-status, .picker-row > * { min-width: 0; }
+  .task-title, .picker-name { display: block; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .task-title { text-decoration: none; width: fit-content; max-width: 100%; }
+  .task-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .task-caption { font-size: 11px; color: var(--muted-fg); margin-top: 4px; overflow-wrap: anywhere; }
+  .task-state { display: flex; align-items: center; gap: 8px; font-size: 12px; line-height: 20px; font-weight: 550; }
+  .task-state::before { content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--muted-fg); }
+  .task-state.running::before { background: var(--success); box-shadow: 0 0 0 3px rgba(16,185,129,.13); }
+  .task-state.waiting::before, .task-state.registered::before { background: var(--info); }
+  .task-state.attention::before { background: var(--warning); }
+  .task-status .task-caption { margin-left: 15px; }
+  .task-auto { display: inline-flex; align-items: center; justify-content: flex-start; gap: 7px; background: transparent;
+    padding: 5px 0; font-size: 11px; border: none; color: var(--muted-fg); }
+  .task-auto::before { content: ""; width: 26px; height: 16px; flex: none; border-radius: 99px;
+    background: radial-gradient(circle at 8px center, white 5px, transparent 6px), #94949e; }
+  .task-auto[aria-checked="true"]::before {
+    background: radial-gradient(circle at 18px center, white 5px, transparent 6px), var(--accent);
+  }
+  .task-auto:disabled { cursor: default; opacity: .75; }
+  .task-auto:not(:disabled):hover { color: var(--fg); }
+  .resume-queue-row > .row-actions { min-width: 174px; }
+  .resume-queue-detail { grid-column: 1 / -1; font-size: 12px; color: var(--muted-fg); overflow-wrap: anywhere; }
+  .resume-queue-detail[hidden] { display: none; }
+  .resume-queue-detail > .row-actions { justify-content: flex-start; margin: 12px 0; }
+  .resume-queue-detail p { margin: 8px 0 0; }
+  .resume-queue-detail .hint { font-size: 11px; }
+  .resume-queue-row > .msg { grid-column: 1 / -1; overflow-wrap: anywhere; }
+  #goalPicker, #longGoalModal { color: var(--fg); width: min(760px, calc(100% - 28px)); }
+  #longGoalModal { max-width: 540px; }
+  #goalPicker[open] { display: flex; flex-direction: column; overflow: hidden; max-height: min(88dvh, 800px); }
+  #goalPicker::backdrop, #longGoalModal::backdrop { background: rgba(0, 0, 0, .35); backdrop-filter: blur(4px); }
+  #goalSearch { max-width: none; height: 34px; min-width: 110px; }
+  .picker-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between; }
+  #goalList { overflow: auto; overscroll-behavior: contain; margin: 12px -6px 0 0; padding-right: 6px; min-height: 90px; }
+  .session-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; font-weight: 600; padding: 12px 0 6px; }
+  .session-head .sub, .session-head .path { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .session-more { margin: 6px 0 2px; }
+  .picker-row { display: flex; gap: 12px; align-items: center; padding: 11px 10px; border-radius: 10px; }
+  .picker-row:hover { background: var(--surface); }
+  .picker-row:has(:checked) { background: rgba(139, 92, 246, .09); }
+  .picker-row > label { display: flex; flex: 1; gap: 12px; align-items: center; cursor: pointer; }
+  .picker-row > label:has(:disabled) { cursor: default; }
+  .picker-row .row-sub { display: block; }
+  .goal-check { width: 15px; height: 15px; accent-color: var(--accent); flex: none; margin: 0; }
+  .picker-footer { margin-top: 12px; padding-top: 14px; border-top: 1px solid var(--border); }
+  #goalPickerMsg { margin: 0 0 10px; }
+  #goalHint { font-size: 11px; margin-top: 10px; }
   #longGoalModal label { font-size: 12px; }
   #longGoalObjective { margin-top: 6px; }
   #longGoalIdentity { overflow-wrap: anywhere; }
   @media (max-width: 850px) {
-    .resume-queue-row { display: block; }
-    .resume-queue-meta { justify-content: flex-start; margin-top: 6px; }
-    .resume-queue-row > .row-actions { justify-content: flex-start; margin-top: 8px; }
+    .resume-queue-row { grid-template-columns: minmax(0, 1fr) minmax(132px, auto); gap: 10px; padding: 12px; }
+    .resume-queue-row > .row-actions { min-width: 0; }
+    .task-status { justify-self: end; }
+  }
+  @media (max-width: 560px) {
+    #resumeQueue { padding: 14px; }
+    .resume-filter { font-size: 11px; padding: 6px 7px; gap: 4px; }
+    .resume-queue-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .task-status { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+    .task-status .task-caption, .task-state { display: inline-flex; margin: 0 8px 0 0; }
+    .resume-queue-row > .row-actions { grid-column: 1 / -1; justify-content: flex-start; }
+    #goalPicker { padding: 14px; }
+    .picker-toolbar { gap: 6px; }
+    .picker-row { flex-wrap: wrap; gap: 6px; padding: 10px 4px; }
+    .picker-row > label { flex-basis: 100%; }
+    .picker-row > .row-actions { padding-left: 26px; justify-content: flex-start; }
   }
   .log-details { margin-top: 10px; }
   .log-details > summary {
@@ -395,30 +478,10 @@
   .log-details > summary::before { content: "▸ "; }
   .log-details[open] > summary::before { content: "▾ "; }
   .log-details > summary:hover { color: var(--fg); }
-  /* Running/queued rail. This used to be `box-shadow: inset 3px 0 0`, which
-     painted exactly where the checkbox starts — a 3px sliver half hidden behind
-     it, reading as a stray purple dash. A border column reserves its own space,
-     so the rail is always the full row height and never overlaps the content. */
-  .account-row.is-running { border-left-color: var(--accent, #8b5cf6); }
-  .account-row.is-queued { border-left-color: rgba(59, 130, 246, .5); }
-  .goal-check { width: 15px; height: 15px; accent-color: var(--primary); flex: none; margin: 0; }
-  .auto-toggle {
-    height: 22px; padding: 0 8px; border-radius: 999px; cursor: pointer;
-    font-size: 10px; font-family: inherit;
-    background: transparent; border: 1px dashed var(--border);
-    color: var(--muted-fg);
-  }
-  .auto-toggle:hover { color: var(--fg); border-color: var(--accent, #8b5cf6); }
-  .auto-toggle.on {
-    background: rgba(139, 92, 246, .12); border: 1px solid rgba(139, 92, 246, .45);
-    color: var(--accent, #8b5cf6);
-  }
-  #goalFix:empty { display: none; }
   .row-actions { display: flex; gap: 6px; flex: none; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
   .empty { padding: 26px 12px; text-align: center; color: var(--muted-fg); font-size: 12px; }
   .empty strong { display: block; color: var(--fg); font-size: 13px; font-weight: 500; margin-bottom: 4px; }
 
-  .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
   .tag {
     display: inline-flex; align-items: center; height: 20px; padding: 0 8px;
     border-radius: 999px; background: var(--surface-strong);
@@ -591,7 +654,7 @@
   /* Colour transitions only after the first frame: without the gate, the
      initial dark class would animate white -> dark on every reload. */
   html.theme-ready body, html.theme-ready .card, html.theme-ready .topbar,
-  html.theme-ready .pill, html.theme-ready .check, html.theme-ready .strip,
+  html.theme-ready .pill, html.theme-ready .check, html.theme-ready .resume-queue-row,
   html.theme-ready .avatar, html.theme-ready .modal, html.theme-ready .search,
   html.theme-ready select, html.theme-ready textarea, html.theme-ready footer,
   html.theme-ready .field input {
@@ -612,7 +675,7 @@
   #accounts { animation-delay: .13s; }
   #switch { animation-delay: .16s; }
   #sms { animation-delay: .16s; }
-  #goals { animation-delay: .19s; }
+  #resumeQueue { animation-delay: .19s; }
   #import { animation-delay: .22s; }
   #extension { animation-delay: .25s; }
   .account-row, .snapshot-row { transition: background-color .18s ease; }
@@ -643,7 +706,8 @@
   }
 
   @media (max-width: 1080px) {
-    .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .stats .stat:nth-child(2) { display: none; }
     .grid-3 { grid-template-columns: 1fr 1fr; }
     .grid-3 > #quota { grid-column: 1 / -1; }
   }
@@ -651,23 +715,29 @@
     .grid-2 { grid-template-columns: 1fr; }
   }
   @media (max-width: 640px) {
-    .topbar-inner { padding: 12px 14px; }
-    .page { padding: 20px 14px 120px; }
-    .page-head h1 { font-size: 20px; }
+    .topbar-inner { display: grid; padding: 10px 14px; gap: 8px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .brand { grid-column: 1 / span 2; gap: 6px; }
+    .brand-mark { width: 26px; height: 26px; border-radius: 9px; font-size: 10px; }
+    .brand-title { font-size: 13px; white-space: nowrap; }
+    .brand-sub, #version { display: none; }
+    .topbar-actions { display: contents; }
+    #connBadge { grid-column: 3 / -1; justify-self: end; white-space: normal; }
+    .topbar-actions .btn { height: 30px; padding: 0 4px; gap: 4px; font-size: 11px; }
+    #githubLink svg { width: 14px; height: 14px; }
+    #githubLink span[aria-hidden] { display: none; }
+    .page { padding: 14px 14px 120px; }
+    .card-head > .row-actions { max-width: 100%; justify-content: flex-start; }
+    .stats .stat:first-child, .stats .stat:last-child { order: -1; }
     .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-    .stat { padding: 14px; min-height: 104px; border-radius: 16px; }
+    .stat { padding: 12px; min-height: 94px; border-radius: 16px; }
     .stat-value { font-size: 22px; }
     #statCurrent { font-size: 14px; }
     .grid-3 { grid-template-columns: 1fr; }
     .grid-3 > #quota { grid-column: auto; }
     .card { padding: 16px; border-radius: 16px; }
     .row-meta { display: none; }
-    #accountsWrap .account-row { display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: start; }
-    #accountsWrap .account-row > .avatar { grid-column: 1; grid-row: 1; }
-    #accountsWrap .account-row > .row-main { grid-column: 2; grid-row: 1; }
-    #accountsWrap .account-row > .row-actions { grid-column: 2; justify-content: flex-start; }
     .dock { bottom: 12px; gap: 2px; padding: 6px; max-width: calc(100vw - 16px); }
-    .dock-item { width: 38px; height: 38px; }
+    .dock-item { width: min(38px, calc((100vw - 44px) / 8)); height: 38px; }
     .dock-pill { top: 6px; height: 38px; }
     .event-row { grid-template-columns: 46px minmax(0, 1fr); }
     .event-detail { display: none; }
@@ -690,7 +760,7 @@
     <div class="brand">
       <div class="brand-mark">CS</div>
       <div>
-        <div class="brand-title">Codex Switcher</div>
+        <h1 class="brand-title">Codex Switcher</h1>
         <div class="brand-sub">本地账号池控制台</div>
       </div>
     </div>
@@ -710,17 +780,6 @@
 </header>
 
 <main class="page">
-  <div class="page-head">
-    <div>
-      <h1>仪表盘</h1>
-      <p>本地 Codex 账号池 · 额度与自动切号状态每 5 秒刷新</p>
-    </div>
-    <div class="head-pills">
-      <span id="switchBadge" class="pill warn">读取中…</span>
-      <span id="autoBadge" class="pill">自动切号关闭</span>
-    </div>
-  </div>
-
   <section class="stats" id="overview">
     <article class="stat">
       <div class="stat-top">
@@ -740,7 +799,7 @@
     </article>
     <article class="stat">
       <div class="stat-top">
-        <span class="stat-label" id="statPrimaryName">主窗口已用</span>
+        <span class="stat-label" id="statPrimaryName">主窗口剩余</span>
         <span class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></span>
       </div>
       <div class="stat-value" id="statQuota5h">—</div>
@@ -748,7 +807,7 @@
     </article>
     <article class="stat">
       <div class="stat-top">
-        <span class="stat-label" id="statSecondaryName">次窗口已用</span>
+        <span class="stat-label" id="statSecondaryName">次窗口剩余</span>
         <span class="stat-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
       </div>
       <div class="stat-value" id="statQuota7d">—</div>
@@ -764,10 +823,66 @@
     </article>
   </section>
 
+  <section class="card" id="accounts" style="margin-top:12px">
+    <div class="card-head">
+      <h2>账号池 <span class="sub" id="poolCount"></span></h2>
+      <div class="row-actions">
+        <button id="poolQuotaBtn" class="btn small ghost" type="button" title="立即刷新每个账号的额度（跳过缓存）">刷新额度</button>
+        <button id="trashBtn" class="btn small ghost" type="button">垃圾箱<span id="trashCount"></span></button>
+        <button id="addAccountBtn" class="btn primary" type="button">＋ 添加账号</button>
+      </div>
+    </div>
+    <div id="poolToolbar" hidden>
+      <div id="poolFilters" role="group" aria-label="筛选账号"></div>
+      <div class="pool-tools">
+        <input class="search" type="search" id="poolSearch" placeholder="搜索账号、工作区或套餐" aria-label="搜索账号、工作区或套餐" autocomplete="off">
+        <select id="poolSort" aria-label="账号显示顺序" title="只改变显示顺序，不影响自动切号优先级">
+          <option value="manual">默认顺序</option><option value="recovery">最快恢复优先</option>
+        </select>
+      </div>
+    </div>
+    <div id="poolColumns" aria-hidden="true" hidden>
+      <span>账号 / 工作区</span><span>剩余额度与重置时间</span><span>重置券</span><span>操作</span>
+    </div>
+    <div id="accountsWrap" class="list"></div>
+    <div id="accountsNotice" class="msg" aria-live="polite"></div>
+    <div id="poolQuotaNotice" class="msg" aria-live="polite"></div>
+    <div id="poolNotice" class="msg"></div>
+  </section>
+
+  <section class="card" id="resumeQueue" style="margin-top:12px" aria-labelledby="resumeTitle">
+    <div class="card-head">
+      <h2 id="resumeTitle">续跑任务 <span class="sub" id="resumeQueueCount"></span></h2>
+      <div class="row-actions">
+        <button id="resumeQueueRefresh" class="btn small ghost" type="button">刷新</button>
+        <button id="resumeAdd" class="btn primary" type="button">
+          <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          添加会话
+        </button>
+      </div>
+    </div>
+    <div id="resumeFilters" role="group" aria-label="筛选续跑任务"></div>
+    <div id="goalFix" class="msg warn"></div>
+    <div id="goalMsg" class="msg" role="status"></div>
+    <div id="resumeQueueMsg" class="msg" role="status"></div>
+    <div id="resumeQueueList" class="list"></div>
+    <details id="resumeQueueRecent" class="log-details">
+      <summary id="resumeQueueRecentTitle">最近结束</summary>
+      <div id="resumeQueueRecentList" class="list"></div>
+    </details>
+    <details id="goalLogDetails" class="log-details">
+      <summary>操作记录</summary>
+      <div id="goalAutoStatus" class="hint"></div>
+      <div id="resumeRequestFeedback" hidden></div>
+      <div id="goalJobLog" class="events"></div>
+      <div id="goalHistory"></div>
+    </details>
+  </section>
+
   <div class="grid-3">
     <section class="card" id="quota">
       <div class="card-head">
-        <h2>额度</h2>
+        <h2>当前账号额度</h2>
         <button id="quotaRefreshBtn" class="btn small" type="button">刷新额度</button>
         <button id="quotaResetBtn" class="btn small" type="button">使用重置券</button>
       </div>
@@ -781,7 +896,7 @@
         <div class="bar"><i id="quota7dBar"></i></div>
       </div>
       <div class="trend">
-        <div class="trend-head"><strong>额度走势</strong><span id="trendEta">采样中…</span></div>
+        <div class="trend-head"><strong>用量走势</strong><span id="trendEta">采样中…</span></div>
         <svg id="trendChart" class="spark" viewBox="0 0 320 64" preserveAspectRatio="none" role="img" aria-label="额度使用走势"></svg>
         <div class="trend-legend">
           <span><i class="l5h"></i><span id="trendPrimaryName">主窗口</span></span>
@@ -813,23 +928,6 @@
       <div id="autoNotice" class="msg" aria-live="polite"></div>
     </section>
   </div>
-
-  <section class="card" id="accounts" style="margin-top:12px">
-    <div class="card-head">
-      <h2>账号池 <span class="sub" id="poolCount"></span></h2>
-      <div class="row-actions">
-        <span class="sub" id="poolSummary"></span>
-        <button id="poolQuotaBtn" class="btn small ghost" type="button" title="立即刷新每个账号的额度（跳过缓存）">刷新额度</button>
-        <button id="trashBtn" class="btn small ghost" type="button">垃圾箱<span id="trashCount"></span></button>
-        <button id="addAccountBtn" class="btn small" type="button">＋ 添加账号</button>
-      </div>
-    </div>
-    <div id="poolBox"></div>
-    <div id="accountsWrap" class="list"></div>
-    <div id="accountsNotice" class="msg" aria-live="polite"></div>
-    <div id="poolQuotaNotice" class="msg" aria-live="polite"></div>
-    <div id="poolNotice" class="msg"></div>
-  </section>
 
   <div class="grid-2">
     <section class="card" id="switch">
@@ -876,52 +974,6 @@
       <div class="msg" id="smsMsg"></div>
     </section>
   </div>
-  <section class="card" id="resumeQueue" style="margin-top:12px">
-    <div class="card-head">
-      <h2>续跑队列 <span class="sub" id="resumeQueueCount"></span></h2>
-      <div class="row-actions">
-        <button id="resumeQueueRefresh" class="btn small ghost" type="button">刷新</button>
-        <button id="resumeQueuePauseAll" class="btn small danger" type="button" disabled>暂停全部后续续跑</button>
-      </div>
-    </div>
-    <p class="hint">只列 Switcher 发起的续跑，多个会话可同时执行。暂停会保留当前回合；删除会撤回排队、暂停目标并强制中断当前回合，保留 Codex 原会话。</p>
-    <div id="resumeQueueMsg" class="msg" aria-live="polite"></div>
-    <div id="resumeRequestFeedback" class="resume-request-feedback" aria-live="polite" hidden></div>
-    <div id="resumeQueueList" class="list"></div>
-    <details id="resumeQueueRecent" class="log-details">
-      <summary id="resumeQueueRecentTitle">最近结束</summary>
-      <div id="resumeQueueRecentList" class="list"></div>
-    </details>
-  </section>
-  <section class="card" id="goals" style="margin-top:12px">
-    <div class="card-head">
-      <h2>会话 <span class="sub" id="goalCount"></span></h2>
-      <div class="row-actions">
-        <input id="goalSearch" class="search" type="search" placeholder="搜索会话（标题 / 项目 / 路径 / ID）" autocomplete="off">
-        <label class="check" title="默认只列用户会话；勾选后额外显示子代理会话"><input type="checkbox" id="goalSubagents"> 子代理</label>
-        <span id="goalResumeBadge" class="pill">读取中</span>
-        <select id="goalResumeMode" aria-label="所选会话续跑模式"><option value="once">单次续跑</option><option value="continuous">持续续跑</option></select>
-        <button id="goalResumeBtn" class="btn small primary" type="button" title="按选择的模式续跑，每个会话独立执行" disabled>续跑所选</button>
-        <button id="goalStopBtn" class="btn small danger" type="button" title="撤回 Switcher 添加、尚未执行的消息" disabled>取消排队</button>
-        <details><summary>高级操作</summary><div class="row-actions">
-          <button id="goalPreviewBtn" class="btn small ghost" type="button" disabled>预览投递</button>
-        </div></details>
-      </div>
-    </div>
-    <div id="goalStrip" class="strip">目标续跑：读取中…</div>
-    <div id="goalAutoStatus" class="hint"></div>
-    <div id="goalFix" class="msg"></div>
-    <div id="goalMsg" class="msg" aria-live="polite"></div>
-    <div id="goalList" class="list"></div>
-    <div class="hint" id="goalHint" style="margin-top:8px"></div>
-    <details id="goalLogDetails" class="log-details">
-      <summary>任务日志</summary>
-      <div id="goalJobLog" class="events"></div>
-      <div id="goalHistory"></div>
-    </details>
-  </section>
-
-
   <section class="card" id="import" style="margin-top:12px">
     <div class="card-head">
       <h2>导入账号</h2>
@@ -1165,8 +1217,33 @@
   </div>
 </div>
 
-<div class="modal-backdrop" id="longGoalModal" aria-hidden="true">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="longGoalTitle">
+<dialog class="modal" id="goalPicker" aria-labelledby="goalPickerTitle">
+  <div class="modal-head">
+    <h3 id="goalPickerTitle">添加会话 <span class="sub" id="goalCount"></span></h3>
+    <button id="goalPickerClose" class="btn small ghost" type="button">关闭</button>
+  </div>
+  <div class="picker-toolbar">
+    <input id="goalSearch" class="search" type="search" placeholder="搜索标题、项目、路径或 ID" aria-label="搜索会话" autocomplete="off" autofocus>
+    <label class="check"><input type="checkbox" id="goalSubagents"> 包含子代理</label>
+  </div>
+  <div id="goalList" class="list"></div>
+  <div class="picker-footer">
+    <div id="goalPickerMsg" class="msg" role="status"></div>
+    <div class="picker-toolbar">
+      <span id="pickerSelected" class="hint"></span>
+      <div class="row-actions">
+        <button id="goalPreviewBtn" class="btn small ghost" type="button" disabled>预览</button>
+        <select id="goalResumeMode" aria-label="续跑方式">
+          <option value="once">只跑一轮</option><option value="continuous">持续到完成</option>
+        </select>
+        <button id="goalResumeBtn" class="btn primary" type="button" disabled>开始续跑</button>
+      </div>
+    </div>
+    <div class="hint" id="goalHint"></div>
+  </div>
+</dialog>
+
+<dialog class="modal" id="longGoalModal" aria-labelledby="longGoalTitle">
     <div class="card-head">
       <h3 id="longGoalTitle">长期目标</h3>
       <button id="longGoalClose" class="btn small ghost" type="button">关闭</button>
@@ -1182,18 +1259,16 @@
       <button id="longGoalPause" class="btn small danger" type="button">暂停长期目标</button>
     </div>
     <div id="longGoalMsg" class="msg" aria-live="polite"></div>
-  </div>
-</div>
+</dialog>
 
 <nav class="dock" aria-label="页面导航">
   <span class="dock-pill" aria-hidden="true"></span>
   <a class="dock-item" href="#overview" data-tip="概览" title="概览"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg></a>
+  <a class="dock-item" href="#accounts" data-tip="账号" title="账号池"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></a>
+  <a class="dock-item" href="#resumeQueue" data-tip="续跑任务" title="续跑任务"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h12M9 12h12M9 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg></a>
   <a class="dock-item" href="#quota" data-tip="额度" title="额度"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg></a>
   <a class="dock-item" href="#auto" data-tip="自动" title="自动切号"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></a>
-  <a class="dock-item" href="#accounts" data-tip="账号" title="账号池"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></a>
   <a class="dock-item" href="#switch" data-tip="切号" title="切换账号"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg></a>
-  <a class="dock-item" href="#resumeQueue" data-tip="续跑队列" title="续跑队列"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6h12M9 12h12M9 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg></a>
-  <a class="dock-item" href="#goals" data-tip="会话" title="会话与目标续跑"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1"/></svg></a>
   <a class="dock-item" href="#import" data-tip="导入" title="导入账号"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></a>
   <a class="dock-item" href="#extension" data-tip="扩展" title="浏览器扩展"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/><path d="M7.5 8h3"/><path d="M7.5 12h3"/><path d="M7.5 16h3"/></svg></a>
 </nav>
@@ -1378,12 +1453,6 @@
     return isNaN(date.getTime()) ? "—" : date.toLocaleString();
   }
 
-  function formatReset(ts) {
-    if (!ts) return "—";
-    const date = new Date(Number(ts) * 1000);
-    return isNaN(date.getTime()) ? "—" : date.toLocaleString();
-  }
-
   function formatAge(value) {
     const ts = Date.parse(value || "");
     if (!ts) return "";
@@ -1463,39 +1532,14 @@
   }
 
   function renderPool(status) {
-    const box = $("#poolBox");
     const accounts = status.accounts || {};
     const by = accounts.by_status || {};
-    const total = accounts.total || 0;
-    const parts = Object.keys(by).map((key) => accountStatusLabel(key) + " " + by[key]);
-    box.textContent = "";
-    kv(box, "总数", String(total));
-    kv(box, "状态", parts.length ? parts.filter(Boolean).join(" · ") : "—");
-    kv(box, "切号", status.switching && status.switching.enabled ? "已启用" : "已禁用");
-    setStat("#statAccounts", String(total), "info", "使用中 " + (by.active || 0) + " · 已授权 " + (by.ready || 0));
-    $("#poolCount").textContent = "共 " + total + " 个";
-    $("#poolSummary").textContent = parts.filter(Boolean).join(" · ");
-  }
-
-  function tagChips(text) {
-    const wrap = el("div", undefined, "tags");
-    String(text || "")
-      .split(",")
-      .map((tag) => tag.trim())
-      .filter(Boolean)
-      .forEach((tag) => wrap.appendChild(el("span", tag, "tag")));
-    return wrap;
+    setStat("#statAccounts", String(accounts.total || 0), "info", "使用中 " + (by.active || 0) + " · 已授权 " + (by.ready || 0));
   }
 
   function initials(account) {
     const source = (account && account.name) || (account && (account.email_masked || account.email)) || "?";
     return String(source).trim().slice(0, 2).toUpperCase();
-  }
-
-  function usedPercent(window) {
-    if (!window || window.used_percent === null || window.used_percent === undefined) return null;
-    const value = Number(window.used_percent);
-    return typeof window.used_percent !== "boolean" && Number.isFinite(value) && value >= 0 && value <= 100 ? Math.round(value) : null;
   }
 
   function poolQuotaFor(email) {
@@ -1620,6 +1664,13 @@
     }).map(([, entry]) => entry);
   }
 
+  function showPoolRefresh(pending) {
+    const button = $("#poolQuotaBtn");
+    button.textContent = pending ? "刷新中…" : "刷新额度";
+    button.setAttribute?.("aria-busy", String(!!pending));
+    button.title = pending ? "正在后台刷新，继续显示上次读数" : "立即刷新每个账号的额度（跳过缓存）";
+  }
+
   function updatePoolQuotaNotice(entries, pending) {
     const rows = poolQuotaRows(entries);
     const failed = rows.filter(poolQuotaFailure).length;
@@ -1627,7 +1678,10 @@
     const messages = [];
     if (failed) messages.push(failed + " 个工作区额度刷新失败，已有数据保留");
     if (authFailed) messages.push(authFailed + " 个工作区授权待更新，请重新登录");
-    if (pending) messages.push("正在刷新 " + pending + " 个工作区的额度，已完成的会立即显示…");
+    showPoolRefresh(pending);
+    if (pending && (failed || rows.some(row => !row.ok && row.pending))) {
+      messages.push("正在刷新 " + pending + " 个工作区的额度，已完成的会立即显示…");
+    }
     else if (failed) messages.push("详见对应账号");
     moduleNotice("#poolQuotaNotice", messages.join("；"), failed > 0);
   }
@@ -1651,35 +1705,188 @@
       node.textContent = "额度：不可用（" + (failureText || entry.message || entry.error || "未知原因") + "）";
       return node;
     }
-    const p5 = usedPercent(entry.primary_window);
-    const p7 = usedPercent(entry.secondary_window);
     const parts = [];
     if (entry.plan) parts.push(planLabel(entry.plan));
-    parts.push(quotaWindowName(entry, "primary_window") + "：" + (p5 === null ? quotaWindowEmpty(entry, "primary_window") : "已用 " + p5 + "%"));
-    parts.push(quotaWindowName(entry, "secondary_window") + "：" + (p7 === null ? quotaWindowEmpty(entry, "secondary_window") : "已用 " + p7 + "%"));
+    let low = false;
+    for (const key of ["primary_window", "secondary_window"]) {
+      const left = quotaRemaining(entry[key]);
+      parts.push(quotaWindowName(entry, key) + " " + (left === null ? quotaWindowEmpty(entry, key) : "剩余 " + remainingLabel(left)));
+      if (left !== null && left <= 10) low = true;
+    }
     if (quotaAvailability(entry) === "exhausted") parts.push("已用尽");
     else if (quotaAvailability(entry) === "unknown") parts.push("可用状态未知");
-    else if (Math.max(p5 === null ? 0 : p5, p7 === null ? 0 : p7) >= 90) parts.push("接近上限");
+    else if (low) parts.push("接近上限");
     const age = formatAge(entry.fetched_at);
     if (age) parts.push(age);
     if (failureText) parts.push("刷新失败，保留上次数据：" + failureText);
     else if (entry.pending) parts.push("正在刷新");
     else if (entry.stale) parts.push("待更新");
     node.textContent = "额度：" + parts.filter(Boolean).join(" · ");
-    if (failureText || entry.limit_reached || Math.max(p5 === null ? 0 : p5, p7 === null ? 0 : p7) >= 90) {
+    if (failureText || entry.limit_reached || low) {
       node.classList.add("warn");
     }
-    node.title = "已用比例来自 " + (entry.source === "live" ? "当前账号" : "已保存账号") +
-      "；时间为上次成功读取时间。「刷新额度」会在后台更新。";
+    node.title = "剩余额度来自" + (entry.source === "live" ? "当前账号" : "已保存账号") +
+      "。时间为上次成功读取时间。";
     if (entry.refresh_error) node.title += " " + (entry.refresh_error.message || entry.refresh_error.error || "");
     return node;
   }
 
+  const poolExpanded = new Set();
+  const poolView = { filter: "all", query: "", order: "manual" };
+
+  function quotaRemaining(win) {
+    if (!win || typeof win.used_percent !== "number" || !Number.isFinite(win.used_percent) ||
+        win.used_percent < 0 || win.used_percent > 100) return null;
+    return 100 - win.used_percent;
+  }
+
+  function remainingLabel(value) {
+    if (value === null) return "未知";
+    if (value > 0 && value < 1) return "<1%";
+    if (value > 99 && value < 100) return ">99%";
+    return Math.round(value) + "%";
+  }
+
+  function resetMillis(win, sample) {
+    if (!win) return null;
+    const timestamp = win.reset_at;
+    if (typeof timestamp === "number" && Number.isFinite(timestamp) && timestamp > 0) {
+      const ms = timestamp > 1e12 ? timestamp : timestamp * 1000;
+      return Number.isFinite(new Date(ms).getTime()) ? ms : null;
+    }
+    // A relative interval belongs to the sample time, not the most recent poll.
+    const after = win.reset_after_seconds;
+    const fetched = Date.parse(sample || "");
+    if (typeof after !== "number" || !Number.isFinite(after) || after < 0 || !Number.isFinite(fetched)) return null;
+    const ms = fetched + after * 1000;
+    return Number.isFinite(new Date(ms).getTime()) ? ms : null;
+  }
+
+  function resetMoment(ms, suffix = " 重置") {
+    if (!Number.isFinite(ms) || ms <= 0) return "重置时间未知";
+    const now = new Date(Date.now());
+    if (ms <= now.getTime()) return "已到重置时间，待刷新";
+    const reset = new Date(ms);
+    const pad = value => String(value).padStart(2, "0");
+    const day = date => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+    const days = day(reset) - day(now);
+    const prefix = days === 0 ? "今天" : days === 1 ? "明天" : (reset.getMonth() + 1) + " 月 " + reset.getDate() + " 日";
+    return prefix + " " + pad(reset.getHours()) + ":" + pad(reset.getMinutes()) + suffix;
+  }
+
+  function quotaMetric(entry, key) {
+    const win = entry?.ok ? entry[key] : null;
+    const left = quotaRemaining(win);
+    const ms = resetMillis(win, entry?.fetched_at);
+    const past = ms !== null && ms <= Date.now();
+    const scope = quotaWindowName(entry, key).replace(/(\d.*)窗口$/, "$1");
+    let value = left === null ? quotaWindowEmpty(entry, key) : remainingLabel(left);
+    if (!entry || !entry.ok) value = !entry || entry.pending && !poolQuotaFailure(entry) ? "读取中" : "—";
+    const tone = left === null || past ? "unknown" : left <= 0 ? "empty-window" : left <= 20 ? "low" : "good";
+    const cell = el("div", undefined, "pool-metric " + tone);
+    const header = el("div", undefined, "metric-top");
+    header.appendChild(el("span", scope, "metric-period"));
+    header.appendChild(el("strong", value, "metric-value"));
+    cell.appendChild(header);
+    const bar = el("div", undefined, "remaining-track");
+    if (left !== null) {
+      const fill = el("i");
+      fill.style.width = left + "%";
+      bar.appendChild(fill);
+      bar.setAttribute("role", "meter");
+      bar.setAttribute("aria-label", scope + "剩余额度");
+      bar.setAttribute("aria-valuemin", "0");
+      bar.setAttribute("aria-valuemax", "100");
+      bar.setAttribute("aria-valuenow", String(left));
+    }
+    if (left === null) bar.style.visibility = "hidden";
+    cell.appendChild(bar);
+    const reset = el("div", !entry?.ok || value === "不适用" ? "" : resetMoment(ms), "metric-reset");
+    if (ms) reset.title = new Date(ms).toLocaleString();
+    cell.appendChild(reset);
+    cell.title = scope + (left === null ? " · " : "剩余 ") + value + (reset.textContent ? " · " + reset.textContent : "");
+    return cell;
+  }
+
+  function workspaceView(account, profile, multiple) {
+    const target = profile ? { ...account, ...profile } : account;
+    const ref = profileRef(target);
+    const entry = poolQuotaFor(ref);
+    const current = multiple && (typeof currentProfileId === "undefined" || !currentProfileId)
+      ? !!profile.is_current : isCurrentProfile(target);
+    const snapshot = (snapshots || []).find(item => profileRef(item).toLowerCase() === ref.toLowerCase());
+    const expired = !!(profile?.expired || snapshot?.expired);
+    const standaloneLogin = account.login && !account.login.profile_id;
+    const login = profile?.login || (!multiple && (standaloneLogin || account.login?.profile_id === ref) && account.login);
+    const disabled = !!(account.disabled || profile?.disabled);
+    const needsLogin = !account.has_auth_snapshot || expired || !!profile?.identity_error || poolQuotaNeedsLogin(entry);
+    const status = quotaAvailability(entry);
+    const windows = entry?.ok ? [entry.primary_window, entry.secondary_window].filter(Boolean) : [];
+    const empty = windows.filter(win => quotaRemaining(win) === 0);
+    const deadlines = empty.map(win => resetMillis(win, entry.fetched_at));
+    const due = windows.some(win => { const ms = resetMillis(win, entry.fetched_at); return ms && ms <= Date.now(); });
+    // Background reads also report stale=true while revalidating a good
+    // sample. Keep its filter and sort position until a new result arrives.
+    const stale = !!((entry?.stale && !entry.pending) || entry?.refresh_error || due);
+    const exhausted = status === "exhausted" || empty.length > 0;
+    const attention = needsLogin || poolQuotaFailure(entry) || login?.state === "failed";
+    const group = disabled ? "disabled" : attention ? "attention" : stale ? "pending" : exhausted ? "empty" :
+      status === "available" ? "available" : "pending";
+    // A workspace limited by two windows cannot recover until both reset.
+    const recovery = group === "empty" && deadlines.length && deadlines.every(ms => ms && ms > Date.now()) ?
+      Math.max(...deadlines) : Infinity;
+    return { account, profile, target, ref, multiple, current, expired, entry, login, disabled,
+      needsLogin, group, recovery, stale, due, exhausted, plan: planLabel(entry?.plan || target.plan) };
+  }
+
+  function poolGroups(accounts) {
+    return accounts.map(account => {
+      const profiles = (account.profiles || (snapshots || []).filter(item =>
+        String(item.email || "").toLowerCase() === account.email.toLowerCase())).filter(item => item.in_pool !== false);
+      const views = (profiles.length ? profiles : [null]).map(profile => workspaceView(account, profile, profiles.length > 1));
+      return { account, views };
+    });
+  }
+
+  function visiblePool(groups) {
+    const query = poolView.query.toLowerCase();
+    const result = groups.map(({ account, views }) => {
+      const visible = views.filter(view => (poolView.filter === "all" || view.group === poolView.filter) &&
+        (!query || [account.email, account.email_masked, account.name, account.note, account.tags, view.plan,
+          view.profile && workspaceLabel(view.profile)].filter(Boolean).join(" ").toLowerCase().includes(query)));
+      return { account, views: visible };
+    }).filter(group => group.views.length);
+    if (poolView.order === "recovery") {
+      // Sort individual workspaces for this view only. Never change the saved account order.
+      return result.flatMap(({ account, views }) => views.map(view => ({ account, views: [view] })))
+        .sort((a, b) => a.views[0].recovery - b.views[0].recovery);
+    }
+    return result;
+  }
+
+  function renderPoolFilters(groups) {
+    const controls = $("#poolFilters");
+    const views = groups.flatMap(group => group.views);
+    const counts = { all: views.length };
+    views.forEach(view => { counts[view.group] = (counts[view.group] || 0) + 1; });
+    $("#poolCount").textContent = groups.length + " 个账号" + (groups.length !== views.length ? " · " + views.length + " 个工作区" : "");
+    const options = [["all", "全部"], ["available", "有额度"], ["empty", "已用尽"],
+      ["attention", "需处理"], ["disabled", "已停用"], ["pending", "待更新"]];
+    controls.textContent = "";
+    options.forEach(([key, label]) => {
+      if (!counts[key] && poolView.filter !== key && key !== "all") return;
+      const button = el("button", label, "resume-filter");
+      button.type = "button";
+      button.setAttribute("aria-pressed", String(poolView.filter === key));
+      button.appendChild(el("span", String(counts[key] || 0)));
+      button.addEventListener("click", () => { poolView.filter = key; renderAccounts(lastAccounts); });
+      controls.appendChild(button);
+    });
+  }
+
   async function refreshPoolQuotas(force) {
     return refreshView("poolQuotas", async valid => {
-      if (force && !Object.values(poolQuotas).some(poolQuotaFailure)) {
-        moduleNotice("#poolQuotaNotice", "正在后台刷新额度，已有数据继续显示…");
-      }
+      if (force) showPoolRefresh(true);
       try {
         const data = await api("/api/accounts/quotas?background=1" + (force ? "&force=1" : ""));
         if (!valid()) return;
@@ -1758,10 +1965,139 @@
     }
   }
 
+  function poolButton(label, callback, kind = "ghost") {
+    const btn = el("button", label, "btn small " + kind);
+    btn.type = "button";
+    btn.addEventListener("click", callback);
+    return btn;
+  }
+
+  function chooseSwitchTarget(ref) {
+    const select = $("#switchTarget");
+    const option = Array.from(select.options).find(item => item.value === ref && !item.disabled);
+    if (option) {
+      select.value = ref;
+      $("#switchConfirm").checked = false;
+      updateSwitchButton();
+    } else {
+      $("#switchMsg").className = "msg bad";
+      $("#switchMsg").textContent = "工作区不可用，请刷新账号或重新登录。";
+    }
+    $("#switch").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function poolIdentity(view) {
+    const { account, profile, multiple, entry, current, needsLogin, disabled, expired, login, plan } = view;
+    const box = el("div", undefined, "pool-identity");
+    const heading = el("div", undefined, "profile-heading");
+    const email = account.email_masked || account.email || "";
+    const name = multiple ? workspaceLabel(profile) : account.name || email;
+    const label = el("strong", name, "profile-name");
+    label.title = [name, email].join(" · ");
+    heading.appendChild(label);
+    if (current) heading.appendChild(el("span", multiple ? "当前工作区" : "当前账号", "profile-flag current"));
+    box.appendChild(heading);
+    const context = [plan !== "—" ? plan : "", multiple ? [account.name, email].filter(Boolean).join(" · ") :
+      account.name ? email : "", !multiple && profile && profileIdentityType(profile) === "team" ? workspaceLabel(profile) : ""];
+    const sub = el("div", context.filter(Boolean).join(" · "), "profile-info");
+    sub.title = sub.textContent;
+    box.appendChild(sub);
+    const notes = [];
+    if (disabled) notes.push("已停用");
+    if (needsLogin) notes.push(expired ? "授权已过期" : account.has_auth_snapshot ? "授权待更新" : "待登录");
+    if (login) notes.push(loginStateLabel(login));
+    if (Number.isFinite(view.recovery)) notes.push("已用尽，预计" + resetMoment(view.recovery, " 恢复"));
+    else if (view.exhausted && !view.stale) notes.push("额度已用尽");
+    if (entry?.refresh_error || poolQuotaFailure(entry)) notes.push(entry?.ok ? "刷新失败，显示上次数据" : "额度获取失败");
+    else if (entry?.stale && !entry.pending && !view.due) notes.push("等待更新");
+    if (notes.length) {
+      const issue = el("div", notes.join(" · "), "profile-note" + (view.group === "pending" ? " pending" : ""));
+      issue.title = poolQuotaFailureText(entry) || issue.textContent;
+      box.appendChild(issue);
+    }
+    return box;
+  }
+
+  function poolWorkspace(view) {
+    const { account, profile, target, ref, multiple, current, login, needsLogin, entry } = view;
+    const line = el("div", undefined, multiple ? "workspace-entry" : "pool-entry");
+    line.dataset.profileRef = ref;
+    line.dataset.group = view.group;
+    line.appendChild(poolIdentity(view));
+    line.appendChild(quotaMetric(entry, "primary_window"));
+    line.appendChild(quotaMetric(entry, "secondary_window"));
+    const credit = el("div", undefined, "pool-credit");
+    const counts = resetCreditCounts(entry);
+    const quantity = counts?.available ?? null;
+    const chip = el("span", quantity === null ? "券数未知" : "剩余 " + quantity + " 张券", "credit-count");
+    chip.title = counts ? "剩余 " + quantity + " 张重置券 · " +
+      (counts.applicable === null ? "当前适用数量未知" : "当前适用 " + counts.applicable + " 张") : "可点刷新额度重新查询";
+    credit.appendChild(chip);
+    const reset = poolButton("用券", () => useResetCredit(target));
+    reset.disabled = quantity === 0;
+    reset.title = reset.disabled ? "没有可用的重置券，可刷新额度重新查询" : "手动使用一张重置券，使用前需要确认";
+    credit.appendChild(reset);
+    line.appendChild(credit);
+    const actions = el("div", undefined, "row-actions");
+    const loginAction = () => openLoginModal(account.email, login ?
+      { sessionId: login.session_id, purpose: login.purpose || "login" } : { profile, chooseIdentity: true });
+    const loginButton = poolButton(login ? "查看登录" : account.has_auth_snapshot ? "重新登录" : "登录",
+      loginAction, needsLogin ? "primary" : "ghost");
+    const targetBtn = poolButton("设为目标", () => chooseSwitchTarget(ref), "");
+    targetBtn.disabled = !account.has_auth_snapshot || current || !!profile?.identity_error;
+    if (login || needsLogin) actions.appendChild(loginButton);
+    else if (!current) actions.appendChild(targetBtn);
+    const more = poolButton("更多", () => {
+      if (poolExpanded.has(ref)) poolExpanded.delete(ref); else poolExpanded.add(ref);
+      sync();
+    });
+    more.setAttribute("aria-label", "更多操作 · " + (account.name || account.email) + (multiple ? " · " + workspaceLabel(profile) : ""));
+    actions.appendChild(more);
+    line.appendChild(actions);
+    const detail = el("div", undefined, "pool-more");
+    const info = [accountStatusLabel(account.status), account.has_password ? "密码已保存" : "无密码",
+      account.has_totp ? "TOTP 密钥已保存" : "未提供 TOTP", account.note, account.tags];
+    if (!multiple && profile && profileIdentityType(profile) === "personal") info.unshift(workspaceLabel(profile));
+    detail.appendChild(el("div", info.filter(Boolean).join(" · "), "hint"));
+    detail.appendChild(poolQuotaLine(ref));
+    const tools = el("div", undefined, "row-actions");
+    if (!login && !needsLogin && multiple) tools.appendChild(loginButton);
+    if (multiple && account.login && !account.login.profile_id) {
+      tools.appendChild(poolButton("查看账号登录", () => openLoginModal(account.email,
+        { sessionId: account.login.session_id, purpose: account.login.purpose || "login" })));
+    }
+    if ((login || needsLogin) && !targetBtn.disabled) tools.appendChild(targetBtn);
+    if (profile && multiple) {
+      tools.appendChild(poolButton(profile.disabled ? "启用工作区" : "停用工作区",
+        () => changeWorkspace(profile, "update", { disabled: !profile.disabled })));
+      tools.appendChild(poolButton("优先级 " + (profile.priority ?? 100), () => {
+        const value = window.prompt("工作区优先级（数字越大越优先）", profile.priority);
+        if (value !== null && value.trim() && Number.isFinite(Number(value))) changeWorkspace(profile, "update", { priority: Number(value) });
+      }));
+      tools.appendChild(poolButton("移除工作区", () => changeWorkspace(profile, "delete"), "danger"));
+    }
+    if (tools.children.length) detail.appendChild(tools);
+    const accountActions = el("div", undefined, "row-actions");
+    if (!multiple) accountActions.appendChild(el("span", "优先级 " + (account.priority ?? 100), "hint"));
+    accountActions.appendChild(poolButton("查看凭证", () => openCredentialsDialog(account.email)));
+    accountActions.appendChild(poolButton("编辑账号", () => openAccountModal(account)));
+    accountActions.appendChild(poolButton("添加工作区", () => openLoginModal(account.email, { chooseIdentity: true, identity_type: "team" })));
+    accountActions.appendChild(poolButton("删除账号", () => deleteAccount(account), "danger"));
+    detail.appendChild(accountActions);
+    function sync() {
+      detail.hidden = !poolExpanded.has(ref);
+      more.textContent = detail.hidden ? "更多" : "收起";
+      more.setAttribute("aria-expanded", String(!detail.hidden));
+    }
+    sync();
+    line.appendChild(detail);
+    return line;
+  }
+
   function renderAccounts(accounts) {
     if (draggingEmail) return;
     const wrap = $("#accountsWrap");
-    const signature = JSON.stringify([accounts, snapshots, poolQuotas, currentEmail,
+    const signature = JSON.stringify([accounts, snapshots, poolQuotas, currentEmail, poolView,
       typeof currentProfileId === "undefined" ? "" : currentProfileId, Math.floor(Date.now() / 60000)],
       (key, value) => key === "cache_age_seconds" || key === "retry_after_seconds" ? undefined : value);
     if (renderAccounts.container === wrap && renderAccounts.signature === signature) {
@@ -1778,170 +2114,30 @@
       return;
     }
     wrap.textContent = "";
-    if (!accounts.length) {
-      wrap.appendChild(empty("还没有导入账号", "点击右上角「＋ 添加账号」，或在下方批量导入。"));
+    const groups = poolGroups(accounts);
+    const visible = visiblePool(groups);
+    renderPoolFilters(groups);
+    $("#poolToolbar").hidden = !accounts.length;
+    $("#poolColumns").hidden = !visible.length;
+    if (!accounts.length || !visible.length) {
+      wrap.appendChild(!accounts.length ? empty("还没有导入账号", "点「添加账号」或在下方批量导入。") :
+        empty("没有匹配的账号", "换个关键词或选择「全部」。"));
       renderAccounts.container = wrap;
       renderAccounts.signature = signature;
       return;
     }
-    accounts.forEach((account, index) => {
-      const profiles = account.profiles || (snapshots || []).filter(item => String(item.email || "").toLowerCase() === account.email.toLowerCase());
-      const single = profiles.length === 1 ? profiles[0] : null;
-      const targetAccount = single ? { ...account, ...single } : account;
-      const targetRef = profileRef(targetAccount);
+    const manual = poolView.order === "manual" && !poolView.query && poolView.filter === "all";
+    visible.forEach(({ account, views }) => {
       const row = el("div", undefined, "account-row" + (account.disabled ? " is-disabled" : ""));
-      if (profiles.length > 1) row.classList.add("has-workspaces");
-      const snapshot = (snapshots || []).find(
-        (item) => item.email && account.email &&
-          item.email.toLowerCase() === account.email.toLowerCase()
-      );
-      const snapshotExpired = !!(snapshot && snapshot.expired);
-      const quotaNeedsLogin = profiles.length <= 1 && poolQuotaNeedsLogin(poolQuotaFor(targetRef));
-      const needsAuth = !account.has_auth_snapshot || snapshotExpired || !!(single && single.identity_error) || quotaNeedsLogin;
-      const avatar = el(
-        "div",
-        initials(account),
-        "avatar"
-      );
-      const main = el("div", undefined, "row-main");
-      const title = el("div", account.name || account.email_masked || account.email, "row-title");
-      title.title = account.email || "";
-      const subParts = [];
-      if (account.name) subParts.push(account.email_masked || account.email || "");
-      subParts.push(
-        account.has_password ? "密码已保存" : "无密码",
-        account.has_totp ? "TOTP 密钥已保存" : "未提供 TOTP",
-        !account.has_auth_snapshot
-          ? "未保存授权"
-          : snapshotExpired
-          ? "授权已过期"
-          : "已保存授权"
-      );
-      if (account.note) subParts.push(account.note);
-      const sub = el("div", subParts.join(" · "), "row-sub");
-      main.appendChild(title);
-      main.appendChild(sub);
-      if (profiles.length <= 1) main.appendChild(poolQuotaLine(targetRef));
-      else main.appendChild(el("div", "已保存 " + profiles.length + " 个工作区，额度和操作分别列在下方", "hint"));
-      if (single) main.appendChild(el("div", workspaceLabel(single), "row-sub"));
-      if (profiles.length > 1) profiles.forEach(profile => {
-        const section = el("div", undefined, "workspace-entry");
-        section.appendChild(el("div", workspaceLabel(profile) + (isCurrentProfile(profile) ? " · 当前" : "") + (profile.disabled ? " · 已停用" : ""), "row-title"));
-        if (poolQuotaNeedsLogin(poolQuotaFor(profileRef(profile)))) section.appendChild(pill("授权待更新", "warn"));
-        section.appendChild(poolQuotaLine(profileRef(profile)));
-        const count = poolCredits(profileRef(profile));
-        section.appendChild(el("span", count === null ? "券数未知" : "剩余 " + count + " 张券", "pill"));
-        const actions = el("div", undefined, "row-actions");
-        const target = el("button", isCurrentProfile(profile) ? "当前工作区" : "设为目标", "btn small");
-        target.disabled = isCurrentProfile(profile);
-        target.addEventListener("click", () => { $("#switchTarget").value = profileRef(profile); $("#switchConfirm").checked = false; updateSwitchButton(); $("#switch").scrollIntoView({ behavior: "smooth" }); });
-        actions.appendChild(target);
-        const reset = el("button", "用券", "btn small");
-        reset.disabled = count === 0;
-        reset.addEventListener("click", () => useResetCredit({ ...account, ...profile }));
-        actions.appendChild(reset);
-        const login = el("button", "重新登录", "btn small" + (poolQuotaNeedsLogin(poolQuotaFor(profileRef(profile))) ? " primary" : " ghost"));
-        if (profile.login) login.textContent = "查看登录";
-        login.addEventListener("click", () => openLoginModal(account.email, profile.login
-          ? { sessionId: profile.login.session_id } : { profile, chooseIdentity: true }));
-        actions.appendChild(login);
-        const toggle = el("button", profile.disabled ? "启用工作区" : "停用工作区", "btn small ghost");
-        toggle.addEventListener("click", () => changeWorkspace(profile, "update", { disabled: !profile.disabled }));
-        actions.appendChild(toggle);
-        const priority = el("button", "优先级 " + profile.priority, "btn small ghost");
-        priority.addEventListener("click", () => { const value = window.prompt("工作区优先级（数字越大越优先）", profile.priority); if (value !== null && value.trim() && Number.isFinite(Number(value))) changeWorkspace(profile, "update", { priority: Number(value) }); });
-        actions.appendChild(priority);
-        const remove = el("button", "移除工作区", "btn small danger");
-        remove.addEventListener("click", () => changeWorkspace(profile, "delete"));
-        actions.appendChild(remove);
-        section.appendChild(actions); main.appendChild(section);
-      });
-      if (account.tags) main.appendChild(tagChips(account.tags));
-
-      const meta = el("div", undefined, "row-meta");
-      meta.appendChild(pill(accountStatusLabel(account.status), statusTone(account.status)));
-      meta.appendChild(pill(quotaNeedsLogin ? "授权待更新" : account.has_auth_snapshot ? "可切换" : "仅账号", quotaNeedsLogin || !account.has_auth_snapshot ? "warn" : "info"));
-      meta.appendChild(pill("P" + (account.priority === undefined ? 100 : account.priority), "accent"));
-      const orderPill = pill("序 " + (index + 1), "mono");
-      orderPill.title = "拖拽可调整切号优先级；实际选择还会检查额度和模型权限";
-      meta.appendChild(orderPill);
-      if (snapshotExpired) meta.appendChild(pill("凭据过期", "warn"));
-      const credits = poolCredits(targetRef);
-      const creditCounts = resetCreditCounts(poolQuotaFor(targetRef));
-      const creditChip = pill(credits === null ? "券数未知" : "剩余 " + credits + " 张券", credits > 0 ? "accent" : "");
-      creditChip.title = credits === null
-        ? "暂未获取到重置券数量，可点击「刷新额度」重新查询"
-        : "剩余 " + credits + " 张重置券" +
-          (creditCounts.applicable === null ? " · 当前适用数量未知" : " · 当前适用 " + creditCounts.applicable + " 张") +
-          "；使用后无法撤回，以账号可重置的额度为准";
-      if (profiles.length <= 1) meta.appendChild(creditChip);
-      if (account.login) {
-        meta.appendChild(pill(
-          loginStateLabel(account.login),
-          account.login.state === "failed" ? "warn" : "info"
-        ));
-      }
-      if (account.disabled) meta.appendChild(pill("已停用", "warn"));
-
-      const actions = el("div", undefined, "row-actions");
-      if (needsAuth || account.login) {
-        const loginBtn = el(
-          "button",
-          account.login ? "查看登录" : (snapshotExpired || quotaNeedsLogin ? "重新登录" : "登录"),
-          "btn small" + (account.login || !needsAuth ? " ghost" : " primary")
-        );
-        loginBtn.type = "button";
-        loginBtn.addEventListener("click", () => openLoginModal(account.email, account.login
-          ? { sessionId: account.login.session_id, purpose: account.login.purpose || "login" }
-          : { chooseIdentity: true, profile: single }));
-        actions.appendChild(loginBtn);
-      }
-      const isCurrent = profiles.length <= 1 && isCurrentProfile(targetAccount);
-      {
-        const resetBtn = el("button", "用券", "btn small");
-        resetBtn.type = "button";
-        resetBtn.disabled = credits === 0;
-        resetBtn.title = credits === 0 ? "没有可用的重置券，可刷新额度重新查询" : "手动使用一张重置券，是否可用以提交结果为准";
-        resetBtn.addEventListener("click", () => useResetCredit(targetAccount));
-        if (profiles.length <= 1) actions.appendChild(resetBtn);
-      }
-      const button = el("button", isCurrent ? "当前账号" : "设为目标", "btn small");
-      button.type = "button";
-      button.disabled = !account.has_auth_snapshot || isCurrent || profiles.length > 1;
-      if (profiles.length > 1) button.textContent = "在工作区中选择";
-      button.addEventListener("click", () => {
-        const select = $("#switchTarget");
-        const option = Array.prototype.find.call(select.options, (item) => item.value === targetRef && !item.disabled);
-        if (option) {
-          select.value = targetRef;
-          $("#switchConfirm").checked = false;
-          updateSwitchButton();
-          $("#switch").scrollIntoView({ behavior: "smooth", block: "start" });
-        } else {
-          $("#switchMsg").className = "msg bad";
-          $("#switchMsg").textContent = "该账号尚未保存授权，请先登录。";
-          $("#switch").scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-      });
-      const edit = el("button", "编辑", "btn small ghost");
-      edit.type = "button";
-      edit.addEventListener("click", () => openAccountModal(account));
-      const remove = el("button", "删除", "btn small danger");
-      remove.type = "button";
-      remove.addEventListener("click", () => deleteAccount(account));
-      actions.appendChild(button);
-      const credentials = el("button", "查看凭证", "btn small ghost");
-      credentials.type = "button";
-      credentials.addEventListener("click", () => openCredentialsDialog(account.email));
-      actions.appendChild(credentials);
-      actions.appendChild(edit);
-      actions.appendChild(remove);
-      const workspace = el("button", "添加工作区", "btn small ghost");
-      workspace.addEventListener("click", () => openLoginModal(account.email, { chooseIdentity: true, identity_type: "team" }));
-      actions.appendChild(workspace);
-      row.draggable = true;
+      row.draggable = manual;
+      row.title = manual ? "拖动账号调整优先顺序" : "";
+      views.forEach(view => row.appendChild(poolWorkspace(view)));
       row.dataset.email = account.email || "";
       row.addEventListener("dragstart", (event) => {
+        if (!manual || event.target?.closest?.("button, input, a")) {
+          event.preventDefault();
+          return;
+        }
         draggingEmail = account.email || "";
         row.classList.add("dragging");
         if (event.dataTransfer) {
@@ -1984,10 +2180,6 @@
         saveAccountOrder();
       });
 
-      row.appendChild(avatar);
-      row.appendChild(main);
-      row.appendChild(meta);
-      row.appendChild(actions);
       wrap.appendChild(row);
     });
     renderAccounts.container = wrap;
@@ -2064,11 +2256,7 @@
       return;
     }
     // Percentages from different plans/window shapes have different denominators.
-    const percentLeft = (quota, key) => {
-      const window = quota && quota[key];
-      const used = usedPercent(window);
-      return used === null ? -1 : Math.max(0, Math.min(100, 100 - used));
-    };
+    const percentLeft = (quota, key) => quotaRemaining(quota?.[key]) ?? -1;
     const ranked = usable
       .map((account) => {
         const quota = poolQuotaFor(profileRef(account));
@@ -2100,7 +2288,7 @@
     const names = ranked.slice(0, 5).map((item, index) => {
       const label = (item.account.name || item.account.email) + (item.account.profile_id ? " · " + workspaceLabel(item.account) : "");
       const remaining = item.hasQuota
-        ? ["primary_window", "secondary_window"].map((key, index) => quotaWindowName(item.quota, key) + "：" + ([item.primary, item.secondary][index] < 0 ? quotaWindowEmpty(item.quota, key) : "剩余 " + Math.round([item.primary, item.secondary][index]) + "%")).join(" / ")
+        ? ["primary_window", "secondary_window"].map((key, index) => quotaWindowName(item.quota, key) + "：" + ([item.primary, item.secondary][index] < 0 ? quotaWindowEmpty(item.quota, key) : "剩余 " + remainingLabel([item.primary, item.secondary][index]))).join(" / ")
         : "额度待探测";
       return index + 1 + ") " + label + "（" + remaining + "）";
     });
@@ -2619,11 +2807,6 @@
     const stateBadge = $("#switchStateBadge");
     stateBadge.className = "pill " + (snapshots.length ? "ok" : "warn");
     stateBadge.textContent = snapshots.length ? "可切换" : "暂无已授权账号";
-    const pageBadge = $("#switchBadge");
-    pageBadge.className = "pill ok";
-    pageBadge.textContent = "手动切号可用";
-    pageBadge.title = "选择目标账号并确认即可切换";
-
     // Snapshot polling must not erase a pending action or the last result.
     updateSwitchButton();
   }
@@ -3255,7 +3438,7 @@
     if (typeof lastCurrentQuota !== "undefined" && quota && quota.ok) lastCurrentQuota = quota;
     for (const [key, stat, meter, trend] of [["primary_window", "#statPrimaryName", "#quotaPrimaryName", "#trendPrimaryName"], ["secondary_window", "#statSecondaryName", "#quotaSecondaryName", "#trendSecondaryName"]]) {
       const name = quotaWindowName(quota, key);
-      $(stat).textContent = name + "已用";
+      $(stat).textContent = name + "剩余";
       $(meter).textContent = name;
       $(trend).textContent = name;
     }
@@ -3285,15 +3468,14 @@
       return;
     }
 
-    const primary = quota.primary_window || null;
-    const secondary = quota.secondary_window || null;
     const source = quota.source === "live" ? "实时查询" : quota.source === "snapshot" ? "已保存授权" : (quota.source || "—");
     kv(box, "套餐", planLabel(quota.plan));
     kv(box, "数据源", source);
     const availability = quotaAvailability(quota);
     kv(box, "状态", availability === "exhausted" ? "已用尽" : availability === "available" ? "可用" : "未知，等待接口确认", { tone: availability === "exhausted" ? "bad" : availability === "available" ? "ok" : "warn" });
-    if (primary) kv(box, quotaWindowName(quota, "primary_window") + "重置", formatReset(primary.reset_at));
-    if (secondary) kv(box, quotaWindowName(quota, "secondary_window") + "重置", formatReset(secondary.reset_at));
+    for (const key of ["primary_window", "secondary_window"]) {
+      if (quota[key]) kv(box, quotaWindowName(quota, key) + "重置", resetMoment(resetMillis(quota[key], quota.fetched_at), ""));
+    }
     const age = formatAge(quota.fetched_at);
     kv(box, "更新时间", formatDate(quota.fetched_at) + (age ? " · " + age : ""));
     if (quota.pending) kv(box, "刷新", "正在后台更新，显示上次数据");
@@ -3307,43 +3489,19 @@
         (rc.applicable === null ? "当前适用数量未知" : "当前适用 " + rc.applicable + " 张") : "未知",
       { tone: rc && rc.available > 0 ? "ok" : undefined }
     );
-    const known5 = primary && typeof primary.used_percent === "number" && Number.isFinite(primary.used_percent) && primary.used_percent >= 0 && primary.used_percent <= 100;
-    const known7 = secondary && typeof secondary.used_percent === "number" && Number.isFinite(secondary.used_percent) && secondary.used_percent >= 0 && secondary.used_percent <= 100;
-    const percent5 = known5
-      ? Math.max(0, Math.min(100, primary.used_percent))
-      : 0;
-    const percent7 = known7
-      ? Math.max(0, Math.min(100, secondary.used_percent))
-      : 0;
-    const tone5 = percent5 >= 100 ? "bad" : percent5 >= 80 ? "warn" : "ok";
-    const tone7 = percent7 >= 100 ? "bad" : percent7 >= 80 ? "warn" : "info";
-
-    const resetIn = (window) => {
-      if (!window || !window.reset_at) return null;
-      return Math.max(0, Math.round(Number(window.reset_at) - Date.now() / 1000));
+    const applyWindow = (key, selector, bar, label, normal) => {
+      const win = quota[key];
+      const left = quotaRemaining(win);
+      const tone = left === null ? "" : left === 0 ? "bad" : left <= 20 ? "warn" : normal;
+      const unavailable = quotaWindowEmpty(quota, key);
+      const when = resetMoment(resetMillis(win, quota.fetched_at));
+      const value = left === null ? unavailable : remainingLabel(left);
+      setMeter(bar, left ?? 0, tone);
+      $(label).textContent = left === null ? unavailable : "剩余 " + value;
+      setStat(selector, value, left === null ? "" : tone, left === null ? "以实际接口返回为准" : when);
     };
-    const left5 = Math.max(0, Math.round(100 - percent5));
-    const left7 = Math.max(0, Math.round(100 - percent7));
-    setMeter("#quota5hBar", percent5, tone5);
-    setMeter("#quota7dBar", percent7, tone7);
-    $("#quota5hLabel").textContent = known5
-      ? "已用 " + Math.round(percent5) + "% · " + formatDuration(resetIn(primary))
-      : quotaWindowEmpty(quota, "primary_window");
-    $("#quota7dLabel").textContent = known7
-      ? "已用 " + Math.round(percent7) + "% · " + formatDuration(resetIn(secondary))
-      : quotaWindowEmpty(quota, "secondary_window");
-    setStat(
-      "#statQuota5h",
-      known5 ? Math.round(percent5) + "%" : quotaWindowEmpty(quota, "primary_window"),
-      tone5,
-      known5 ? "剩余 " + left5 + "% · " + formatDuration(resetIn(primary)) + " 后重置" : "以实际接口返回为准"
-    );
-    setStat(
-      "#statQuota7d",
-      known7 ? Math.round(percent7) + "%" : quotaWindowEmpty(quota, "secondary_window"),
-      tone7,
-      known7 ? "剩余 " + left7 + "% · " + formatDuration(resetIn(secondary)) + " 后重置" : "以实际接口返回为准"
-    );
+    applyWindow("primary_window", "#statQuota5h", "#quota5hBar", "#quota5hLabel", "ok");
+    applyWindow("secondary_window", "#statQuota7d", "#quota7dBar", "#quota7dLabel", "info");
   }
 
   // Why the auto-reset gate is closed, in words a user can act on. Mirrors
@@ -3403,19 +3561,16 @@
     autoSwitchState = state || {};
     const box = $("#autoBox");
     const events = $("#autoEvents");
-    const badge = $("#autoBadge");
     const stateBadge = $("#autoStateBadge");
     renderAutoReset(state);
-    const setBadges = (tone, text) => {
-      badge.className = "pill " + tone;
-      badge.textContent = text;
+    const setBadge = (tone, text) => {
       stateBadge.className = "pill " + tone;
       stateBadge.textContent = text;
     };
     box.textContent = "";
     events.textContent = "";
     if (!state || !state.enabled) {
-      setBadges("warn", "未启用");
+      setBadge("warn", "未启用");
       kv(box, "状态", "未启用", { tone: "warn" });
       kv(box, "说明", "可在「切换账号」区域开启自动切号");
       $("#autoSwitchHint").textContent = "自动切号未开启，可使用页面上的「自动切号」开关。";
@@ -3424,12 +3579,13 @@
       return;
     }
 
-    setBadges(state.running ? "ok" : "warn", state.running ? "运行中" : "已启用");
+    setBadge(state.running ? "ok" : "warn", state.running ? "运行中" : "已启用");
     kv(box, "状态", state.running ? "运行中" : "未运行", { tone: state.running ? "ok" : "warn" });
     const desktopPending = !!(state.desktop_recovery && state.desktop_recovery.waiting);
     const desktopRecoveryLabel = state.desktop_recovery && state.desktop_recovery.state === "waiting_dispatch"
       ? "等待续跑投递完成 · 每 10 秒重试" : "等待桌面端重新启动 · 每 10 秒重试";
-    kv(box, "最近结果", desktopPending ? desktopRecoveryLabel : state.last_result || "—", { tone: desktopPending ? "warn" : "" });
+    const latest = desktopPending ? desktopRecoveryLabel : autoResultLabel(state.last_result);
+    kv(box, "最近结果", latest, { tone: desktopPending ? "warn" : "" });
     kv(box, "上次检查", formatDate(state.last_check_at));
     kv(box, "本小时", (state.switches_last_hour || 0) + " / " + (state.max_switches_per_hour || 0));
     kv(
@@ -3464,7 +3620,7 @@
       "#statAuto",
       state.running ? "运行中" : "已启用",
       state.running ? "ok" : "warn",
-      desktopPending ? desktopRecoveryLabel : state.last_result ? "最近 " + state.last_result : "等待首次检查"
+      latest
     );
 
     const list = (state.recent_events || []).slice(-4).reverse();
@@ -3475,8 +3631,8 @@
     list.forEach((event) => {
       const row = el("div", undefined, "event-row");
       const time = el("span", event.ts ? new Date(event.ts).toLocaleTimeString() : "—", "event-time");
-      const eventNames = { candidate_model_blocked: "模型待处理", candidate_unknown: "额度未知", quota_error: "额度查询失败", no_candidate: "等待可用账号", switched: "已切号", quota_recovered: "额度已恢复", desktop_restart_failed: "桌面端重启失败", desktop_recovery_pending: "等待桌面端恢复", desktop_recovered: "桌面端已恢复", desktop_recovery_cancelled: "已取消旧账号恢复" };
-      const name = el("span", eventNames[event.event] || event.event || "—", "event-name");
+      const name = el("span", event.event ? autoResultLabel(event.event) : "—", "event-name");
+      name.title = event.event || "";
       const detailText = event.message ? [event.email, event.message].filter(Boolean).join(" · ") : event.error || event.detail || event.current_email || event.target_email ||
         event.email || event.previous_email || event.until || "";
       const detail = el("span", detailText, "event-detail");
@@ -3556,22 +3712,7 @@
     autoResumeIds.clear();
     ids.forEach((id) => autoResumeIds.add(id));
   }
-  try {
-    const storedSelection = JSON.parse(localStorage.getItem("codexGoalSelection") || "[]");
-    (Array.isArray(storedSelection) ? storedSelection : []).forEach((id) => {
-      if (typeof id === "string") goalSelected.add(id);
-    });
-  } catch (_) {
-    /* ignore a corrupted selection */
-  }
-
-  function saveGoalSelection() {
-    try {
-      localStorage.setItem("codexGoalSelection", JSON.stringify(Array.from(goalSelected)));
-    } catch (_) {
-      /* localStorage may be unavailable */
-    }
-  }
+  // Selection belongs to the current picker. Never restore a previous bulk action.
   let goalPollTimer = null;
   let goalReadPromise = null;
   let goalRefreshSequence = 0;
@@ -3619,7 +3760,6 @@
   }
 
   const resumeQueueExpanded = new Set();
-  const sessionDetailsExpanded = new Set();
   let resumeQueueRecentOpen = false;
   let resumePauseBusy = false;
   let resumeRemoveBusy = false;
@@ -3627,7 +3767,7 @@
   const resumeRequests = new Map();
   try {
     const saved = JSON.parse(sessionStorage.getItem("codexResumeRequests") || "[]");
-    if (Array.isArray(saved)) saved.slice(-5).forEach(row => {
+    if (Array.isArray(saved)) saved.slice(-10).forEach(row => {
       if (!row || typeof row.thread_id !== "string" || typeof row.label !== "string") return;
       // A reload can interrupt the HTTP response without cancelling the request.
       if (row.state === "submitting") Object.assign(row, { state: "unconfirmed", tone: "warn",
@@ -3641,7 +3781,7 @@
   let longGoalBusy = false;
 
   function saveResumeRequests() {
-    while (resumeRequests.size > 5) resumeRequests.delete(resumeRequests.keys().next().value);
+    while (resumeRequests.size > 10) resumeRequests.delete(resumeRequests.keys().next().value);
     try {
       const value = JSON.stringify(Array.from(resumeRequests.values()));
       if (sessionStorage.getItem("codexResumeRequests") !== value) sessionStorage.setItem("codexResumeRequests", value);
@@ -3655,7 +3795,7 @@
     ids.forEach(id => {
       resumeRequests.delete(id);
       resumeRequests.set(id, { thread_id: id, title: (index[id] || {}).title || shortId(id),
-        at: new Date().toISOString(), ...fields });
+        previous_job_id: taskFor(id)?.result?.job_id, at: new Date(Date.now()).toISOString(), ...fields });
     });
     saveResumeRequests();
     renderGoals();
@@ -3663,8 +3803,16 @@
 
   function syncResumeRequests() {
     resumeRequests.forEach(request => {
-      if (!request.job_id) return;
       const id = request.thread_id;
+      if (!request.job_id) {
+        // A lost HTTP response never proves acceptance. A newer real row can
+        // still supersede the local warning without inventing a receipt.
+        const newer = taskFor(id);
+        if (request.state === "unconfirmed" && newer && newer.result?.job_id &&
+            newer.result.job_id !== request.previous_job_id &&
+            Date.parse(newer.requested_at) >= Date.parse(request.at) - 1000) resumeRequests.delete(id);
+        return;
+      }
       const previousState = request.state;
       if (((goalState.pausedThreads || {})[id] || {}).removed_job_id === request.job_id) {
         Object.assign(request, { state: "removed", label: "已从续跑队列删除", tone: "" });
@@ -3686,8 +3834,9 @@
           result.pending ? "queued" : result.delivered ? "unconfirmed" : "accepted");
         Object.assign(request, { state,
           label: goalResultLabel(result), tone: state === "failed" || result.error ? "warn" : state === "running" || state === "completed" ? "ok" : "" });
-      } else if (entry && entry.state !== "running") {
-        Object.assign(request, { state: "unconfirmed", label: "请求已结束，未确认入队，请查看任务日志", tone: "warn" });
+      } else if ((entry && entry.state !== "running") || (!entry && request.state === "accepted" &&
+                 Date.now() - Date.parse(request.at) > 90000)) {
+        Object.assign(request, { state: "unconfirmed", label: "没有查到本次任务，请检查状态。", tone: "warn" });
       }
       if (managed && managed.group === "recent" && managed.state !== "paused" && previousState !== managed.state) resumeQueueRecentOpen = true;
     });
@@ -3696,6 +3845,10 @@
 
   function renderResumeRequests() {
     const box = $("#resumeRequestFeedback");
+    const signature = JSON.stringify([Array.from(resumeRequests.values()), Math.floor(Date.now() / 60000)]);
+    if (renderResumeRequests.container === box && renderResumeRequests.signature === signature) return;
+    renderResumeRequests.container = box;
+    renderResumeRequests.signature = signature;
     box.textContent = "";
     box.hidden = !resumeRequests.size;
     if (!resumeRequests.size) return;
@@ -3715,80 +3868,247 @@
     return link;
   }
 
-  function queueRow(item) {
-    const row = el("div", undefined, "resume-queue-row");
-    row.dataset.thread = item.thread_id;
-    row.appendChild(el("div", item.title || shortId(item.thread_id), "row-title"));
-    row.appendChild(el("div", [item.project_name || baseName(item.cwd), shortId(item.thread_id),
-      item.source_label || (item.source === "automatic" ? "切号自动恢复" : "手动续跑")].filter(Boolean).join(" · "), "row-sub"));
-    const meta = el("div", undefined, "resume-queue-meta");
-    meta.appendChild(pill(item.continue_once === false ? "持续续跑" : "单次续跑", "mono"));
-    meta.appendChild(pill(item.label, item.group === "attention" ? "warn" : item.group === "running" ? "info" : "mono"));
-    const auto = autoResumeControl(item.thread_id);
-    const toggle = el("button", auto.label, "auto-toggle" + (auto.active ? " on" : ""));
-    toggle.type = "button";
-    toggle.title = auto.title;
-    toggle.disabled = goalState.backendCompatible === false;
-    toggle.addEventListener("click", () => toggleAutoResume(item.thread_id, !autoResumeIds.has(item.thread_id)));
-    meta.appendChild(toggle);
-    meta.appendChild(el("span", item.started_at ? "开始于 " + new Date(item.started_at).toLocaleTimeString()
-      : "请求于 " + (item.requested_at ? new Date(item.requested_at).toLocaleTimeString() : "—"), "hint"));
-    row.appendChild(meta);
-    if (item.error) row.appendChild(el("div", "原因：" + item.error, "hint"));
-    if (item.result && item.result.goal_creation_error) {
-      row.appendChild(el("div", "补建长期目标失败，本次使用普通消息续跑：" + item.result.goal_creation_error, "msg warn"));
+  let resumeFilter = "all";
+  const autoSaving = new Set();
+  const resumeGroups = [
+    ["all", "管理中"], ["running", "运行中"], ["waiting", "等待中"],
+    ["paused", "已暂停"], ["attention", "需处理"], ["registered", "仅自动恢复"],
+  ];
+
+  function executionOf(id, item) {
+    return (goalState.execution || {})[id] || (item && item.execution) || {};
+  }
+
+  function taskFor(id) {
+    return ((goalState.resumeQueue || {}).items || []).find(row => row.thread_id === id);
+  }
+
+  function resumeButton(label, onClick, kind = "ghost") {
+    const button = el("button", label, "btn small " + kind);
+    button.type = "button";
+    button.disabled = goalState.backendCompatible === false || !goalState.enabled;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function taskGroup(row) {
+    return row.registration_only ? "registered" : row.state === "paused" ? "paused" : row.group;
+  }
+
+  // A click is visible immediately. Once the service returns the matching job,
+  // its evidence replaces the temporary row instead of adding a second status.
+  function taskRows() {
+    const queue = goalState.resumeQueue || {};
+    const rows = new Map();
+    (queue.registrations || []).forEach(item => rows.set(item.thread_id, item));
+    (queue.items || []).forEach(item => rows.set(item.thread_id, item));
+    resumeRequests.forEach(request => {
+      const id = request.thread_id;
+      const row = rows.get(id);
+      if (!["submitting", "accepted", "unconfirmed", "failed"].includes(request.state)) return;
+      if (row && !row.registration_only && (["waiting", "running"].includes(row.group) ||
+          request.job_id && request.job_id === (row.result || {}).job_id ||
+          Date.parse(row.requested_at) >= Date.parse(request.at))) return;
+      if (request.job_id && request.state !== "accepted" && (row || request.state !== "unconfirmed")) return;
+      if (row && request.state === "failed") return;
+      rows.set(id, { ...request, group: ["submitting", "accepted"].includes(request.state) ? "waiting" : "attention",
+        temporary: true, requested_at: request.at });
+    });
+    return Array.from(rows.values()).sort((a, b) => {
+      const priority = row => row.temporary ? 0 : row.registration_only ? 2 : 1;
+      return priority(a) - priority(b);
+    });
+  }
+
+  function taskAge(value) {
+    if (!value) return "";
+    const days = Math.floor((Date.now() - Date.parse(value)) / 86400000);
+    return days >= 1 ? days + " 天前" : formatAge(value);
+  }
+
+  function taskPresentation(item) {
+    const current = executionOf(item.thread_id);
+    const time = item.started_at || item.requested_at || item.activity_at;
+    const when = taskAge(time);
+    const isRunning = current.state === "running";
+    if (item.temporary) return [({ submitting: "正在提交", accepted: "等待入队",
+      unconfirmed: "提交待确认", failed: "提交失败" })[item.state], item.group === "attention" ? item.label : when];
+    if (item.registration_only) {
+      if (item.archived) return ["会话已归档", "不会自动恢复"];
+      if (item.paused) return ["已暂停", "不会自动恢复"];
+      if (item.different_turn) return ["原回合已结束", isRunning ? "当前回合还未登记" : "登记仅适用于原回合"];
+      if (isRunning) return ["Codex 运行中", "只登记，不追加消息"];
+      if (current.usage_limited) return ["额度已耗尽", "已登记自动恢复"];
+      if (current.capacity_limited) return ["模型繁忙", "已登记自动恢复"];
+      if (current.state === "ended") return ["本轮已结束", item.continue_once ? "没有待恢复的回合" : "保留自动恢复设置"];
+      return ["已登记", "未发起续跑"];
     }
+    const labels = {
+      sending: ["正在提交", "等待入队"], queued: ["已排队", "等待 Codex 接收"],
+      confirming: ["等待开始", "正在确认本轮是否启动"],
+      running: ["正在续跑", when ? when + "开始" : ""],
+      finishing: ["本轮结束后暂停", "不再开启下一轮"],
+      waiting_goal: ["等待下一轮", "由长期目标继续推进"],
+      waiting_quota: ["等待额度恢复", "已开启自动恢复"],
+      capacity_retry: ["模型繁忙", "每 10 秒重试"],
+      reconnecting: ["等待连接", "将自动重试"],
+      started: ["已启动", "当前进度待确认"],
+      running_unattributed: ["Codex 运行中", "本次请求尚未确认"],
+      unconfirmed: ["未确认启动", "检查状态后再决定是否重试"],
+      stop_unconfirmed: ["已暂停后续续跑", "本轮状态待确认"],
+      paused: ["已暂停", isRunning && !item.pause?.stopped_turn_id ? "Codex 另有回合在运行" : "可按原模式继续"],
+      failed: ["续跑失败", item.result?.message || item.label || "展开查看原因"],
+      completed: [item.goal_status === "complete" ? "目标已完成" : "本轮已结束", when],
+      interrupted: ["本轮已中断", when], cancelled: ["已撤回", when],
+    };
+    return labels[item.state] || [item.label || "等待确认", when];
+  }
+
+  function queueRow(item) {
+    const id = item.thread_id, group = taskGroup(item);
+    const row = el("div", undefined, "resume-queue-row");
+    row.dataset.thread = id;
+    row.dataset.state = item.state || group;
+    const info = el("div");
+    const title = queueChatLink(id, item.title || shortId(id));
+    title.className = "task-title";
+    title.title = "在 Codex 打开 · " + title.textContent;
+    info.appendChild(title);
+    const mode = item.continue_once === false ? "持续到完成" : "只跑一轮";
+    const project = item.project_name || baseName(item.cwd);
+    info.appendChild(el("div", [project, shortId(id), item.registration_only ? "中断后" + mode : mode].filter(Boolean).join(" · "), "task-caption"));
+    row.appendChild(info);
+    const status = el("div", undefined, "task-status");
+    const [label, reason] = taskPresentation(item);
+    status.appendChild(el("div", label, "task-state " + group));
+    if (reason) status.appendChild(el("div", reason, "task-caption"));
+    row.appendChild(status);
     const actions = el("div", undefined, "row-actions");
-    actions.appendChild(queueChatLink(item.thread_id, item.needs_manual_stop ? "前往 Codex 停止" : "打开会话"));
-    const button = (label, callback, danger) => {
-      const btn = el("button", label, "btn small " + (danger ? "danger" : "ghost"));
-      btn.type = "button";
-      btn.disabled = goalState.backendCompatible === false || resumePauseBusy || resumeRemoveBusy;
-      btn.addEventListener("click", callback);
+    const busy = resumePauseBusy || resumeRemoveBusy;
+    const action = (label, callback, kind) => {
+      const btn = resumeButton(label, callback, kind);
+      btn.disabled ||= busy;
       actions.appendChild(btn);
       return btn;
     };
-    if (item.can_cancel) button("取消本次排队", () => cancelGoalResume([item.thread_id], "#resumeQueueMsg"), true);
-    if (item.can_pause) button(item.pause && item.pause.error ? "重试暂停" : "暂停后续续跑", () => pauseContinuations([item.thread_id]), true);
-    if (item.can_retry) {
-      const once = item.continue_once !== false;
-      const retry = button("继续", () => runGoalResume(false, [item.thread_id], !!once, "#resumeQueueMsg"));
-      retry.title = once ? "重新续跑一轮，目标自动推进保持暂停" : "激活长期目标并持续续跑";
-      retry.disabled = retry.disabled || goalState.running;
+    const auto = autoResumeControl(id);
+    if (item.temporary || item.registration_only) {
+      row.appendChild(el("span", item.temporary ? "" : !goalState.autoResume?.enabled ? "全局已暂停" : "仅自动恢复", "hint"));
+    } else {
+      const marked = autoResumeIds.has(id);
+      const suspended = item.paused || group === "paused";
+      const toggle = resumeButton(marked && !auto.active ? "全局已暂停" : suspended && marked ? "继续后恢复" : "自动恢复",
+        () => toggleAutoResume(id, !marked));
+      toggle.className = "task-auto";
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-label", "自动恢复 · " + (item.title || shortId(id)));
+      toggle.setAttribute("aria-checked", String(marked));
+      toggle.title = suspended && group !== "recent" ? "任务已暂停，继续后按此设置恢复" : auto.title;
+      toggle.disabled ||= autoSaving.has(id) || busy || item.state === "archived";
+      row.appendChild(toggle);
     }
-    if (item.can_resume) {
-      const once = item.continue_once !== false;
-      const resume = button("继续", () => runGoalResume(false, [item.thread_id], once, "#resumeQueueMsg"));
-      resume.title = once ? "续跑一轮，结束后不自动开启下一轮" : "激活长期目标并持续续跑";
-      resume.disabled = resume.disabled || goalState.running;
-    }
-    if (!item.can_retry && !item.can_resume) {
-      const resume = button("继续", () => {});
-      resume.disabled = true;
-      resume.title = item.group === "running" ? "当前正在执行，避免重复续跑" : "先取消现有排队或核对执行状态";
-    }
-    if (item.can_remove) {
-      const remove = button("删除", () => removeContinuations([item.thread_id]), true);
-      remove.title = "撤回本次排队、暂停长期目标并强制停止当前回合，然后移出续跑列表；保留 Codex 原会话";
+    const current = executionOf(id);
+    const pauseQueue = item.can_cancel && item.can_pause && (item.continue_once === false || autoResumeIds.has(id));
+    const submit = (text, once) => {
+      const btn = action(text, () => runGoalResume(false, [id], once, "#resumeQueueMsg"), "primary");
+      btn.disabled ||= goalState.running || resumeSubmitBusy;
+      btn.title = goalState.running ? "正在提交其他会话，请稍后继续" : once ? "只跑当前一轮" : "继续推进长期目标";
+    };
+    if (item.registration_only) {
+      if (item.different_turn && current.state === "running" && current.turn_id && !item.paused && !item.archived) {
+        action("登记本轮", () => registerRunning(id, current.turn_id)).disabled ||= autoSaving.has(id);
+      } else if (["ended", "interrupted"].includes(current.state) && !item.paused && !item.archived &&
+          !["complete", "blocked", "budget_limited"].includes(item.goal_status)) {
+        submit(item.continue_once ? "跑一轮" : "继续目标", !!item.continue_once);
+      }
+      action("取消自动恢复", () => toggleAutoResume(id, false)).disabled ||= autoSaving.has(id);
+    } else if (item.temporary) {
+      if (group === "attention") {
+        action("检查状态", () => checkResumeStatus(id));
+        action("清除提示", () => {
+          resumeRequests.delete(id);
+          saveResumeRequests();
+          $("#goalMsg").textContent = $("#resumeQueueMsg").textContent = "";
+          renderGoals();
+        });
+      }
+    } else {
+      if (item.can_cancel && !pauseQueue) action("撤回排队", () => cancelGoalResume([id], "#resumeQueueMsg"));
+      if (item.can_pause && (!item.can_cancel || pauseQueue) && (group !== "running" || item.continue_once === false || autoResumeIds.has(id))) {
+        action(item.pause?.error ? "重试暂停" : group === "running" ? "本轮后暂停" : "暂停", () => pauseContinuations([id]));
+      }
+      if (item.can_interrupt && current.turn_id) {
+        action("立即停止", () => interruptContinuation(item, current.turn_id), "danger");
+      }
+      if (current.state !== "running" && (item.can_retry || item.can_resume)) {
+        const finished = item.goal_status === "complete" || item.state === "completed";
+        submit(finished ? "再跑一轮" : item.can_retry ? "重试" : "继续", finished || item.continue_once !== false);
+      } else if (["started", "unconfirmed", "stop_unconfirmed", "running_unattributed"].includes(item.state)) {
+        action("检查状态", () => checkResumeStatus(id));
+      }
     }
     row.appendChild(actions);
-    const detail = el("details", undefined, "resume-queue-detail");
-    detail.open = resumeQueueExpanded.has(item.thread_id);
-    detail.addEventListener("toggle", () => {
-      if (detail.open) resumeQueueExpanded.add(item.thread_id);
-      else resumeQueueExpanded.delete(item.thread_id);
+    if (item.result?.goal_creation_error) row.appendChild(el("div",
+      "补建长期目标失败，本次使用普通消息续跑：" + item.result.goal_creation_error, "msg warn"));
+    if (item.temporary) return row;
+    const detail = el("div", undefined, "resume-queue-detail");
+    const more = action("详情", () => {
+      if (detail.hidden) resumeQueueExpanded.add(id); else resumeQueueExpanded.delete(id);
+      setExpanded();
     });
-    detail.appendChild(el("summary", "续跑记录与长期目标"));
-    detail.appendChild(el("p", item.continue_once === false ? "模式：持续续跑 · 长期目标推进到完成" : "模式：单次续跑 · 当前一轮结束后停止", "hint"));
-    if (item.objective) detail.appendChild(el("p", "长期目标：" + item.objective + "（" + goalLabel(item.goal_status) + "）", "hint"));
-    const manage = el("button", "长期目标", "btn small ghost");
-    manage.type = "button";
-    manage.addEventListener("click", () => openLongGoal(item.thread_id));
-    detail.appendChild(manage);
-    (item.attempts || []).forEach((attempt) => {
-      detail.appendChild(el("div", [attempt.requested_at ? new Date(attempt.requested_at).toLocaleString() : "—",
-        String(attempt.started_via || "").startsWith("quota_recovery:") ? "额度恢复续跑" : String(attempt.started_via || "").startsWith("switch") ? "切号自动恢复" : "手动续跑",
-        goalResultLabel(attempt), attempt.error || ""].filter(Boolean).join(" · "), "hint"));
+    more.disabled = false;
+    more.setAttribute("aria-label", "任务详情 · " + (item.title || shortId(id)));
+    function setExpanded() {
+      detail.hidden = !resumeQueueExpanded.has(id);
+      more.textContent = detail.hidden ? "详情" : "收起";
+      more.setAttribute("aria-expanded", String(!detail.hidden));
+    }
+    setExpanded();
+    const detailsActions = el("div", undefined, "row-actions");
+    detailsActions.appendChild(queueChatLink(id, "在 Codex 中打开"));
+    if (!item.registration_only) {
+      detailsActions.appendChild(resumeButton("长期目标", () => openLongGoal(id)));
+      if (pauseQueue) {
+        const withdraw = resumeButton("仅撤回排队消息", () => cancelGoalResume([id], "#resumeQueueMsg"));
+        withdraw.title = "保留长期目标状态和自动恢复设置";
+        withdraw.disabled ||= busy;
+        detailsActions.appendChild(withdraw);
+      }
+      if (item.state === "unconfirmed" && !item.result?.pending && item.result?.job_id && current.state !== "running") {
+        const retry = resumeButton("核对后重试", async () => {
+          if (!await checkResumeStatus(id)) return;
+          const latest = taskFor(id);
+          if (!latest || latest.state !== "unconfirmed" || latest.result?.job_id !== item.result.job_id ||
+              latest.result?.pending || executionOf(id).state === "running") return;
+          if (window.confirm("仍无法确认上次请求是否执行。请先在 Codex 中核对「" + item.title +
+              "」。\n重试会再发一条“继续”，可能重复执行。确定重试？")) {
+            await runGoalResume(false, [id], item.continue_once !== false, "#resumeQueueMsg", item.result.job_id);
+          }
+        });
+        retry.disabled ||= busy || resumeSubmitBusy || goalState.running;
+        detailsActions.appendChild(retry);
+      }
+      if (item.can_remove) {
+        const remove = resumeButton("删除任务", () => {
+          const target = current.state === "running" ? current.turn_id : null;
+          const warning = target ? "将立即停止当前回合、暂停目标并移除任务。" : "将撤回排队、暂停目标并移除任务。";
+          if (window.confirm("删除「" + (item.title || shortId(id)) + "」？\n" + warning + "保留 Codex 原会话。")) {
+            return removeContinuations([id], { [id]: target });
+          }
+        }, "danger");
+        remove.disabled ||= busy;
+        detailsActions.appendChild(remove);
+      }
+    }
+    detail.appendChild(detailsActions);
+    if (item.error) detail.appendChild(el("p", "原因 · " + item.error, "msg warn"));
+    if (item.objective) detail.appendChild(el("p", "长期目标 · " + goalLabel(item.goal_status) + " · " + item.objective, "hint"));
+    if (item.source_label) detail.appendChild(el("p", item.source_label + (item.requested_at ? " · " + new Date(item.requested_at).toLocaleString() : ""), "hint"));
+    (item.attempts || []).forEach(attempt => {
+      const line = el("div", [attempt.requested_at ? new Date(attempt.requested_at).toLocaleString() : "—",
+        goalResultLabel(attempt), attempt.error || ""].filter(Boolean).join(" · "), "hint");
+      line.title = goalResumeBadge(attempt).title;
+      detail.appendChild(line);
     });
     row.appendChild(detail);
     return row;
@@ -3797,54 +4117,113 @@
   function renderResumeQueue() {
     syncResumeRequests();
     renderResumeRequests();
-    const data = goalState.resumeQueue || { items: [], counts: {} };
-    const rows = data.items || [];
-    const counts = data.counts || {};
+    const rows = taskRows();
     const list = $("#resumeQueueList");
-    const signature = JSON.stringify([data, goalState.backendCompatible, goalState.running, goalState.autoResume,
-      Array.from(autoResumeIds), resumePauseBusy, resumeRemoveBusy],
+    const live = rows.filter(row => taskGroup(row) !== "recent");
+    const recent = rows.filter(row => taskGroup(row) === "recent");
+    const counts = { all: live.length };
+    live.forEach(row => { const key = taskGroup(row); counts[key] = (counts[key] || 0) + 1; });
+    const signature = JSON.stringify([rows, rows.map(row => executionOf(row.thread_id)), resumeFilter,
+      goalState.backendCompatible, goalState.enabled, goalState.running, goalState.autoResume?.enabled,
+      Array.from(autoResumeIds), Array.from(autoSaving), resumePauseBusy, resumeRemoveBusy,
+      resumeSubmitBusy, Math.floor(Date.now() / 60000)],
       (key, value) => key === "age_seconds" || key === "recency_seconds" ? undefined : value);
-    if (renderResumeQueue.container === list && renderResumeQueue.signature === signature) {
-      $("#resumeQueueRecent").open = resumeQueueRecentOpen;
-      return;
-    }
-    $("#resumeQueueCount").textContent = "续跑中 " + (counts.running || 0) + " · 等待 " + (counts.waiting || 0) + " · 需处理 " + (counts.attention || 0);
-    list.textContent = "";
-    [["running", "续跑中"], ["waiting", "等待续跑"], ["attention", "需处理"]].forEach(([group, label]) => {
-      const matches = rows.filter(item => item.group === group);
-      if (!matches.length) return;
-      list.appendChild(el("div", label + " · " + matches.length, "session-head"));
-      matches.forEach(item => list.appendChild(queueRow(item)));
-    });
-    const paused = rows.filter(item => item.group === "recent" && item.state === "paused");
-    if (paused.length) {
-      list.appendChild(el("div", "已暂停 · " + paused.length, "session-head"));
-      paused.forEach(item => list.appendChild(queueRow(item)));
-    }
-    if (!rows.some(item => item.group !== "recent") && !paused.length) list.appendChild(el("div", "当前没有待处理的续跑任务。", "hint"));
-    const recent = $("#resumeQueueRecentList");
-    recent.textContent = "";
-    rows.filter(item => item.group === "recent" && item.state !== "paused").forEach(item => recent.appendChild(queueRow(item)));
-    $("#resumeQueueRecentTitle").textContent = "最近结束 · " + rows.filter(item => item.group === "recent" && item.state !== "paused").length;
     $("#resumeQueueRecent").open = resumeQueueRecentOpen;
-    $("#resumeQueuePauseAll").disabled = goalState.backendCompatible === false || resumePauseBusy || resumeRemoveBusy || !rows.some(item => item.can_pause);
+    if (renderResumeQueue.container === list && renderResumeQueue.signature === signature) return;
+    $("#resumeQueueCount").textContent = goalState.autoResume && !goalState.autoResume.enabled
+      ? "自动恢复已全局暂停" : "";
+    const filters = $("#resumeFilters");
+    filters.textContent = "";
+    filters.hidden = !live.length && resumeFilter === "all";
+    resumeGroups.forEach(([key, label]) => {
+      const button = el("button", label, "resume-filter");
+      button.type = "button";
+      button.appendChild(el("span", String(counts[key] || 0)));
+      button.setAttribute("aria-pressed", String(resumeFilter === key));
+      button.addEventListener("click", () => {
+        resumeFilter = key;
+        renderResumeQueue();
+        filters.children[resumeGroups.findIndex(pair => pair[0] === key)].focus();
+      });
+      filters.appendChild(button);
+    });
+    list.textContent = "";
+    const matches = live.filter(row => resumeFilter === "all" || taskGroup(row) === resumeFilter);
+    matches.forEach(item => list.appendChild(queueRow(item)));
+    if (!matches.length) {
+      if (resumeFilter !== "all") list.appendChild(empty("没有符合条件的任务", "点「管理中」查看全部任务。"));
+      else if (!goalState.sessions && !goalState.error) list.appendChild(el("div", "正在读取任务…", "empty"));
+      else list.appendChild(empty("暂无续跑任务", "从「添加会话」选择要继续的任务，或为正在运行的会话开启自动恢复。"));
+    }
+    const history = $("#resumeQueueRecentList");
+    history.textContent = "";
+    recent.forEach(item => history.appendChild(queueRow(item)));
+    $("#resumeQueueRecentTitle").textContent = "最近结束 · " + recent.length;
+    $("#resumeQueueRecent").hidden = !recent.length;
     renderResumeQueue.container = list;
     renderResumeQueue.signature = signature;
   }
 
-  async function removeContinuations(ids) {
+  async function checkResumeStatus(id) {
+    const msg = $("#resumeQueueMsg");
+    $("#goalMsg").textContent = "";
+    msg.className = "msg";
+    msg.textContent = "正在检查当前回合…";
+    if (!await refreshGoals()) {
+      msg.textContent = "未能更新状态，没有重新发送。";
+      return false;
+    }
+    const row = taskFor(id);
+    msg.textContent = row ? [row.title, ...taskPresentation(row)].filter(Boolean).join(" · ") :
+      "未查到本次续跑记录，没有重新发送。";
+    return true;
+  }
+
+  async function interruptContinuation(item, turnId) {
+    if (!requireGoalBackend() || resumeRemoveBusy || resumePauseBusy || !turnId) return;
+    if (!window.confirm("立即停止「" + item.title + "」的当前回合？\n将暂停后续续跑，保留任务和 Codex 会话。")) return;
+    resumeRemoveBusy = true;
+    renderResumeQueue();
+    const msg = $("#resumeQueueMsg");
+    $("#goalMsg").textContent = "";
+    msg.className = "msg";
+    msg.textContent = "正在停止当前回合…";
+    try {
+      const id = item.thread_id;
+      const data = await api("/api/goals/interrupt", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true, thread_ids: [id], expected_turns: { [id]: turnId } }),
+      });
+      const result = (data.results || []).find(row => row.thread_id === id);
+      if (!result?.stopped || result.state !== "paused") throw new Error(result?.error || "未收到桌面端确认");
+      msg.className = "msg ok";
+      msg.textContent = "本轮已停止，任务已保留。";
+    } catch (err) {
+      msg.className = "msg warn";
+      msg.textContent = "停止未确认，任务仍保留。" + err.message;
+    } finally {
+      resumeRemoveBusy = false;
+      await refreshGoals();
+      renderResumeQueue();
+    }
+  }
+
+  async function removeContinuations(ids, expectedTurns) {
     if (!requireGoalBackend() || resumeRemoveBusy || resumePauseBusy || !ids.length) return;
     resumeRemoveBusy = true;
     renderResumeQueue();
     const msg = $("#resumeQueueMsg");
     msg.className = "msg";
-    msg.textContent = "正在撤回排队并强制停止目标会话…";
+    $("#goalMsg").textContent = "";
+    msg.textContent = "正在撤回排队并移除任务…";
     try {
       const data = await api("/api/goals/remove", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirm: true, thread_ids: Array.from(new Set(ids)) }),
+        body: JSON.stringify({ confirm: true, thread_ids: Array.from(new Set(ids)), expected_turns: expectedTurns }),
       });
       const results = data.results || [];
+      results.filter(item => item.removed).forEach(item => resumeRequests.delete(item.thread_id));
+      saveResumeRequests();
       const removed = results.filter(item => item.removed).length;
       const failed = results.filter(item => !item.removed);
       msg.className = failed.length ? "msg warn" : "msg ok";
@@ -3862,7 +4241,8 @@
   }
 
   async function pauseContinuations(ids) {
-    if (!requireGoalBackend() || resumePauseBusy || !ids.length) return;
+    if (!requireGoalBackend() || resumePauseBusy || resumeRemoveBusy || !ids.length) return;
+    $("#goalMsg").textContent = "";
     const msg = $("#resumeQueueMsg");
     resumePauseBusy = true;
     renderResumeQueue();
@@ -3878,12 +4258,13 @@
         });
         results.push(...(response.results || []));
       }
-      const manual = results.filter(item => item.needs_manual_stop).length;
       const errors = results.filter(item => item.error).length;
-      msg.className = manual || errors ? "msg warn" : "msg ok";
-      msg.textContent = "已登记 " + results.length + " 个会话暂停后续续跑" +
-        (manual ? "；" + manual + " 个当前回合仍需前往 Codex 停止" : "") +
-        (errors ? "；" + errors + " 个暂停操作未完成，请查看记录" : "") + "。";
+      const finishing = results.filter(item => item.after_turn && !item.error).length;
+      const uncertain = results.filter(item => item.needs_manual_stop && !item.after_turn && !item.error).length;
+      msg.className = errors || uncertain ? "msg warn" : "msg ok";
+      msg.textContent = errors ? "暂停未完成，请展开任务详情查看原因。" :
+        uncertain ? "后续续跑已暂停，当前回合状态待确认。" :
+        finishing ? "本轮结束后暂停，任务会保留。" : "任务已暂停。";
       goalRefreshSequence++;
       await refreshGoals();
       return results;
@@ -3907,7 +4288,7 @@
     if (!longGoalThread) return;
     const { item, goal } = longGoalInfo(longGoalThread);
     const ready = goalState.backendCompatible !== false && goalState.enabled && !longGoalBusy && !resumePauseBusy && !resumeSubmitBusy;
-    const pending = (goalState.resumeQueue && goalState.resumeQueue.items || []).some(row => row.thread_id === longGoalThread && ["sending", "queued", "confirming", "running", "waiting_goal", "started", "stop_unconfirmed"].includes(row.state));
+    const pending = !!blockedResume(longGoalThread);
     const running = ((goalState.execution || {})[longGoalThread] || {}).state === "running";
     $("#longGoalStatus").textContent = goal ? "目标状态：" + goalLabel(goal.status) : "尚未设置长期目标";
     $("#longGoalSave").hidden = !!goal;
@@ -3916,6 +4297,7 @@
     $("#longGoalContinue").disabled = !ready || item.internal || goalState.running || pending || running ||
       !!(goal && !["active", "paused", "usage_limited"].includes(goal.status));
     $("#longGoalPause").hidden = !goal;
+    $("#longGoalPause").textContent = running ? "本轮后暂停" : "暂停长期目标";
     $("#longGoalPause").disabled = !ready || !goal || goal.status === "paused" || goal.status === "complete";
     $("#longGoalObjective").readOnly = !!goal;
   }
@@ -3927,14 +4309,12 @@
     $("#longGoalIdentity").textContent = [item.title || shortId(id), item.cwd, id].filter(Boolean).join(" · ");
     $("#longGoalObjective").value = goal && goal.objective || "";
     $("#longGoalMsg").textContent = "";
-    $("#longGoalModal").classList.add("open");
-    $("#longGoalModal").setAttribute("aria-hidden", "false");
+    if (!$("#longGoalModal").open) $("#longGoalModal").showModal();
     updateLongGoalControls();
   }
 
   function closeLongGoal() {
-    $("#longGoalModal").classList.remove("open");
-    $("#longGoalModal").setAttribute("aria-hidden", "true");
+    if ($("#longGoalModal").open) $("#longGoalModal").close();
     longGoalThread = null;
   }
 
@@ -4007,12 +4387,9 @@
     const active = marked && masterEnabled;
     return {
       active,
-      label: active ? "切号自动恢复：已开启" : marked ? "切号自动恢复：已暂停（全局）" : "切号自动恢复：未开启",
-      title: !marked
-        ? "仅恢复额度耗尽或本次切号中断的会话；主动暂停、完成和空闲会话会跳过"
-        : !masterEnabled
-        ? "此会话已开启自动恢复，但总开关已暂停；点击可关闭此会话的自动恢复"
-        : "已开启切号后自动恢复；点击可关闭",
+      label: active ? "自动恢复已开启" : marked ? "自动恢复已全局暂停" : "自动恢复已关闭",
+      title: !marked ? "开启后可在切号、开机、额度恢复或模型繁忙时恢复未完成的任务" :
+        !masterEnabled ? "此会话已登记，自动恢复总开关已暂停" : "点击关闭此会话的自动恢复",
     };
   }
 
@@ -4027,37 +4404,13 @@
     }[status] || status || "未知";
   }
 
-  function goalTone(status) {
-    switch (status) {
-      case "usage_limited": return "warn";
-      case "budget_limited": return "bad";
-      case "active": return "ok";
-      case "complete": return "info";
-      case "blocked": return "bad";
-      default: return "";
-    }
-  }
-
   function shortId(value) {
     return String(value || "").slice(0, 8);
-  }
-
-  function trimText(value, max) {
-    const text = String(value || "").replace(/\s+/g, " ").trim();
-    return text.length > max ? text.slice(0, max - 1) + "…" : text;
   }
 
   function baseName(path) {
     const parts = String(path || "").replace(/[\\/]+$/, "").split(/[\\/]/);
     return parts[parts.length - 1] || "";
-  }
-
-  function formatTokens(value) {
-    const n = Number(value) || 0;
-    if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";
-    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
-    if (n >= 1e3) return Math.round(n / 1e3) + "k";
-    return String(n);
   }
 
   function goalTitle(goal) {
@@ -4186,35 +4539,66 @@
     return text.length > 24 ? text.slice(0, 24) + "…" : text;
   }
 
-  async function toggleAutoResume(id, enabled) {
-    if (!requireGoalBackend()) return;
+  async function registerRunning(id, turnId) {
+    if (!requireGoalBackend() || !goalState.enabled || autoSaving.has(id)) return;
+    if (!turnId) {
+      $("#goalPickerMsg").textContent = "当前回合还没确认，请稍后刷新。";
+      return;
+    }
+    autoSaving.add(id);
+    renderGoals();
     const msg = $("#goalMsg");
+    $("#resumeQueueMsg").textContent = "";
     try {
-      const data = await api("/api/goals/auto-resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ thread_id: id, enabled }),
+      const data = await api("/api/goals/register", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true, thread_id: id, turn_id: turnId }),
       });
-      goalState.autoResume = {
-        ...(goalState.autoResume || {}),
-        threadIds: data.thread_ids || [],
-      };
-      goalRefreshSequence++;
+      goalState.autoResume = { ...goalState.autoResume, threadIds: data.thread_ids || [] };
       syncAutoResume();
-      const active = goalState.autoResume.enabled;
-      msg.className = enabled && !active ? "msg warn" : "msg ok";
-      msg.textContent = enabled
-        ? active
-          ? "已开启此会话的自动恢复；切号时只恢复受额度或重启影响的回合。"
-          : "此会话已开启自动恢复；总开关目前暂停，可在设置中恢复。"
-        : "已关闭此会话的自动恢复。";
-      renderGoals();
+      resumeRequests.delete(id);
+      saveResumeRequests();
+      resumeFilter = "all";
+      if ($("#goalPicker").open && !goalSelected.size) closeGoalPicker();
+      msg.className = goalState.autoResume.enabled ? "msg ok" : "msg warn";
+      msg.textContent = "已加入自动恢复，当前回合继续运行，未追加消息。" +
+        (!goalState.autoResume.enabled ? "总开关已暂停，可在设置中恢复。" : "");
     } catch (err) {
-      msg.className = "msg bad";
-      msg.textContent = "保存失败：" + err.message;
+      msg.className = "msg warn";
+      msg.textContent = "未加入自动恢复。" + err.message;
+    } finally {
+      autoSaving.delete(id);
+      await refreshGoals();
+      renderGoals();
     }
   }
 
+  async function toggleAutoResume(id, enabled) {
+    if (!requireGoalBackend() || autoSaving.has(id)) return;
+    const msg = $("#goalMsg");
+    $("#resumeQueueMsg").textContent = "";
+    autoSaving.add(id);
+    renderResumeQueue();
+    try {
+      const data = await api("/api/goals/auto-resume", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thread_id: id, enabled }),
+      });
+      goalState.autoResume = { ...goalState.autoResume, threadIds: data.thread_ids || [] };
+      syncAutoResume();
+      const active = goalState.autoResume.enabled;
+      msg.className = enabled && !active ? "msg warn" : "msg ok";
+      msg.textContent = enabled ? active ? "已开启此会话的自动恢复。" :
+        "已登记，总开关目前暂停，可在设置中恢复。" : "已关闭自动恢复，未停止当前回合。";
+      await refreshGoals();
+    } catch (err) {
+      msg.className = "msg bad";
+      msg.textContent = "保存失败。" + err.message;
+    } finally {
+      autoSaving.delete(id);
+      renderGoals();
+    }
+  }
 
   async function enableAutoResume(enabled = true) {
     if (!requireGoalBackend()) return;
@@ -4233,33 +4617,6 @@
     } catch (err) {
       msg.className = "msg bad";
       msg.textContent = "保存失败：" + err.message;
-    }
-  }
-
-  // Kept as a named export for the UI harness: retrying is just submitting the
-  // same threads again. A resume never closes, restarts, or adopts the desktop
-  // window — the message is queued and the app runs the turn itself.
-  async function restartAndRetry(ids) {
-    if (!requireGoalBackend()) return;
-    if (!ids.length) return;
-    const msg = $("#goalMsg");
-    try {
-      const data = await api("/api/goals/resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          thread_ids: ids,
-          dry_run: false,
-          confirm: true,
-          continue_once: false,
-        }),
-      });
-      msg.className = "msg ok";
-      msg.textContent = data.job.noop ? "会话正在运行，未重复投递。" : "已重新排队 " + (data.job.thread_ids || ids).length + " 个目标（" + data.job.id + "），进度在 Codex 里看。";
-      await refreshGoals();
-    } catch (err) {
-      msg.className = "msg bad";
-      msg.textContent = "重试失败：" + err.message;
     }
   }
 
@@ -4311,8 +4668,7 @@
   function sessionsFlat() {
     const sessions = goalState.sessions || {};
     const items = [];
-    // A pinned thread is listed twice on screen (置顶 + its project). Anything
-    // that needs a flat list — search, armable sets — must see it once.
+    // Pinned chats may also appear in projects. Keep their first position.
     const seen = new Set();
     const push = (item) => {
       const id = item && item.thread_id;
@@ -4348,7 +4704,8 @@
         goal_objective: goal.objective, armable: !!goal.armable || ["active", "paused", "usage_limited"].includes(goal.status),
         resumable: !!goal.resumable });
     });
-    ((goalState.resumeQueue || {}).items || []).forEach((row) => {
+    const board = goalState.resumeQueue || {};
+    [...(board.items || []), ...(board.registrations || [])].forEach((row) => {
       if (!map[row.thread_id]) map[row.thread_id] = {
         thread_id: row.thread_id, title: row.title, cwd: row.cwd,
         has_goal: !!row.goal_status, goal_status: row.goal_status,
@@ -4358,184 +4715,78 @@
     return map;
   }
 
-  function elapsedSince(value) {
-    if (!value) return "—";
-    const ms = Date.now() - new Date(value).getTime();
-    if (!isFinite(ms) || ms < 0) return "—";
-    return formatDuration(Math.round(ms / 1000));
-  }
-
-  function sessionSub(item) {
-    const parts = [];
-    if (item.updated_at) parts.push(formatAge(item.updated_at));
-    if (item.cwd) parts.push(baseName(item.cwd));
-    if (item.tokens_used) parts.push(formatTokens(item.tokens_used) + " tokens");
-    if (item.thread_source === "subagent") {
-      parts.push("子代理" + (item.agent_nickname ? " · " + item.agent_nickname : ""));
+  function blockedResume(id) {
+    const row = taskFor(id);
+    const pending = (goalState.pendingResume || {})[id];
+    if (pending?.pending && !pending.cancelled) return "已排队";
+    if (!goalState.job?.dry_run && goalJobThreads(goalState.job).remaining.has(id)) return "正在提交";
+    if (row && (["waiting", "running"].includes(row.group) || ["archived", "stop_unconfirmed",
+        "unconfirmed", "started", "external_queue", "pause_failed", "running_unattributed"].includes(row.state))) {
+      return taskPresentation(row)[0];
     }
-    return parts.filter(Boolean).join(" · ");
+    const request = resumeRequests.get(id);
+    if (request && (!row || !request.job_id || row.result?.job_id !== request.job_id)) {
+      if (["submitting", "accepted"].includes(request.state)) return "正在提交";
+      if (!request.job_id && request.state === "unconfirmed") return "提交待确认";
+    }
+    return "";
   }
 
-  function goalPill(item) {
-    if (!item.has_goal) return el("span");
-    const node = pill("目标 · " + goalLabel(item.goal_status), goalTone(item.goal_status));
-    node.title = item.goal_objective || "来自 goals_1.sqlite 的 thread_goals";
-    return node;
-  }
-
-  function sessionRow(item, runningThread, jobIds, sectionKey) {
+  function sessionRow(item, runningThread, jobIds) {
     const id = item.thread_id;
-    const isCurrent = runningThread === id;
-    const isQueued = !isCurrent && !!jobIds && jobIds.has(id);
-    const row = el(
-      "div",
-      undefined,
-      "account-row" + (isCurrent ? " is-running" : isQueued ? " is-queued" : "")
-    );
-
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.className = "goal-check";
-    check.dataset.thread = id;
-    check.checked = goalSelected.has(id);
-    const creatable = canCreateGoal(item);
-    const armable = !item.internal && item.continuable !== false;
-    const inJob = isCurrent || !!(jobIds && jobIds.has(id));
-    // A running job must not block the checkbox: ticking a queued thread is how
-    // you skip it, and ticking the executing one is how you pause it. Blocking
-    // selection while a job ran made 「停止」 unusable — the two halves of the
-    // card contradicted each other.
-    check.disabled = !(armable || creatable || inJob);
-    check.title = inJob
-      ? "勾选后可取消该会话尚未执行的续跑消息"
-      : armable
-      ? "勾选后可续跑任务，或取消尚未执行的续跑消息"
-      : creatable
-      ? "勾选后给它创建一个 Codex goal"
-      : "目标状态 " + (item.goal_status || "未知") + "，没有可续跑的内容";
-    check.addEventListener("change", () => {
-      if (check.checked) goalSelected.add(id);
-      else goalSelected.delete(id);
-      saveGoalSelection();
+    const current = executionOf(id, item);
+    const running = current.state === "running";
+    const blocked = blockedResume(id);
+    const unavailable = item.internal || item.continuable === false || item.archived;
+    const row = el("div", undefined, "picker-row");
+    row.dataset.thread = id;
+    const label = el("label");
+    const box = el("input", undefined, "goal-check");
+    box.type = "checkbox";
+    box.checked = goalSelected.has(id);
+    box.disabled = !!(unavailable || running || blocked || resumeSubmitBusy || !goalState.enabled ||
+      goalState.backendCompatible === false || (!box.checked && goalSelected.size >= 10));
+    box.addEventListener("change", () => {
+      if (box.checked) goalSelected.add(id); else goalSelected.delete(id);
       renderGoals();
     });
-    row.appendChild(check);
-
-    row.appendChild(el("div", initials({ name: item.title || id }), "avatar"));
-
-    const main = el("div", undefined, "row-main");
-    const title = el("div", item.title || shortId(id), "row-title");
-    title.title = [item.title, item.thread_id].filter(Boolean).join(" · ");
-    main.appendChild(title);
-    const sub = el("div", sessionSub(item), "row-sub");
-    if (item.preview) sub.title = item.preview;
-    main.appendChild(sub);
-    const request = resumeRequests.get(id);
-    if (request) main.appendChild(el("div", "本次操作：" + request.label, "msg " + (request.tone || "")));
-    row.appendChild(main);
-
-    const meta = el("div", undefined, "row-meta");
-    const preview = !!(goalState.job && goalState.job.dry_run);
-    const lastResume = (goalState.lastResume || {})[id];
-    const managed = ((goalState.resumeQueue || {}).items || []).find(item => item.thread_id === id);
-    const pendingResume = (goalState.pendingResume || {})[id] || (lastResume && lastResume.pending ? lastResume : null);
-    if (isCurrent) meta.appendChild(pill(preview ? "正在预览" : "正在发送", "info"));
-    else if (isQueued) meta.appendChild(pill(preview ? "等待预览" : "等待发送", "info"));
-    const execution = item.execution || (goalState.execution || {})[id] || {};
-    const receipt = (lastResume || {}).execution || {};
-    const actuallyRunning = execution.state === "running" || receipt.state === "running";
-    if (actuallyRunning) {
-      const state = pill("会话运行中", "info");
-      state.title = "已发现未结束的真实回合及会话写锁；不代表本次排队消息已执行。";
-      if (receipt.state !== "running" && !(managed && managed.group === "running")) meta.appendChild(state);
-      const stop = el("a", "前往 Codex 停止", "btn small ghost");
-      stop.href = "codex://threads/" + encodeURIComponent(id);
-      stop.title = "打开该会话，在 Codex 中停止当前回合";
-      meta.appendChild(stop);
-    } else if (execution.state === "ended") {
-      const older = lastResume && Date.parse(execution.at || "") < Date.parse(lastResume.requested_at || "");
-      meta.appendChild(pill(older ? "上轮已结束" : "本轮已结束", "ok"));
-    } else if (execution.state === "interrupted") {
-      meta.appendChild(pill("回合已中断", "warn"));
-    }
-    if (["unconfirmed", "started"].includes(receipt.state) && !actuallyRunning) {
-      const inspect = el("a", "查看会话", "btn small ghost");
-      inspect.href = "codex://threads/" + encodeURIComponent(id);
-      inspect.title = "消息已出队，尚未确认对应的新回合。打开 Codex 查看进度，不会发送消息。";
-      meta.appendChild(inspect);
-    }
-    if (item.writer_busy && !isCurrent && execution.state !== "running") {
-      const busy = pill("会话被占用", "warn");
-      busy.title =
-        "检测到会话写锁被占用（通常是 Codex 桌面端正打开着它）。" +
-        "续跑不受影响：消息会排进队列，由打开该会话的 Codex 执行。";
-      meta.appendChild(busy);
-    }
-    if (armable) {
-      const once = el("button", "单次续跑", "btn small primary");
-      once.type = "button";
-      once.disabled = actuallyRunning || resumeSubmitBusy || goalState.running || goalState.backendCompatible === false;
-      once.title = actuallyRunning ? "会话正在运行，本次不会新增排队" : "只续跑一轮；保留目标资料，暂停目标自动推进";
-      if (pendingResume) {
-        once.disabled = true;
-        once.title = "已有续跑消息等待执行，可先取消排队";
-      }
-      once.addEventListener("click", () => runGoalResume(false, [id], true));
-      meta.appendChild(once);
-      const continuous = el("button", "持续续跑", "btn small ghost");
-      continuous.type = "button";
-      continuous.disabled = once.disabled;
-      continuous.title = actuallyRunning ? "会话正在运行，本次不会新增排队或修改目标" : "激活长期目标并推进到完成，默认开启切号自动恢复；手动关闭的设置会保留";
-      continuous.addEventListener("click", () => runGoalResume(false, [id], false));
-      meta.appendChild(continuous);
-      if (pendingResume && pendingResume.owned_queue) {
-        const cancel = el("button", "取消排队", "btn small danger");
-        cancel.type = "button";
-        cancel.addEventListener("click", () => cancelGoalResume([id]));
-        meta.appendChild(cancel);
-      }
-      const autoOn = autoResumeIds.has(id);
-      const control = autoResumeControl(id);
-      const auto = el("button", control.label, "auto-toggle" + (control.active ? " on" : ""));
-      auto.type = "button";
-      auto.title = control.title;
-      auto.addEventListener("click", (event) => {
-        event.stopPropagation();
-        toggleAutoResume(id, !autoOn);
+    label.appendChild(box);
+    const content = el("span", undefined, "row-main");
+    const title = el("span", item.title || shortId(id), "picker-name");
+    title.title = title.textContent;
+    content.appendChild(title);
+    const state = jobIds?.has(id) ? goalState.job?.dry_run ? "正在预览" : runningThread === id ? "正在发送" : "等待发送" :
+      running ? "会话运行中" : blocked || (unavailable ? "不可续跑" :
+      item.has_goal ? "目标" + goalLabel(item.goal_status) : "普通会话");
+    const sub = el("span", [state, item.project_name || baseName(item.cwd), shortId(id),
+      taskAge(item.updated_at)].filter(Boolean).join(" · "), "row-sub");
+    sub.title = item.cwd || id;
+    content.appendChild(sub);
+    label.appendChild(content);
+    row.appendChild(label);
+    const actions = el("div", undefined, "row-actions");
+    const needsRegistration = !autoResumeIds.has(id) ||
+      goalState.resumeQueue?.registrations?.some(row => row.thread_id === id && row.different_turn);
+    if (running && !unavailable && needsRegistration && !blocked && !taskFor(id)?.paused) {
+      const button = resumeButton(autoSaving.has(id) ? "正在登记…" : "加入自动恢复", () => registerRunning(id, current.turn_id));
+      button.title = "只登记，不追加消息。" + (item.goal_status === "active" ? "中断后继续推进长期目标。" : "中断后只补这一轮。");
+      button.disabled ||= !current.turn_id || autoSaving.has(id);
+      actions.appendChild(button);
+    } else if (blocked || running && autoResumeIds.has(id)) {
+      const locate = resumeButton("查看任务", () => {
+        resumeFilter = "all";
+        resumeQueueExpanded.add(id);
+        closeGoalPicker();
+        renderResumeQueue.signature = null;
+        renderGoals();
+        const target = Array.from($("#resumeQueueList").children).find(node => node.dataset.thread === id);
+        if (target) target.scrollIntoView({ block: "center" });
       });
-      meta.appendChild(auto);
+      actions.appendChild(locate);
+    } else if (!unavailable && !running) {
+      actions.appendChild(resumeButton(item.has_goal ? "查看目标" : "设置目标", () => openLongGoal(id)));
     }
-    const detail = el("details", undefined, "session-detail");
-    detail.open = sessionDetailsExpanded.has(id);
-    detail.addEventListener("toggle", () => {
-      if (detail.open) sessionDetailsExpanded.add(id);
-      else sessionDetailsExpanded.delete(id);
-    });
-    detail.appendChild(el("summary", "会话详情"));
-    const longGoal = el("button", "长期目标", "btn small ghost");
-    longGoal.type = "button";
-    longGoal.disabled = !!item.internal || goalState.backendCompatible === false;
-    longGoal.addEventListener("click", () => openLongGoal(id));
-    detail.appendChild(longGoal);
-    if (item.has_goal) detail.appendChild(goalPill(item));
-    main.appendChild(detail);
-    if (item.pinned && sectionKey && sectionKey !== "pinned" && sectionKey !== "search") {
-      const pin = pill("置顶", "mono");
-      pin.title = "这个会话也固定在顶部（Codex 里置顶的会话会同时出现在项目里）";
-      meta.appendChild(pin);
-    }
-    // While the thread is running, "上次续跑" is history about a different job —
-    // showing both at once read as "it finished an hour ago AND is running".
-    if (managed && !isCurrent) {
-      const state = pill(managed.label, managed.group === "running" ? "info" : managed.group === "attention" ? "warn" : "mono");
-      state.title = lastResume ? goalResumeBadge(lastResume).title : "";
-      meta.appendChild(state);
-    } else if (lastResume && !isCurrent) {
-      meta.appendChild(actuallyRunning && ["unconfirmed", "started"].includes(receipt.state)
-        ? pill("会话运行中 · 本次投递待确认", "info") : goalResumeBadge(lastResume));
-    }
-    meta.appendChild(pill(shortId(id), "mono"));
-    row.appendChild(meta);
+    row.appendChild(actions);
     return row;
   }
 
@@ -4562,236 +4813,144 @@
       more.addEventListener("click", () => {
         goalExpanded[key] = visible + 20;
         renderGoals();
+        refreshGoals();
       });
       holder.appendChild(more);
     }
     return holder;
   }
 
+  function openGoalPicker() {
+    const picker = $("#goalPicker");
+    if (picker.open) return;
+    goalSelected.clear();
+    goalQuery = $("#goalSearch").value = "";
+    goalExpanded = {};
+    $("#goalResumeMode").value = "once";
+    $("#goalMsg").textContent = "";
+    $("#goalPickerMsg").textContent = "";
+    picker.showModal();
+    renderGoals();
+    $("#goalList").scrollTop = 0;
+    $("#goalSearch").focus();
+    refreshGoals();
+  }
+
+  function closeGoalPicker() {
+    if ($("#goalPicker").open) $("#goalPicker").close();
+    goalSelected.clear();
+  }
+
+  function pickerSections() {
+    const sessions = goalState.sessions || {};
+    const seen = new Set();
+    const sections = [];
+    function add(key, title, items, tip) {
+      const unique = (items || []).filter(item => {
+        if (!item.thread_id || seen.has(item.thread_id)) return false;
+        seen.add(item.thread_id);
+        return true;
+      });
+      if (unique.length) sections.push({ key, title, items: unique, tip });
+    }
+    if (goalQuery) {
+      const q = goalQuery.toLowerCase();
+      add("search", "搜索结果", sessionsFlat().filter(item => [item.title, item.preview, item.cwd, item.project_name,
+        item.goal_objective, item.thread_id].join(" ").toLowerCase().includes(q)));
+    } else {
+      add("pinned", "置顶", sessions.pinned);
+      (sessions.projects || []).forEach(project => add("project:" + project.id,
+        project.name || baseName(project.path) || project.id, project.items, project.path));
+      add("recent", "最近", sessions.recent);
+    }
+    return sections;
+  }
+
+  function visiblePickerIds() {
+    return pickerSections().flatMap(section => section.items.slice(0, goalExpanded[section.key] || GOAL_PAGE)
+      .map(item => item.thread_id));
+  }
+
+  function renderPicker() {
+    const sessions = goalState.sessions || {};
+    const index = sessionIndex();
+    const ready = goalState.enabled && goalState.backendCompatible !== false;
+    const job = goalJobThreads(goalState.job);
+    const busy = !!(goalState.running || goalState.job?.state === "running" || resumeSubmitBusy);
+    const unavailable = Array.from(goalSelected).filter(id => !index[id] || index[id].internal ||
+      index[id].continuable === false || executionOf(id, index[id]).state === "running" || blockedResume(id));
+    unavailable.forEach(id => goalSelected.delete(id));
+    const sections = pickerSections();
+    const visible = new Set(sections.flatMap(section => section.items.slice(0, goalExpanded[section.key] || GOAL_PAGE)
+      .map(item => item.thread_id)));
+    const hidden = Array.from(goalSelected).filter(id => !visible.has(id)).length;
+    const selected = goalSelected.size;
+    $("#goalCount").textContent = sessions.truncated ? "已加载 " + sessions.shown + "/" + sessions.total :
+      sessions.total ? "共 " + sessions.total + " 个" : "";
+    $("#pickerSelected").textContent = "已选 " + selected + " / 10" + (hidden ? "（含 " + hidden + " 个未显示）" : "");
+    const continuous = $("#goalResumeMode").value === "continuous";
+    const restricted = continuous && Array.from(goalSelected).some(id =>
+      ["complete", "blocked", "budget_limited"].includes(index[id]?.goal_status));
+    $("#goalPreviewBtn").disabled = $("#goalResumeBtn").disabled = !ready || busy || !selected || restricted;
+    $("#goalResumeBtn").textContent = resumeSubmitBusy ? "正在提交…" : "开始续跑" + (selected ? " (" + selected + ")" : "");
+    $("#goalHint").textContent = [
+      restricted ? "已完成或受阻的目标无法持续推进，可改选只跑一轮。" :
+        busy ? "正在提交本批请求，完成后可以再添加。已启动的任务可同时运行。" :
+        continuous ? "按长期目标推进，缺少时自动补建。默认开启自动恢复，保留手动关闭的设置。" :
+        selected ? "只跑本轮。已有长期目标会暂停。" : "勾选要继续的会话。运行中的会话可直接加入自动恢复。",
+      sessions.truncated ? "搜索仅覆盖已加载会话。" : "",
+    ].filter(Boolean).join(" ");
+    const message = $("#goalPickerMsg");
+    if ($("#goalMsg").textContent === "已提交预览。" && goalState.job?.dry_run) {
+      const failures = (goalState.job.results || []).filter(row => !row.ok || row.queue_abandoned);
+      message.className = failures.length ? "msg warn" : "msg";
+      message.textContent = busy ? "正在预览，未发送消息…" : failures.length ?
+        failures.length + " 个会话暂时无法续跑，请查看操作记录。" :
+        goalState.job.state === "done" ? "预览通过，未发送消息。" : "预览未完成，请查看操作记录。";
+    } else if ($("#goalMsg").textContent) {
+      message.className = $("#goalMsg").className;
+      message.textContent = $("#goalMsg").textContent;
+    } else if (unavailable.length) {
+      message.className = "msg warn";
+      message.textContent = "有 " + unavailable.length + " 个会话的状态已变化，已取消勾选。";
+    }
+    const wrap = $("#goalList");
+    // Poll the board without rebuilding the picker or losing keyboard focus.
+    const signature = JSON.stringify([sections.map(s => [s.key, s.title, s.items.length,
+      s.items.slice(0, goalExpanded[s.key] || GOAL_PAGE).map(item => [item, executionOf(item.thread_id),
+      blockedResume(item.thread_id), autoResumeIds.has(item.thread_id), autoSaving.has(item.thread_id)])]),
+      ready, resumeSubmitBusy, Array.from(goalSelected), goalQuery, goalExpanded, Math.floor(Date.now() / 60000)],
+      (key, value) => key === "age_seconds" || key === "recency_seconds" ? undefined : value);
+    if (renderPicker.container === wrap && renderPicker.signature === signature) return;
+    const focused = document.activeElement?.closest?.(".picker-row")?.dataset.thread;
+    wrap.textContent = "";
+    sections.forEach(section => wrap.appendChild(sessionSection(section.title, section.items.length + " 个",
+      section.items, section.key, job.current, section.tip, job.remaining)));
+    if (!sections.length) wrap.appendChild(goalQuery ? empty("没有匹配的会话", "试试其他标题、项目或 ID。")
+      : empty("暂无可添加的会话", "请先在 Codex 桌面端创建会话。"));
+    if (focused) Array.from(wrap.querySelectorAll(".picker-row")).find(row => row.dataset.thread === focused)
+      ?.querySelector("input:not(:disabled), button:not(:disabled)")?.focus({ preventScroll: true });
+    renderPicker.container = wrap;
+    renderPicker.signature = signature;
+  }
+
   function renderGoals() {
     renderResumeQueue();
     updateLongGoalControls();
-    const sessions = goalState.sessions || {};
-    const counts = sessions.counts || {};
-    const goals = goalState.goals || [];
-    const job = goalState.job;
-    const enabled = !!goalState.enabled;
-    const backendReady = goalState.backendCompatible !== false;
-    const running = !!(goalState.running || (job && job.state === "running"));
-    const jobThreads = goalJobThreads(job);
-    const runningThread = jobThreads.current;
-    const jobIds = jobThreads.remaining;
-    // Anything that can be (re)armed: quota-limited, paused, or still active
-    // with no live turn — e.g. after a switch restarted the desktop app.
-    const armableIds = new Set(sessionsFlat().filter(item => !item.internal && item.continuable !== false).map(item => item.thread_id));
-    goals.forEach(goal => armableIds.add(goal.thread_id));
-    const creatable = sessionsFlat().filter(canCreateGoal);
-    const creatableIds = new Set(creatable.map((item) => item.thread_id));
-
-    // Selection is shared: armable threads feed 「续跑」/「暂停」, goal-less
-    // threads feed 「建目标」, threads in the running job feed 「暂停」.
-    if (!goalState.error && !goalState.sessionsError) {
-      Array.from(goalSelected).forEach((id) => {
-        if (!armableIds.has(id) && !creatableIds.has(id) && !jobIds.has(id)) {
-          goalSelected.delete(id);
-        }
-      });
+    const ready = goalState.backendCompatible !== false;
+    $("#resumeAdd").disabled = !ready || !goalState.enabled;
+    $("#goalFix").textContent = !ready ? "Switcher 服务仍在运行旧代码，请更新服务后刷新页面。" :
+      goalState.sessionsError ? "读取会话失败。" + goalState.sessionsError :
+      goalState.error ? "读取长期目标失败。" + goalState.error :
+      !goalState.enabled ? "会话续跑当前不可用。" : "";
+    if ($("#goalPicker").open) renderPicker();
+    const lastAuto = goalState.autoResume?.last;
+    $("#goalAutoStatus").textContent = lastAuto ? (lastAuto.at ? new Date(lastAuto.at).toLocaleString() + " · " : "") +
+      autoResumeSummary(lastAuto) : "";
+    if ($("#goalLogDetails").open) {
+      renderGoalJob(goalState.job);
+      renderGoalHistory(goalState.history || []);
     }
-
-    const badge = $("#goalResumeBadge");
-    const queuedCount = (goalState.queueWatch && goalState.queueWatch.pending) || 0;
-    const executingCount = Object.values(goalState.lastResume || {}).filter(result =>
-      result.execution && result.execution.state === "running"
-    ).length;
-    badge.className = "pill " + (!enabled ? "warn" : running ? "info" : queuedCount ? "warn" : "ok");
-    badge.textContent =
-      (running ? (job && job.dry_run ? "预览中" : "正在发送") : executingCount ? "正在续跑 " + executingCount + " 个" : "可继续会话") +
-      (queuedCount ? " · 队列 " + queuedCount : "");
-    badge.title = queuedCount
-      ? "有 " + queuedCount + " 条「继续」仍在 Codex 队列里等桌面端取走；出队后仍需确认是否执行。"
-      : "";
-
-    $("#goalCount").textContent = sessions.total
-      ? (sessions.truncated ? "已加载 " + sessions.shown + "/" + sessions.total + " 个" : "共 " + sessions.total + " 个") +
-        " · 目标 " + (counts.goals || 0) +
-        " · 可继续 " + armableIds.size
-      : "";
-
-    const strip = $("#goalStrip");
-    strip.className = "strip" + (running ? " live" : "");
-    if (running) {
-      const index = sessionIndex();
-      const titleOf = (id) => (index[id] && index[id].title) || shortId(id);
-      let target;
-      let lineage = "";
-      if (runningThread) {
-        target = titleOf(runningThread);
-        // Forks reuse the parent's title, and the parent is usually the one the
-        // desktop app has open (paused). Without the ids the strip looks like a
-        // false "running" claim about a session the user can see is idle.
-        const parent = index[runningThread] && index[runningThread].parent_thread_id;
-        lineage = " · 线程 " + shortId(runningThread) +
-          (parent ? "（fork 自 " + shortId(parent) + "）" : "");
-      } else if (jobIds.size) {
-        target = "准备中（" + jobIds.size + " 个目标：" + Array.from(jobIds).map(titleOf).join("、") + "）";
-      } else {
-        target = "启动中";
-      }
-      strip.classList.remove("stale");
-      strip.textContent =
-        (job.dry_run ? "● 正在预览：" : "● 正在发送：") + target + lineage +
-        " · 任务 " + (job.id || "?") +
-        " · 已运行 " + elapsedSince(job.started_at) +
-        (job.dry_run
-          ? " · 只读取状态，不会改动任何目标"
-          : " · 把「继续」排进会话队列，回合由 Codex 桌面端执行，进度在 Codex 里看");
-    } else {
-      const last = (goalState.autoResume && goalState.autoResume.last) || null;
-      const autoNote =
-        last && last.ok && last.thread_ids && last.thread_ids.length
-          ? " · 上次切号已提交恢复 " + last.thread_ids.length + " 个"
-          : last && last.skipped === "no_armable_goal"
-          ? " · 上次切号没找到可续跑目标（" +
-            (last.skipped_goals || [])
-              .map((g) => shortId(g.thread_id) + "=" + g.status)
-              .join("、") + "）"
-          : "";
-      strip.textContent =
-        "续跑会先补建缺失目标或恢复已有目标，再发送「继续」；补建失败仍会发送消息。运行中的会话会排队等待，并消耗当前账号额度。" +
-        autoNote;
-    }
-    const logDetails = $("#goalLogDetails");
-    if (logDetails && running) logDetails.open = true;
-
-    // A failed dispatch can be retried by queueing it again. Only recent
-    // failures are offered, and only for threads that are still resumable.
-    const fix = $("#goalFix");
-    fix.textContent = "";
-    const retryFromJob = !running && job && (job.results || []).length
-      ? (job.results || [])
-          .filter((item) => !item.ok && !item.cancelled && !item.skipped_by_user)
-          .map((item) => item.thread_id)
-      : [];
-    const retryWindowMs = 60 * 60 * 1000;
-    const retryCandidates = new Set(armableIds);
-    const retryFromHistory = Object.keys(goalState.lastResume || {}).filter((tid) => {
-      const entry = (goalState.lastResume || {})[tid];
-      if (!entry || entry.ok || entry.dry_run || entry.cancelled) return false;
-      if (!retryCandidates.has(tid)) return false;
-      const at = Date.parse(entry.finished_at || "");
-      return Number.isFinite(at) && Date.now() - at <= retryWindowMs;
-    });
-    const retryIds = Array.from(new Set([...retryFromJob, ...retryFromHistory]));
-    if (!backendReady) {
-      fix.className = "msg warn";
-      fix.textContent = "页面已更新，但 Switcher 服务仍在运行旧代码。请重启 Switcher 服务后刷新页面。";
-    } else if (!running && retryIds.length) {
-      fix.className = "msg warn";
-      fix.appendChild(
-        el("span", "上次续跑有 " + retryIds.length + " 个会话没成功投递：")
-      );
-      const retry = el("button", "重新排队", "btn small");
-      retry.type = "button";
-      retry.title = "再次把「继续」排进这些会话的队列";
-      retry.disabled = !enabled;
-      retry.style.marginLeft = "8px";
-      retry.addEventListener("click", () => restartAndRetry(retryIds));
-      fix.appendChild(retry);
-    } else {
-      fix.className = "msg";
-    }
-
-    const wrap = $("#goalList");
-    const listSignature = JSON.stringify([sessions, goalState.running, goalState.backendCompatible,
-      goalState.goals, goalState.job, goalState.lastResume, goalState.pendingResume, goalState.execution,
-      (goalState.resumeQueue || {}).items, goalState.autoResume, Array.from(autoResumeIds),
-      resumeSubmitBusy, Array.from(goalSelected), Array.from(resumeRequests.values()),
-      goalQuery, goalExpanded, Math.floor(Date.now() / 60000)],
-      (key, value) => key === "age_seconds" || key === "recency_seconds" ? undefined : value);
-    if (renderGoals.container !== wrap || renderGoals.listSignature !== listSignature) {
-      wrap.textContent = "";
-      const all = sessionsFlat();
-      if (goalQuery) {
-        const q = goalQuery.toLowerCase();
-        const hits = all.filter((item) =>
-          [item.title, item.preview, item.cwd, item.project_name, item.goal_objective, item.thread_id]
-            .join(" ").toLowerCase().includes(q)
-        );
-        if (!hits.length) {
-          wrap.appendChild(empty("没有匹配的会话", "换个关键词：标题、项目、路径或 thread id。"));
-        } else {
-          wrap.appendChild(sessionSection("搜索结果", hits.length + " 条", hits, "search", runningThread, "", jobIds));
-        }
-      } else if (!sessions.total) {
-        wrap.appendChild(
-          empty("没有可显示的会话", "请先在 Codex 桌面端创建会话；已有会话未显示时，检查设置中的会话数据位置。")
-        );
-      } else {
-        if ((sessions.pinned || []).length) {
-          wrap.appendChild(sessionSection("置顶", sessions.pinned.length + " 个", sessions.pinned, "pinned", runningThread, "", jobIds));
-        }
-        (sessions.projects || []).forEach((project) => {
-          wrap.appendChild(sessionSection(
-            "项目 · " + (project.name || project.id),
-            (project.count || (project.items || []).length) + " 个",
-            project.items || [], "project:" + project.id, runningThread, project.path || "", jobIds
-          ));
-        });
-        if ((sessions.recent || []).length) {
-          wrap.appendChild(sessionSection("最近", sessions.recent.length + " 个", sessions.recent, "recent", runningThread, "", jobIds));
-        }
-      }
-      renderGoals.container = wrap;
-      renderGoals.listSignature = listSignature;
-    }
-
-    renderGoalJob(job);
-    renderGoalHistory(goalState.history || []);
-
-    const selectedInJob = Array.from(goalSelected).filter((id) => jobIds.has(id));
-    const selectedResume = Array.from(goalSelected).filter(
-      (id) => armableIds.has(id) && !jobIds.has(id)
-    );
-    const selectedCreate = Array.from(goalSelected).filter((id) => creatableIds.has(id));
-    $("#goalPreviewBtn").disabled = !backendReady || !enabled || running || resumeSubmitBusy || !selectedResume.length;
-    $("#goalResumeBtn").disabled = !backendReady || !enabled || running || resumeSubmitBusy || !selectedResume.length;
-    const pendingIds = new Set(Object.keys({ ...(goalState.lastResume || {}), ...(goalState.pendingResume || {}) }).filter(id => {
-      const result = (goalState.pendingResume || {})[id] || goalState.lastResume[id];
-      return result.owned_queue && result.pending && !result.cancelled;
-    }));
-    jobIds.forEach(id => pendingIds.add(id));
-    const cancelIds = goalSelected.size ? Array.from(goalSelected).filter(id => pendingIds.has(id)) : Array.from(pendingIds);
-    const stopBtn = $("#goalStopBtn");
-    stopBtn.disabled = !backendReady || !cancelIds.length;
-    stopBtn.textContent = goalSelected.size ? "取消所选排队" : "取消全部排队";
-    stopBtn.title = "仅撤回尚未执行的续跑消息；已开始的回合可在续跑队列选择「删除」并停止";
-    const hint = $("#goalHint");
-    if (goalState.error) {
-      hint.textContent = "目标读取失败：" + goalState.error;
-    } else if (goalState.sessionsError) {
-      hint.textContent = "会话读取失败：" + goalState.sessionsError;
-    } else {
-      const hidden = counts.subagents ? "（另有子代理 " + counts.subagents + " 个，勾选「子代理」可显示）" : "";
-      const parts = [
-        "已选 " + goalSelected.size + " 个",
-        "可继续 " + selectedResume.length,
-
-        "已开启切号自动恢复 " + autoResumeIds.size + " 个" +
-          (goalState.autoResume && goalState.autoResume.enabled ? "" : "（全局暂停，前往设置恢复）"),
-        "默认只列用户会话" + hidden,
-        "每组先显示 " + GOAL_PAGE + " 条",
-      ];
-      if (sessions.truncated) parts.push("列表已截断，搜索仅覆盖已加载会话");
-      if (selectedInJob.length) parts.push("可取消排队 " + selectedInJob.length);
-      if (!armableIds.size) parts.unshift("当前没有可继续的会话");
-      hint.textContent = parts.filter(Boolean).join(" · ");
-
-    }
-    const lastAuto = (goalState.autoResume && goalState.autoResume.last) || null;
-    const autoStatus = $("#goalAutoStatus");
-    autoStatus.textContent = lastAuto
-      ? "上次切号 " + (lastAuto.at ? new Date(lastAuto.at).toLocaleString() + " · " : "") + autoResumeSummary(lastAuto)
-      : "";
   }
 
   function refreshGoals({ force = true } = {}) {
@@ -4802,8 +4961,11 @@
   }
 
   function hasGoalWork() {
+    const queue = goalState.resumeQueue;
+    const live = queue?.active && (!queue.items?.length || queue.items.some(item =>
+      item.group === "running" || item.group === "waiting" && item.state !== "waiting_quota"));
     return !!(goalState.running || Array.from(resumeRequests.values()).some(row => row.state === "accepted") ||
-      (goalState.resumeQueue && goalState.resumeQueue.active) || (goalState.queueWatch && goalState.queueWatch.pending) ||
+      live || (goalState.queueWatch && goalState.queueWatch.pending) ||
       (goalState.executionWatch && goalState.executionWatch.active));
   }
 
@@ -4814,8 +4976,12 @@
 
   async function loadGoals(force) {
     const sequence = ++goalRefreshSequence;
+    let loaded = false;
     try {
       const options = [goalSubagents ? "subagents=1" : "", force ? "force=1" : ""].filter(Boolean);
+      if ($("#goalPicker").open) {
+        visiblePickerIds().slice(-30).forEach(id => options.push("inspect=" + encodeURIComponent(id)));
+      }
       const data = await api("/api/goals" + (options.length ? "?" + options.join("&") : ""));
       if (sequence !== goalRefreshSequence || document.hidden) return;
       goalState = {
@@ -4828,7 +4994,7 @@
         history: data.history || [],
         sessions: data.sessions || null,
         sessionsError: data.sessions_error || null,
-        backendCompatible: Number(data.session_api_version) >= 5,
+        backendCompatible: Number(data.session_api_version) >= 6,
         resumeQueue: data.resume_queue || { items: [], counts: {} },
         pausedThreads: data.paused_threads || {},
         execution: data.execution || {},
@@ -4843,10 +5009,11 @@
       };
       syncAutoResume();
       renderGoals();
+      loaded = true;
     } catch (err) {
       if (sequence !== goalRefreshSequence) return;
-      const hint = $("#goalHint");
-      if (hint) hint.textContent = "目标续跑读取失败：" + err.message;
+      $("#goalFix").textContent = "暂时无法更新续跑状态。" + err.message;
+      if ($("#goalPicker").open) $("#goalPickerMsg").textContent = $("#goalFix").textContent;
     }
     if (hasGoalWork() && !goalPollTimer && !document.hidden) {
       goalPollTimer = setTimeout(async () => {
@@ -4854,19 +5021,20 @@
         if (!document.hidden) await refreshGoals({ force: false });
       }, 2000);
     }
+    return loaded;
   }
 
-
-  async function runGoalResume(dryRun, explicitIds, continueOnce, messageTarget = "#goalMsg") {
-    if (resumeSubmitBusy) return;
+  async function runGoalResume(dryRun, explicitIds, continueOnce, messageTarget = "#goalMsg", retryJobId = null) {
+    if (resumeSubmitBusy || !goalState.enabled) return;
     if (continueOnce === undefined) continueOnce = $("#goalResumeMode").value !== "continuous";
     if (!requireGoalBackend()) return;
     const msg = $(messageTarget);
+    $("#goalMsg").textContent = $("#resumeQueueMsg").textContent = "";
     const index = sessionIndex();
     let ids = Array.from(new Set(explicitIds || Array.from(goalSelected))).filter(id =>
       index[id] && !index[id].internal && index[id].continuable !== false
     );
-    const running = dryRun ? [] : ids.filter(id => ((index[id].execution || (goalState.execution || {})[id] || {}).state === "running"));
+    const running = dryRun ? [] : ids.filter(id => executionOf(id, index[id]).state === "running");
     ids = ids.filter(id => !running.includes(id));
     if (running.length) recordResumeRequest(running, { continue_once: continueOnce, state: "skipped", tone: "",
       label: "未新增排队：会话正在运行，未重复投递，也未修改长期目标" });
@@ -4886,9 +5054,16 @@
       msg.textContent = "所选会话已有续跑请求在排队，请先查看续跑队列或取消本次排队。";
       return;
     }
+    const acknowledged = retryJobId && ids.length === 1 && taskFor(ids[0])?.state === "unconfirmed"
+      && taskFor(ids[0]).result?.job_id === retryJobId;
+    if (!dryRun && !acknowledged && ids.some(id => blockedResume(id))) {
+      msg.className = "msg warn";
+      msg.textContent = "已有请求正在处理或等待确认，请先检查任务状态。";
+      return;
+    }
     if (!ids.length) {
       msg.className = "msg warn";
-      msg.textContent = "请选择至少一个普通会话。缺少的长期目标会在续跑时自动补建。";
+      msg.textContent = "请选择要续跑的会话。";
       return;
     }
     if (ids.length > 10) {
@@ -4904,6 +5079,7 @@
     msg.className = "msg";
     msg.textContent = dryRun ? "预览中…" : "正在提交…";
     resumeSubmitBusy = true;
+    if (!dryRun) resumeFilter = "all";
     if (!dryRun) recordResumeRequest(ids, { continue_once: continueOnce, state: "submitting", tone: "",
       label: "正在提交，等待服务确认受理" });
     try {
@@ -4920,11 +5096,15 @@
         if (skippedIds.length) recordResumeRequest(skippedIds, { continue_once: continueOnce, state: "skipped", tone: "",
           label: "未新增排队：会话正在运行，未重复投递，也未修改长期目标" });
       }
-      msg.className = job.id || dryRun ? "msg ok" : job.noop ? "msg" : "msg warn";
+      msg.className = job.id || dryRun || job.noop ? "msg" : "msg warn";
       const skipped = running.length + ((data.job && data.job.skipped_running) || []).length;
       msg.textContent = dryRun ? "已提交预览。" : data.job && data.job.noop ? "会话正在运行，未重复投递。" :
         !job.id ? "服务未返回任务编号，提交结果待确认。请刷新队列查看。" :
-          "服务已受理，入队和执行结果见「最近续跑操作」及各会话。" + (skipped ? " 已跳过 " + skipped + " 个正在运行的会话。" : "");
+          (skipped ? "已跳过 " + skipped + " 个正在运行的会话。" : "");
+      if (job.id && !dryRun) {
+        closeLongGoal();
+        closeGoalPicker();
+      }
       goalRefreshSequence++;
       await refreshGoals();
     } catch (err) {
@@ -4948,9 +5128,10 @@
       return result.owned_queue && result.pending && !result.cancelled;
     });
     const all = new Set([...pending, ...remaining]);
-    const picked = explicitIds || (goalSelected.size ? Array.from(goalSelected) : Array.from(all));
+    const picked = explicitIds || Array.from(goalSelected);
     const ids = picked.filter(id => all.has(id));
     const msg = $(messageTarget);
+    $("#goalMsg").textContent = $("#resumeQueueMsg").textContent = "";
     if (!ids.length) {
       msg.className = "msg warn";
       msg.textContent = "没有可撤回的续跑消息。已经开始的回合请在 Codex 中停止。";
@@ -4978,6 +5159,21 @@
     }
   }
 
+  function autoResultLabel(action) {
+    const labels = {
+      not_started: "等待首次检查", disabled: "自动切号已关闭", switching_disabled: "切号已关闭",
+      quota_ok: "当前额度可用", quota_error: "额度查询失败", quota_unknown: "额度待确认",
+      quota_recovery_pending: "等待恢复任务", quota_recovered: "额度已恢复", reset_consumed: "已使用重置券",
+      candidate_model_blocked: "模型待处理", candidate_unknown: "候选额度未知", no_candidate: "等待可用账号",
+      account_changed: "当前账号已变更", no_auth: "请先登录", identity_conflict: "工作区身份不匹配",
+      switched: "已切号", switch_failed: "切号失败", cooldown: "切号冷却中", circuit_open: "连续失败，已暂停",
+      max_switches: "已达每小时切号上限", internal_error: "后台检查失败",
+      desktop_restart_failed: "桌面端重启失败", desktop_recovery_pending: "等待桌面端恢复",
+      desktop_recovered: "桌面端已恢复", desktop_recovery_cancelled: "已取消旧账号恢复"
+    };
+    return Object.prototype.hasOwnProperty.call(labels, action) ? labels[action] : action || "等待首次检查";
+  }
+
   function renderSwitchToggles(status) {
     const auto = (status && status.auto_switch) || {};
     const autoBox = $("#toggleAutoSwitch");
@@ -4990,7 +5186,7 @@
         parts.push(auto.running ? "自动切号运行中" : "自动切号已开启，后台未运行");
         if (auto.desktop_recovery && auto.desktop_recovery.waiting) parts.push(
           auto.desktop_recovery.state === "waiting_dispatch" ? "等待续跑投递完成 · 每 10 秒重试" : "正在恢复桌面端 · 每 10 秒重试");
-        else if (auto.last_result) parts.push("最近 " + auto.last_result);
+        else if (auto.last_result) parts.push(autoResultLabel(auto.last_result));
         if (auto.interval_seconds) parts.push("每 " + auto.interval_seconds + "s 检查");
       } else {
         parts.push("自动切号关闭：只在手动点「切换账号」时切");
@@ -6094,14 +6290,20 @@
   $("#switchBtn").addEventListener("click", switchAccount);
   $("#toggleAutoSwitch").addEventListener("change", (event) => toggleAutoSwitching(event.target.checked));
   $("#desktopRestartBtn").addEventListener("click", restartDesktop);
+  $("#resumeAdd").addEventListener("click", openGoalPicker);
+  $("#goalPickerClose").addEventListener("click", closeGoalPicker);
+  $("#goalPicker").addEventListener("close", () => {
+    goalSelected.clear();
+    clearTimeout(goalSearchTimer);
+  });
   $("#goalPreviewBtn").addEventListener("click", () => runGoalResume(true));
   $("#goalResumeBtn").addEventListener("click", () => runGoalResume(false));
-  $("#resumeQueueRefresh").addEventListener("click", refreshGoals);
-  $("#resumeQueuePauseAll").addEventListener("click", () => pauseContinuations(
-    ((goalState.resumeQueue || {}).items || []).filter(item => item.can_pause).map(item => item.thread_id)
-  ));
+  $("#goalResumeMode").addEventListener("change", renderPicker);
+  $("#resumeQueueRefresh").addEventListener("click", () => refreshGoals());
   $("#resumeQueueRecent").addEventListener("toggle", () => { resumeQueueRecentOpen = $("#resumeQueueRecent").open; });
+  $("#goalLogDetails").addEventListener("toggle", () => { if ($("#goalLogDetails").open) renderGoals(); });
   $("#longGoalClose").addEventListener("click", closeLongGoal);
+  $("#longGoalModal").addEventListener("close", () => { longGoalThread = null; });
   $("#longGoalSave").addEventListener("click", () => submitCreateGoals(false));
   $("#longGoalContinue").addEventListener("click", () => submitCreateGoals(true));
   $("#longGoalPause").addEventListener("click", async () => {
@@ -6115,7 +6317,6 @@
   $("#longGoalModal").addEventListener("click", event => {
     if (event.target === $("#longGoalModal")) closeLongGoal();
   });
-  $("#goalStopBtn").addEventListener("click", () => cancelGoalResume());
   let goalSearchTimer = null;
   $("#goalSearch").addEventListener("input", (event) => {
     const value = event.target.value || "";
@@ -6123,6 +6324,7 @@
     goalSearchTimer = setTimeout(() => {
       goalQuery = value.trim();
       renderGoals();
+      refreshGoals();
     }, 150);
   });
   $("#goalSubagents").addEventListener("change", (event) => {
@@ -6132,6 +6334,14 @@
   });
   $("#addAccountBtn").addEventListener("click", () => openAccountModal(null));
   $("#poolQuotaBtn").addEventListener("click", () => refreshPoolQuotas(true));
+  $("#poolSearch").addEventListener("input", event => {
+    poolView.query = event.target.value.trim();
+    renderAccounts(lastAccounts);
+  });
+  $("#poolSort").addEventListener("change", event => {
+    poolView.order = event.target.value;
+    renderAccounts(lastAccounts);
+  });
   $("#smsTestBtn").addEventListener("click", smsTest);
   $("#extInstallBtn").addEventListener("click", installExtension);
   $("#extCopyUrlBtn").addEventListener("click", copyExtensionUrl);
@@ -6167,7 +6377,7 @@
     if (event.target === $("#accountModal")) closeAccountModal();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !$("#credentialsDialog").open && !$("#trashDialog").open) {
+    if (event.key === "Escape" && !document.querySelector("dialog[open]")) {
       closeLongGoal();
       closeAccountModal();
       closeLoginModal();
