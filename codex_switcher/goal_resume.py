@@ -49,6 +49,7 @@ from .desktop import DesktopClient
 from .desktop_ipc import DesktopControl, DesktopIpcError
 from .capacity_recovery import CapacityRecovery
 from .execution import snapshot_threads
+from .task_workspace import TaskWorkspace, TaskError, digest
 from .resume_execution import ResumeExecutionTracker, rollout_cursor
 from .resume_queue import build_queue
 from .goals import list_goals, list_sessions
@@ -235,6 +236,7 @@ class GoalResumeService:
             self._pauses = {tid: row for tid, row in saved_pauses.items() if isinstance(row, dict)}
         except (OSError, ValueError, TypeError, AttributeError):
             self._pauses = {}
+        self.workspace = TaskWorkspace(self)
         self._interrupted = self._mark_interrupted()
         #: outcome of the most recent post-switch auto resume, surfaced in
         #: /api/goals so "换号后什么都没发生" is explainable.
@@ -349,6 +351,7 @@ class GoalResumeService:
                     # lets the watchdog and a restarted service keep tracking it.
                     "queued_id": item.get("queued_id"),
                     "client_message_id": item.get("client_message_id"),
+                    "message_digest": item.get("message_digest"),
                     "queued_at": item.get("queued_at"),
                     "execution": item.get("execution"),
                     "owned_queue": bool(item.get("owned_queue")),
@@ -469,6 +472,7 @@ class GoalResumeService:
                     "rollback_failed": bool(result.get("rollback_failed")),
                     "queued_id": result.get("queued_id"),
                     "client_message_id": result.get("client_message_id"),
+                    "message_digest": result.get("message_digest"),
                     "queued_at": result.get("queued_at"),
                     "execution": result.get("execution"),
                     "owned_queue": bool(result.get("owned_queue")),
@@ -894,7 +898,9 @@ class GoalResumeService:
             return []
         from .model_access import thread_models
         context = self.capture_before_switch()
-        return sorted(set(thread_models(list(context.get("eligible") or {})).values()))
+        ids = list(context.get("eligible") or {})
+        current = thread_models(ids)
+        return sorted({model for tid in ids if (model := self.workspace.preference(tid).get("model") or current.get(tid))})
 
     def on_account_switched(self, switch_result=None) -> dict:
         """Resume the goals the user pre-marked as "自动" after a switch.
@@ -907,6 +913,7 @@ class GoalResumeService:
         )
         self._last_auto = dict(outcome)
         self._last_auto["at"] = _now_iso()
+        self.workspace.invalidate_models()
         self._record_switch_decisions(switch_result, outcome)
         return outcome
 
@@ -2168,6 +2175,15 @@ class GoalResumeService:
                           or (status == "paused" and not once and not restore_boot_pause)):
             result.update(skipped_by_user=True, error="state_changed_before_dispatch")
             return result
+        try:
+            nudge = self.workspace.resume_text(thread_id, RESUME_MESSAGE)
+            if not dry_run and self.workspace.preference(thread_id).get("pending_goal"):
+                goal = self.workspace.apply_goal(session, thread_id, goal)
+                status = goal.get("status")
+                result["status_after"] = status
+        except (TaskError, AppServerError) as exc:
+            result.update(error=getattr(exc, "code", "goal_edit_failed"), message="待应用目标未确认，请核对任务设置。")
+            return result
         # Every chat receives a goal before its first continuation. Legacy
         # continue-once requests still preserve goals that already exist.
         create_goal = not goal
@@ -2181,7 +2197,7 @@ class GoalResumeService:
         already_active = status == "active"
         if self.model_guard and not dry_run:
             from .model_access import thread_models
-            model = thread_models([thread_id]).get(thread_id)
+            model = self.workspace.preference(thread_id).get("model") or thread_models([thread_id]).get(thread_id)
             if model:
                 access = self.model_guard.current_check([model])
                 result.update(model=model, account_signature=access.get("account_signature"), model_access=access)
@@ -2286,30 +2302,34 @@ class GoalResumeService:
             # queued for this thread — e.g. the switch fired twice while the
             # desktop app was restarting. Queuing a second one would run two
             # turns (and burn quota), so reuse the row that is already there.
-            existing = first_resume_row(
-                config.queue_db_path(), thread_id, message=RESUME_MESSAGE
-            )
+            previous = self._pending_by_thread().get(thread_id) or {}
+            result["message_digest"] = digest(nudge)
+            existing = first_resume_row(config.queue_db_path(), thread_id, message=nudge)
+            if previous.get("queued_id") and previous.get("owned_queue"):
+                from .queue_watch import queue_row_present
+                if queue_row_present(config.queue_db_path(), previous["queued_id"]) is not False:
+                    existing = {"id": previous["queued_id"], "client_message_id": previous.get("client_message_id")}
+                    result["message_digest"] = previous.get("message_digest") or digest(RESUME_MESSAGE)
             if existing is not None:
                 queued = {
                     "id": existing.get("id"),
                     "clientUserMessageId": existing.get("client_message_id"),
                 }
-                previous = self._pending_by_thread().get(thread_id) or {}
                 result["owned_queue"] = bool(previous.get("owned_queue") and previous.get("queued_id") == queued["id"])
                 if previous.get("queued_at"):
                     result["queued_at"] = previous["queued_at"]
                 self._log(
                     job,
                     "info",
-                    f"{thread_id[:8]} 队列里已有「{RESUME_MESSAGE}」，不再重复排队",
+                    f"{thread_id[:8]} 已有续跑消息，未重复排队",
                 )
             else:
-                queued = self._queue_resume(session, thread_id, client_id)
+                queued = self._queue_resume(session, thread_id, client_id, message=nudge)
                 result["owned_queue"] = True
                 self._log(
                     job,
                     "info",
-                    f"{thread_id[:8]} 已把「{RESUME_MESSAGE}」放进该会话的队列",
+                    f"{thread_id[:8]} 已把续跑消息放进该会话的队列",
                 )
             queued_id = queued.get("id") or client_id
             result["queued_id"] = queued_id
@@ -2407,7 +2427,7 @@ class GoalResumeService:
             return result
 
     def _queue_resume(
-        self, session: AppServerSession, thread_id: str, client_id: str
+        self, session: AppServerSession, thread_id: str, client_id: str, *, message=RESUME_MESSAGE
     ) -> dict:
         """Put the resume nudge into the thread queue.
 
@@ -2422,7 +2442,7 @@ class GoalResumeService:
                 "input": [
                     {
                         "type": "text",
-                        "text": RESUME_MESSAGE,
+                        "text": message,
                         "text_elements": [],
                     }
                 ],

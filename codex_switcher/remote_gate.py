@@ -25,7 +25,7 @@ GET_ROUTES = frozenset({
     "/api/accounts", "/api/accounts/quotas", "/api/snapshots", "/api/accounts/trash",
     "/api/desktop/status", "/api/goals", "/api/auto-switch/status", "/api/theme",
     "/api/settings", "/api/setup/status", "/api/login/status", "/api/app/startup",
-    "/api/extension/status",
+    "/api/extension/status", "/api/tasks/detail", "/api/tasks/models",
 })
 POST_ROUTES = frozenset({
     "/api/theme", "/api/switch", "/api/desktop/restart", "/api/settings",
@@ -34,7 +34,8 @@ POST_ROUTES = frozenset({
     "/api/accounts/trash/restore", "/api/accounts/trash/purge",
     "/api/goals/resume", "/api/goals/register", "/api/goals/pause", "/api/goals/interrupt",
     "/api/goals/remove", "/api/goals/cancel-queued", "/api/goals/cancel", "/api/goals/auto-resume",
-    "/api/goals/create",
+    "/api/goals/create", "/api/tasks/registration", "/api/tasks/message", "/api/tasks/withdraw",
+    "/api/tasks/goal", "/api/tasks/nudge", "/api/tasks/model",
 })
 REMOTE_SETTINGS = frozenset({
     "enable_auto_switch", "auto_switch_interval", "auto_switch_cooldown", "auto_switch_max_per_hour",

@@ -47,6 +47,7 @@ from .accounts import (
 from .auth_state import read_auth_state
 from .auto_switch import AutoSwitchMonitor
 from .appserver import AppServerError
+from .task_workspace import TaskError
 from .desktop import DesktopClient, DesktopDisplayCache
 from .goal_resume import GoalResumeError, GoalResumeService
 from .login import LoginError, LoginManager
@@ -398,7 +399,7 @@ def make_handler(
             self.send_response(204)
             path = self.path.split("?", 1)[0]
             if (path != ACCOUNT_CREDENTIALS_PATH and not path.startswith(ACCOUNT_TRASH_PATH)
-                    and not path.startswith("/api/remote/")):
+                    and not path.startswith(("/api/remote/", "/api/tasks/"))):
                 _cors_headers(self)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -413,6 +414,33 @@ def make_handler(
             origin = self.headers.get("Origin")
             return (ip_address(self.client_address[0]).is_loopback and host in local_hosts
                     and (origin == f"http://{host}" or (origin is None and not require_origin)))
+
+        def _task(self, path, query=None):
+            def send(status, data):
+                _send_json(self, status, data, cors=False)
+            write = self.command == "POST"
+            if ((getattr(self, "remote_request", False) is not True and not self._local_dashboard(require_origin=write))
+                    or self.headers.get("X-Switcher-Task") != "dashboard"
+                    or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+                return send(403, {"ok": False, "error": "dashboard_required"})
+            action = path.removeprefix("/api/tasks/")
+            try:
+                workspace = goal_resume.workspace
+                if write:
+                    if self.headers.get_content_type() != "application/json":
+                        return send(415, {"ok": False, "error": "json_required"})
+                    return send(200, workspace.write(action, _read_json(self)))
+                if action == "detail":
+                    return send(200, workspace.detail(query.get("thread_id", [""])[0]))
+                if action == "models":
+                    return send(200, workspace.models(force=query.get("force") == ["1"]))
+                return send(404, {"ok": False, "error": "not_found"})
+            except (TaskError, GoalResumeError) as exc:
+                return send(409, {"ok": False, "error": exc.code, "message": str(exc)})
+            except (AppServerError, OSError, ValueError, TypeError):
+                return send(503, {"ok": False, "error": "task_unavailable", "message": "未能确认操作结果，请刷新后核对。"})
+            except Exception:
+                return send(500, {"ok": False, "error": "internal_error", "message": "任务暂时不可用。"})
 
         def _remote(self, path):
             def send(status, **payload):
@@ -580,6 +608,8 @@ def make_handler(
             try:
                 if path.startswith("/api/remote/"):
                     return self._remote(path)
+                if path.startswith("/api/tasks/"):
+                    return self._task(path, query)
                 if path == ACCOUNT_CREDENTIALS_PATH:
                     _send_json(self, 405, {"ok": False, "error": "method_not_allowed"}, cors=False)
                     return
@@ -965,6 +995,8 @@ def make_handler(
             try:
                 if path.startswith("/api/remote/"):
                     return self._remote(path)
+                if path.startswith("/api/tasks/"):
+                    return self._task(path)
                 if path in {ACCOUNT_TRASH_PATH + "/restore", ACCOUNT_TRASH_PATH + "/purge"}:
                     self._trash(path.rsplit("/", 1)[1])
                     return

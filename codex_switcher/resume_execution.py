@@ -104,6 +104,14 @@ def _consume(record: dict, event: dict) -> None:
         content = payload.get("content") or []
         text = "".join(item.get("text", "") for item in content if isinstance(item, dict)
                        and item.get("type") in {"input_text", "text"})
+    elif category == "event_msg" and kind == "item_completed" and isinstance(payload.get("item"), dict):
+        item = payload["item"]
+        if item.get("type") == "UserMessage":
+            text = "".join(p["text"] for p in item.get("content") or [] if isinstance(p, dict)
+                           and p.get("type") in ("text", "Text", "input_text") and isinstance(p.get("text"), str))
+            if turn.get("message_digest") == _digest(text) and not turn.get("client_ids"):
+                turn["client_ids"] = _ids(item)
+            payload = item
     elif category == "event_msg" and kind == "user_message":
         text = payload.get("message")
     if isinstance(text, str):
@@ -282,7 +290,7 @@ class ResumeExecutionTracker:
                     return
                 row = {"thread_id": thread_id, "queued_id": qid,
                        "client_message_id": result.get("client_message_id"),
-                       "requested_at": requested_at, "message_digest": _digest("继续"),
+                       "requested_at": requested_at, "message_digest": result.get("message_digest") or _digest("继续"),
                        "cursor": dict(cursor), "turns": {},
                        "seen_queued": bool(result.get("pending")),
                        "expires_at": max(self.clock(), _seconds(requested_at)) + 24 * 3600,
