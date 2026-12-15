@@ -55,10 +55,12 @@ from .quota import QuotaService
 from .identity import is_team_plan, profile_ref
 from .store import AccountStore
 from .switcher import SwitchError, SwitchManager
+from .trash import TrashConflict
 from .trend import predict_quota
 
 MAX_BODY_BYTES = 1024 * 1024  # 1 MiB
 ACCOUNT_CREDENTIALS_PATH = "/api/accounts/credentials"
+ACCOUNT_TRASH_PATH = "/api/accounts/trash"
 
 
 class _ThemeBus:
@@ -357,35 +359,94 @@ def make_handler(
     if auto_switch is not None and getattr(auto_switch, "required_models", None) is None:
         auto_switch.required_models = goal_resume.required_models
     onboarding = onboarding or Onboarding(store, auth_path=auth_path)
+    restarting_desktop = threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = f"CodexSwitcher/{__version__}"
         sys_version = ""
 
+        def parse_request(self):
+            # Exclude idle browser preconnect time from handler latency.
+            parsed = super().parse_request()
+            self._request_started = time.monotonic()
+            return parsed
+
         def log_message(self, fmt, *args):  # noqa: A003
-            sys.stderr.write(
-                "%s - %s\n" % (self.log_date_time_string(), fmt % args)
-            )
+            elapsed = time.monotonic() - getattr(self, "_request_started", time.monotonic())
+            duration = f" ({elapsed:.2f}s)" if elapsed >= 1 else ""
+            sys.stderr.write("%s - %s%s\n" % (self.log_date_time_string(), fmt % args, duration))
 
         def do_OPTIONS(self):  # noqa: N802
             self.send_response(204)
-            if self.path.split("?", 1)[0] != ACCOUNT_CREDENTIALS_PATH:
+            path = self.path.split("?", 1)[0]
+            if path != ACCOUNT_CREDENTIALS_PATH and not path.startswith(ACCOUNT_TRASH_PATH):
                 _cors_headers(self)
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def _account_credentials(self):
-            def respond(status, **payload):
-                _send_json(self, status, payload, cors=False)
-
+        def _local_dashboard(self, *, require_origin=False):
             host = self.headers.get("Host", "")
             port = self.server.server_port
             local_names = ("127.0.0.1", "localhost", "[::1]")
             local_hosts = {f"{name}:{port}" for name in local_names}
             if port == 80:
                 local_hosts.update(local_names)
-            if (not ip_address(self.client_address[0]).is_loopback or host not in local_hosts
-                    or self.headers.get("Origin") != f"http://{host}"):
+            origin = self.headers.get("Origin")
+            return (ip_address(self.client_address[0]).is_loopback and host in local_hosts
+                    and (origin == f"http://{host}" or (origin is None and not require_origin)))
+
+        def _trash(self, action):
+            def respond(status, **payload):
+                _send_json(self, status, payload, cors=False)
+
+            if not self._local_dashboard():
+                return respond(403, ok=False, error="local_origin_required", message="请从本机 Switcher 页面管理垃圾箱。")
+            if action == "list":
+                return respond(200, ok=True, items=store.list_trash())
+            if self.headers.get_content_type() != "application/json":
+                return respond(415, ok=False, error="json_required", message="请求格式无效。")
+            try:
+                body = _read_json(self)
+            except ValueError:
+                return respond(400, ok=False, error="bad_request", message="请求格式无效。")
+            item = body.get("trash_id")
+            if not isinstance(item, str) or not item.strip():
+                return respond(400, ok=False, error="trash_id_required", message="请选择一条垃圾箱记录。")
+            if body.get("confirm") is not True:
+                return respond(400, ok=False, error="confirmation_required", message="请确认垃圾箱操作。")
+            try:
+                if action == "restore":
+                    with switch_manager.exclusive_change():
+                        address = store.restore_trash(item)
+                    changed = address is not None
+                    if changed:
+                        quota_service.invalidate(address)
+                else:
+                    changed = store.purge_trash(item)
+            except TrashConflict as exc:
+                return respond(409, ok=False, error="restore_conflict", message=str(exc))
+            except SwitchError as exc:
+                return respond(409, ok=False, error=exc.code, message=exc.message)
+            if not changed:
+                return respond(404, ok=False, error="trash_not_found", message="记录已恢复或已被彻底删除。")
+            return respond(200, ok=True, trash_count=store.trash_count())
+
+        def _move_to_trash(self, email, profile_id=None):
+            with switch_manager.exclusive_change():
+                sessions = [*login_manager.active_map().values(), *login_manager.queue_info()]
+                if any((s.get("email") or "").casefold() == email.casefold() for s in sessions):
+                    raise SwitchError("login_in_progress", "该账号正在登录或排队，请先完成或取消登录。")
+                result = store.delete_auth_profile(profile_id) if profile_id else store.delete(email)
+            if not result.get("trash_id"):
+                raise SwitchError("already_removed", "该记录已移除，请刷新后检查垃圾箱。")
+            quota_service.invalidate(email)
+            return result
+
+        def _account_credentials(self):
+            def respond(status, **payload):
+                _send_json(self, status, payload, cors=False)
+
+            if not self._local_dashboard(require_origin=True):
                 respond(403, ok=False, error="local_origin_required", message="请从本机 Switcher 页面查看凭证。")
                 return
             if self.headers.get_content_type() != "application/json":
@@ -470,6 +531,9 @@ def make_handler(
                 if path == ACCOUNT_CREDENTIALS_PATH:
                     _send_json(self, 405, {"ok": False, "error": "method_not_allowed"}, cors=False)
                     return
+                if path == ACCOUNT_TRASH_PATH:
+                    self._trash("list")
+                    return
                 if path == "/api/theme/events":
                     self._stream_theme()
                     return
@@ -517,6 +581,15 @@ def make_handler(
                                           "recovery": recovery.status() if recovery is not None else None})
                     return
                 if path == "/api/health":
+                    # A liveness probe must not contend with the very subsystem
+                    # the client is trying to distinguish from a dead listener.
+                    if query.get("quick") == ["1"]:
+                        _send_json(self, 200, {
+                            "ok": True, "service": "codex-switcher", "version": __version__,
+                            "service_pid": os.getpid(), "desktop_launcher": app_runtime is not None,
+                            "desktop_restarting": restarting_desktop.is_set(),
+                        })
+                        return
                     auto_status = auto_switch.status() if auto_switch else None
                     _send_json(
                         self,
@@ -541,7 +614,7 @@ def make_handler(
                             "goal_resume_enabled": goal_resume.enabled(),
                             "goal_resume_running": goal_resume.running(),
                             "session_api_version": 5,
-                    "theme_subscribers": THEME_BUS.count(),
+                            "theme_subscribers": THEME_BUS.count(),
                             "login_enabled": config.login_enabled(),
                             "login_driver": config.login_driver(),
                             "auto_login_on_import": config.auto_login_on_import(),
@@ -727,7 +800,8 @@ def make_handler(
                     _send_json(
                         self,
                         200,
-                        {"ok": True, "accounts": accounts, "login_concurrency": login_manager.concurrency()},
+                        {"ok": True, "accounts": accounts, "login_concurrency": login_manager.concurrency(),
+                         "trash_count": store.trash_count()},
                     )
                     return
                 if path == "/api/desktop/status":
@@ -836,6 +910,9 @@ def make_handler(
         def do_POST(self):  # noqa: N802
             path = self.path.split("?", 1)[0]
             try:
+                if path in {ACCOUNT_TRASH_PATH + "/restore", ACCOUNT_TRASH_PATH + "/purge"}:
+                    self._trash(path.rsplit("/", 1)[1])
+                    return
                 if path == ACCOUNT_CREDENTIALS_PATH:
                     self._account_credentials()
                     return
@@ -1136,7 +1213,19 @@ def make_handler(
                         )
                         return
                     try:
-                        info = login_manager.enqueue(email, purpose="totp_setup") if path.endswith("/totp/setup") else login_manager.enqueue(email, **_login_options(body))
+                        if path.endswith("/totp/setup"):
+                            info = login_manager.enqueue(email, purpose="totp_setup")
+                        else:
+                            options = _login_options(body)
+                            if "system_browser" in body:
+                                if type(body["system_browser"]) is not bool:
+                                    raise ValueError("system_browser 必须为布尔值")
+                                if body["system_browser"]:
+                                    if not self._local_dashboard():
+                                        _send_json(self, 403, {"ok": False, "error": "local_origin_required"}, cors=False)
+                                        return
+                                    options["system_browser"] = True
+                            info = login_manager.enqueue(email, **options)
                     except LoginError as exc:
                         status = (
                             423
@@ -1332,8 +1421,7 @@ def make_handler(
                         _send_json(self, 404, {"ok": False, "error": "profile_not_found", "message": "未找到工作区记录"})
                         return
                     if path.endswith("/delete"):
-                        result = store.delete_auth_profile(profile_id)
-                        quota_service.invalidate()
+                        result = self._move_to_trash(profile["email"], profile_id)
                         _send_json(self, 200, {"ok": True, "deleted": result})
                     else:
                         values = {}
@@ -1519,12 +1607,11 @@ def make_handler(
                         auth.get("logged_in")
                         and (auth.get("email") or "").lower() == email.lower()
                     )
-                    deleted = store.delete(email)
+                    deleted = self._move_to_trash(email)
                     payload = {"ok": True, "deleted": deleted, "email": email}
                     if is_current:
                         payload["warning"] = (
-                            "该账号仍是当前 live auth.json；只删除了池内记录和快照，"
-                            "~/.codex/auth.json 未被修改。"
+                            "Codex 仍在使用此账号。本次操作保留当前登录，切走后不会重新加入账号池。"
                         )
                     _send_json(self, 200, payload)
                     return
@@ -1636,10 +1723,20 @@ def make_handler(
                             },
                         )
                         return
-                    try:
-                        desktop = desktop_client.restart(force=True)
-                    finally:
-                        desktop_display_cache.invalidate()
+                    with switch_manager.exclusive_change():
+                        restarting_desktop.set()
+                        started = time.monotonic()
+                        try:
+                            sys.stderr.write(f"[desktop] {time.strftime('%H:%M:%S')} restart requested pid={os.getpid()}\n")
+                            desktop = desktop_client.restart(force=True)
+                        finally:
+                            restarting_desktop.clear()
+                            desktop_display_cache.invalidate()
+                        sys.stderr.write(
+                            f"[desktop] {time.strftime('%H:%M:%S')} restart finished "
+                            f"ok={bool(desktop.get('ok'))} reason={desktop.get('reason') or '-'} "
+                            f"elapsed={time.monotonic()-started:.2f}s\n"
+                        )
                     _send_json(
                         self,
                         200,
@@ -1973,6 +2070,8 @@ def make_handler(
                     404,
                     {"ok": False, "error": "not_found", "path": path},
                 )
+            except SwitchError as exc:
+                _send_json(self, 409, {"ok": False, "error": exc.code, "message": exc.message})
             except ValueError as exc:
                 _send_json(
                     self,
@@ -2039,6 +2138,10 @@ def create_server(
         app_runtime=app_runtime,
     )
     class QuotaHTTPServer(ThreadingHTTPServer):
+        # Windows defaults to five pending connections. One dashboard load
+        # plus an extension refresh already exceeds that when the CPU is busy.
+        request_queue_size = 64
+
         # Windows SO_REUSEADDR permits simultaneous listeners. Exclusivity
         # makes collision detection reliable before selecting a fallback.
         allow_reuse_address = False
@@ -2095,7 +2198,7 @@ def _existing_instance(host: str, port: int) -> dict | None:
     probe_host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-            f"http://{'[' + probe_host + ']' if ':' in probe_host else probe_host}:{port}/api/health", timeout=1.0
+            f"http://{'[' + probe_host + ']' if ':' in probe_host else probe_host}:{port}/api/health?quick=1", timeout=1.0
         ) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
     except Exception:  # noqa: BLE001 - no listener / not ours

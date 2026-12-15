@@ -44,6 +44,18 @@ const profiles = [
   { email: 'same@example.com', profile_id: 'profile_c', account_id: 'workspace-c', plan: 'team', workspace_name: 'Team C', is_current: false },
 ];
 
+test('a vanished target cannot transfer switch consent to a different account', () => {
+  const h = harness();
+  h.ui.renderSwitch({ switching: { enabled: true }, current: profiles[0], snapshots: profiles });
+  h.$('#switchTarget').value = 'profile_b';
+  h.$('#switchConfirm').checked = true;
+  h.ui.renderSwitch({ switching: { enabled: true }, current: profiles[0],
+    snapshots: [profiles[0], {...profiles[1], in_pool: false}, profiles[2]] });
+  assert.deepEqual(h.$('#switchTarget').children.map(option => option.value), ['profile_c']);
+  assert.equal(h.$('#switchConfirm').checked, false);
+  assert.equal(h.$('#switchBtn').disabled, true);
+});
+
 test('extension retains sibling workspaces of the current email as distinct targets', () => {
   const h = harness();
   h.ui.renderSwitch({ switching: { enabled: true }, current: profiles[0], snapshots: profiles });

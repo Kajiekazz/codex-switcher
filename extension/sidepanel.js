@@ -439,7 +439,7 @@ function renderSwitch(data) {
   const sw = switchState.switching || {};
   const current = switchState.current || {};
   const snapshots = (switchState.snapshots || []).filter(
-    (item) => item.email && !item.identity_error && !isCurrentProfile(item, current)
+    (item) => item.email && item.in_pool !== false && !item.identity_error && !isCurrentProfile(item, current)
   );
   const enabled = !!sw.enabled;
   const toggle = $("#switchToggle");
@@ -462,6 +462,7 @@ function renderSwitch(data) {
     });
     if (snapshots.some((item) => profileRef(item) === previous)) select.value = previous;
   }
+  if (previous && previous !== select.value) $("#switchConfirm").checked = false;
   const badge = $("#switchBadge");
   badge.textContent = enabled ? "可切换账号" : "暂不可切换";
   badge.className = "badge" + (enabled ? " ok" : "");
@@ -504,11 +505,20 @@ async function refreshStatus() {
   statusFlight = (async () => {
     try {
       const status = await apiGet("/api/status");
+      if (!status?.auth || typeof status.auth !== "object") throw new Error("本地状态不完整");
       if (!panelVisible() || generation !== panelGeneration) return;
       renderStatus(status);
       setQuotaIdentity(status.auth);
     } catch (error) {
       if (!panelVisible() || generation !== panelGeneration) return;
+      const online = await CodexLocalService.isResponsive();
+      if (!panelVisible() || generation !== panelGeneration) return;
+      $("#switchConfirm").checked = false;
+      updateSwitchButton();
+      if (online) {
+        setConn(true, "服务在线，状态暂未刷新");
+        return;
+      }
       setConn(false, error.message || "本地服务离线");
       $("#account").textContent = "请打开 Codex Switcher";
       $("#accountMail").textContent = "";
@@ -631,7 +641,10 @@ $("#switchCancel").addEventListener("click", () => {
   $("#switchMsg").textContent = "";
 });
 $("#switchBtn").addEventListener("click", doSwitch);
-$("#switchTarget").addEventListener("change", updateSwitchButton);
+$("#switchTarget").addEventListener("change", () => {
+  $("#switchConfirm").checked = false;
+  updateSwitchButton();
+});
 $("#switchConfirm").addEventListener("change", updateSwitchButton);
 $("#dashboardBtn").addEventListener("click", async () => {
   try { chrome.tabs.create({ url: await CodexLocalService.resolve() + "/" }); }

@@ -10,7 +10,7 @@ const source = fs.readFileSync(path.join(__dirname, '../extension/sidepanel.js')
 const script = source.slice(0, source.indexOf('\ninitNotifyToggle();'));
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function harness({ address = 'http://127.0.0.1:8787', stream = false } = {}) {
+function harness({ address = 'http://127.0.0.1:8787', stream = false, responsive = false } = {}) {
   const nodes = new Map(), calls = [], timers = new Map(), messages = [], streams = [], tabs = [];
   let addressChanged = null;
   let timerId = 0;
@@ -32,7 +32,7 @@ function harness({ address = 'http://127.0.0.1:8787', stream = false } = {}) {
     document, AbortController, console,
     // A verified connection is supplied here; discovery is tested separately.
     CodexLocalService: { fetch: (path, options) => context.fetch(address + path, options),
-      connectionFailed() {},
+      connectionFailed() {}, isResponsive: async () => responsive,
       onChange(fn) { addressChanged = fn; }, resolve: async () => address },
     EventSource: stream ? class {
       constructor(url) { this.url = url; this.closed = false; streams.push(this); }
@@ -112,6 +112,31 @@ test('sidepanel starts independent reads and paints identity and targets before 
   h.resolve('/api/theme', { theme: 'light' });
   await pending;
   assert.match(h.$('#quota5h').textContent, /剩 80%/);
+});
+
+test('a missing status body and changing the target both invalidate the previous confirmation', async () => {
+  const h = harness({responsive: true});
+  h.$('#switchConfirm').checked = true;
+  h.$('#switchTarget').listeners.change();
+  assert.equal(h.$('#switchConfirm').checked, false);
+  h.$('#switchConfirm').checked = true;
+  const pending = h.ui.refreshStatus();
+  h.resolve('/api/status', {});
+  await pending;
+  assert.equal(h.$('#switchConfirm').checked, false);
+  assert.match(h.$('#conn').textContent, /服务在线.*暂未刷新/);
+});
+
+test('slow status retains the displayed identity but clears confirmation when Switcher is reachable', async () => {
+  const h = harness({responsive: true});
+  h.$('#account').textContent = 'Fixture member';
+  h.$('#switchConfirm').checked = true;
+  const pending = h.ui.refreshStatus();
+  h.calls.find(c => c.path === '/api/status').reject(new Error('fixture timeout'));
+  await pending;
+  assert.equal(h.$('#account').textContent, 'Fixture member');
+  assert.equal(h.$('#switchConfirm').checked, false);
+  assert.match(h.$('#conn').textContent, /服务在线.*暂未刷新/);
 });
 
 test('sidepanel displays workspace plan names without confusing Business and personal Pro', async () => {

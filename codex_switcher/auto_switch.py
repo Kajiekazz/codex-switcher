@@ -1059,7 +1059,7 @@ class AutoSwitchMonitor:
                 email = profile_ref(snapshot)
                 if not email or email.lower() == current_lower:
                     continue
-                if snapshot.get("disabled"):
+                if snapshot.get("disabled") or not snapshot.get("in_pool", True):
                     continue
                 if self._cooldowns.get(email.lower(), 0.0) > now:
                     continue

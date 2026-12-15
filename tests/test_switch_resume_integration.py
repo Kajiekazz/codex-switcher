@@ -50,6 +50,7 @@ class SwitchResumeIntegrationTests(unittest.TestCase):
         self.target = make_auth(self.root / "target.json", "after@example.com", "after")
         self.store = AccountStore(self.root / "accounts.sqlite")
         self.addCleanup(self.store.close)
+        self.store.upsert({"email": "after@example.com"})
         self.store.save_auth_snapshot("after@example.com", self.target, {
             "email": "after@example.com", "plan": "plus", "account_id": "after",
         })

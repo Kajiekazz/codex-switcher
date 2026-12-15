@@ -34,7 +34,7 @@
       let timer;
       try {
         return await Promise.race([(async () => {
-          const response = await transport(address + "/api/health", {
+          const response = await transport(address + "/api/health?quick=1", {
             method: "GET", cache: "no-store", credentials: "omit", redirect: "error", signal: controller.signal,
           });
           if (!response.ok) return false;
@@ -80,6 +80,17 @@
       flight = pending;
       try { return await pending; }
       finally { if (flight === pending) flight = null; }
+    }
+
+    // Recheck only the current endpoint after a slow business request. A
+    // connection timeout can already have dropped "selected". Don't scan or
+    // promote an alternative address, or defeat the offline backoff.
+    async function isResponsive() {
+      await load();
+      const current = () => selected || configured || cached;
+      const address = current(), stamp = generation;
+      if (!address || now() < retryAt) return false;
+      return await probe(address) && generation === stamp && current() === address;
     }
 
     function invalidate(address) {
@@ -132,7 +143,7 @@
       flight = null; failures = 0; retryAt = 0;
     });
 
-    return { resolve, fetch: fetchLocal, setAddress, normalize,
+    return { resolve, fetch: fetchLocal, setAddress, normalize, isResponsive,
       connectionFailed: () => { selected = ""; },
       peek: () => selected || configured || cached || DEFAULT_URL,
       settings: async () => { await load(); return { address: configured, current: selected || cached }; },

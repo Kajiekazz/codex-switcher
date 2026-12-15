@@ -14,7 +14,9 @@ const script = extract('  function accountStatusLabel(', '  function statusTone(
   extract('  function poolQuotaLine(', '  async function refreshPoolQuotas(') +
   extract('  async function useResetCredit(', '  function renderAccounts(') +
   extract('  function renderAccounts(', '  async function saveAccountOrder(') +
-  extract('  function renderSnapshots(', '  async function refreshSnapshots(') +
+  extract('  function moduleNotice(', '  function scheduleViewPoll(') +
+  extract('  function renderSwitchOrder(', '  function svgEl(') +
+  extract('  let trashRevision =', '  async function refreshSnapshots(') +
   extract('  function renderQuota(', '  // Why the auto-reset gate') +
   extract('  $("#quotaResetBtn").addEventListener(', '  $("#importBtn").addEventListener(');
 
@@ -46,6 +48,8 @@ class Element {
       ? node.className.includes('quota-line') && node.dataset.quotaRef : node.className.includes('drop-target'));
   }
   addEventListener(event, callback) { this.listeners[event] = callback; }
+  setAttribute(name, value) { this[name] = value; }
+  showModal() { this.open = true; }
 }
 
 function harness() {
@@ -71,15 +75,17 @@ function harness() {
       if (hint !== undefined) $(selector + 'Hint').textContent = hint;
     }, formatReset: () => '', formatAge: () => '',
     formatDate: () => '', formatDuration: () => '',
-    confirm: () => true,
+    confirm: () => true, window: { confirm: () => true },
+    pendingReads: new Map(), readGeneration: 0, trendFetchedAt: 0,
+    async refreshStatus() {}, async refreshAccounts() {}, async refreshSnapshots() {},
     Option: function (text, value) { const option = new Element('option', text); option.value = value; return option; },
     api: async (url, options) => {
-      calls.push({ url, body: JSON.parse(options.body) });
+      calls.push({ url, body: options ? JSON.parse(options.body) : undefined });
       return resetResponse;
     },
     async refreshPoolQuotas() {}, refresh() {}, refreshTrend() {}, async saveAccountOrder() {},
   });
-  vm.runInContext(script + '\nglobalThis.ui = {renderAuth, renderSwitch, renderAccounts, renderQuota, poolCredits, poolQuotaLine, planLabel};', ctx);
+  vm.runInContext(script + '\nglobalThis.ui = {renderAuth, renderSwitch, renderAccounts, renderQuota, poolCredits, poolQuotaLine, planLabel, movedToTrash, openTrash, loadTrash, changeTrash, renderSwitchOrder};', ctx);
   return {
     $, ui: ctx.ui, calls,
     advance(ms) { clock += ms; },
@@ -117,6 +123,65 @@ test('same-email workspaces show independent current identity and redeem only th
   assert.equal(button.disabled, false);
   await button.listeners.click();
   assert.equal(h.calls.find(c => c.url === '/api/quota/reset').body.profile_id, team.profile_id);
+});
+
+test('removed identities disappear from the selector and the automatic order, including stale clients', () => {
+  const h = harness();
+  const orphan = { email: 'gone@example.com', profile_id: 'profile_gone', in_pool: false };
+  const member = { email: 'present@example.com', profile_id: 'profile_present', in_pool: true };
+  h.$('#switchTarget').value = orphan.profile_id;
+  h.$('#switchConfirm').checked = true;
+  h.ui.renderSwitch({ snapshots: [orphan, member] });
+  assert.deepEqual(h.$('#switchTarget').options.map(o => o.value), ['', 'profile_present']);
+  assert.equal(h.$('#switchConfirm').checked, false);
+  assert.doesNotMatch(h.$('#snapshotsWrap').textContent, /gone/);
+  h.ui.renderSwitchOrder([orphan, member, {email: 'empty@example.com', has_auth_snapshot: false}]);
+  assert.doesNotMatch(h.$('#switchOrderHint').textContent, /gone|empty/);
+  assert.match(h.$('#switchOrderHint').textContent, /present/);
+});
+
+test('a workspace move keeps its sibling and undo restores exactly the deleted version', async () => {
+  const h = harness();
+  const email = 'member@example.com';
+  const first = {email, profile_id: 'profile_one', workspace_name: 'Fixture One'};
+  const second = {email, profile_id: 'profile_two', workspace_name: 'Fixture Two'};
+  const account = {email, profiles: [first, second], has_auth_snapshot: true};
+  const poolQuotas = {profile_one: quota(null), profile_two: quota(null)};
+  h.assign({snapshots: [first, second], lastAccounts: [account], poolQuotas});
+  await h.ui.movedToTrash({deleted: {trash_id: 'fixture-entry'}}, account, first);
+  assert.deepEqual(h.$('#switchTarget').options.map(o => o.value), ['', 'profile_two']);
+  assert.deepEqual(Object.keys(poolQuotas), ['profile_two']);
+  const undo = h.$('#poolNotice').children.find(n => n.textContent === '撤销');
+  await undo.listeners.click();
+  assert.deepEqual(h.calls, [{url: '/api/accounts/trash/restore', body: {trash_id: 'fixture-entry', confirm: true}}]);
+  assert.match(h.$('#poolNotice').textContent, /已恢复/);
+});
+
+test('trash distinguishes legacy records and cancelling permanent deletion sends no write', async () => {
+  const h = harness();
+  h.setResetResponse({items: [{kind: 'legacy', email: 'old@example.com', profile_count: 1, trash_id: 'old'}]});
+  h.assign({window: {confirm: () => false}});
+  await h.ui.openTrash();
+  assert.match(h.$('#trashList').textContent, /历史授权/);
+  assert.match(h.$('#trashList').textContent, /不含密码/);
+  const purge = descendants(h.$('#trashList')).find(n => n.textContent === '彻底删除');
+  await purge.listeners.click();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.calls[0].url, '/api/accounts/trash');
+});
+
+test('an older trash read cannot repaint the list after a newer read', async () => {
+  const h = harness();
+  const resolve = [];
+  h.assign({api: () => new Promise(done => resolve.push(done))});
+  const opening = h.ui.openTrash();
+  const updated = h.ui.loadTrash();
+  resolve[1]({items: []});
+  await updated;
+  resolve[0]({items: [{email: 'stale@example.com', kind: 'account'}]});
+  await opening;
+  assert.match(h.$('#trashList').textContent, /垃圾箱是空的/);
+  assert.doesNotMatch(h.$('#trashList').textContent, /stale/);
 });
 
 test('Business workspace labels honor the server identity and support older services', () => {

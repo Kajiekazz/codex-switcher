@@ -91,6 +91,9 @@ class SwitchEngineTests(unittest.TestCase):
         )
         self.b_hash = sha(self.b_bytes)
         self.store = AccountStore(self.root / "accounts.sqlite3")
+        self.store.upsert({"email": "a@example.com"})
+        self.store.upsert({"email": "b@example.com"})
+        self.store.save_auth_snapshot("a@example.com", self.a_bytes)
         self.store.save_auth_snapshot(
             "b@example.com",
             self.b_bytes,
@@ -157,7 +160,7 @@ class SwitchEngineTests(unittest.TestCase):
         for key in ("access_token", "id_token"):
             self.assertNotIn(tokens[key], raw_backup)
 
-        # The outgoing account was snapshotted automatically.
+        # An existing outgoing account remains available after switching.
         self.assertTrue(self.store.has_auth_snapshot("a@example.com"))
         self.assertEqual(self.store.get_auth_snapshot("a@example.com"), self.a_bytes)
 
@@ -362,6 +365,9 @@ class SwitchApiTests(unittest.TestCase):
             self.root / "b.json", "b@example.com", "acct-b"
         )
         self.store = AccountStore(self.root / "accounts.sqlite3")
+        self.store.upsert({"email": "a@example.com"})
+        self.store.upsert({"email": "b@example.com"})
+        self.store.save_auth_snapshot("a@example.com", self.a_bytes)
         self.store.save_auth_snapshot(
             "b@example.com",
             self.b_bytes,
@@ -442,7 +448,7 @@ class SwitchApiTests(unittest.TestCase):
         self.assertTrue(body["switching"]["enabled"])
         emails = {s["email"] for s in body["snapshots"]}
         self.assertIn("b@example.com", emails)
-        self.assertFalse(any(s["is_current"] for s in body["snapshots"]))
+        self.assertEqual([s["email"] for s in body["snapshots"] if s["is_current"]], ["a@example.com"])
 
     def test_switch_requires_confirm(self):
         status, body = self.request(

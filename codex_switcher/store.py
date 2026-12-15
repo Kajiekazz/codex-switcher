@@ -19,7 +19,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import dpapi
+from . import dpapi, trash
 from .accounts import mask_email
 from .auth_state import read_auth_state_bytes
 from .identity import is_team_plan, profile_id_for
@@ -196,9 +196,12 @@ class AccountStore:
         with self._lock, self._conn:
             self._conn.executescript(SCHEMA)
             _ensure_columns(self._conn)
+            trash.initialize(self._conn)
             self._conn.execute("PRAGMA journal_mode=WAL")
         self._migrate_auth_profiles()
         self._migrate_auth_expiry()
+        with self._lock, self._conn:
+            trash.quarantine_legacy(self._conn, _now())
         try:
             self.backfill_auth_names()
         except Exception:  # noqa: BLE001 - display metadata must not block startup
@@ -478,28 +481,25 @@ class AccountStore:
         return self.get(email)
 
     def delete(self, email: str) -> dict:
-        """Remove an account, its auth snapshot and its quota samples."""
+        """Move this account and its workspaces to the local recycle bin."""
         with self._lock, self._conn:
-            account = self._conn.execute(
-                "DELETE FROM accounts WHERE lower(email) = lower(?)", (email,)
-            )
-            self._conn.execute(
-                "DELETE FROM auth_profile_aliases WHERE profile_id IN (SELECT profile_id FROM auth_profiles WHERE lower(email)=lower(?))",
-                (email,),
-            )
-            snapshot = self._conn.execute(
-                "DELETE FROM auth_profiles WHERE lower(email) = lower(?)", (email,)
-            )
-            self._conn.execute("DELETE FROM auth_snapshots WHERE lower(email)=lower(?)", (email,))
-            samples = self._conn.execute(
-                "DELETE FROM quota_samples WHERE lower(email) = lower(?)", (email,)
-            )
-            self._conn.execute("DELETE FROM pending_totp WHERE lower(email)=lower(?)", (email,))
-        return {
-            "account": account.rowcount > 0,
-            "snapshot": snapshot.rowcount > 0,
-            "samples": max(0, samples.rowcount),
-        }
+            return trash.move(self._conn, email, _now())
+
+    def trash_count(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COUNT(*) FROM account_trash").fetchone()[0]
+
+    def list_trash(self) -> list[dict]:
+        with self._lock:
+            return trash.entries(self._conn)
+
+    def restore_trash(self, trash_id: str) -> str | None:
+        with self._lock, self._conn:
+            return trash.restore(self._conn, trash_id, _now())
+
+    def purge_trash(self, trash_id: str) -> bool:
+        with self._lock, self._conn:
+            return trash.purge(self._conn, trash_id)
 
     # ------------------------------------------------------------------- reads
     def list(self) -> list[dict]:
@@ -517,12 +517,15 @@ class AccountStore:
                  ORDER BY a.priority DESC, a.id ASC
                 """
             ).fetchall()
-        profiles = self.list_auth_snapshots()
-        return [self._account_profiles(self._public_row(row), profiles) for row in rows]
+            by_email = {}
+            for profile in self.list_auth_snapshots():
+                by_email.setdefault(profile["email"].casefold(), []).append(profile)
+        return [self._account_profiles(self._public_row(row), by_email.get(row["email"].casefold(), []))
+                for row in rows]
 
     @staticmethod
     def _account_profiles(account: dict, profiles: list[dict]) -> dict:
-        account["profiles"] = [p for p in profiles if p["email"].casefold() == account["email"].casefold()]
+        account["profiles"] = profiles
         account["profile_count"] = len(account["profiles"])
         return account
 
@@ -542,7 +545,7 @@ class AccountStore:
                 """,
                 (email,),
             ).fetchone()
-        return self._account_profiles(self._public_row(row), self.list_auth_snapshots()) if row else None
+            return self._account_profiles(self._public_row(row), self.list_auth_snapshots(email=email)) if row else None
 
     @staticmethod
     def _public_row(row) -> dict:
@@ -638,8 +641,9 @@ class AccountStore:
 
     def save_auth_snapshot(
         self, email: str, auth_bytes: bytes, meta: dict | None = None,
-    ) -> str:
-        """Save one member/workspace authorization without overwriting its siblings."""
+        *, existing_only: bool = False, require_account: bool = False,
+    ) -> str | None:
+        """Save a workspace. An outgoing switch may only refresh a known member."""
         state = read_auth_state_bytes(auth_bytes)
         if not state.get("logged_in"):
             raise InvalidProfileError(state.get("identity_error") or "target_snapshot_invalid")
@@ -662,8 +666,14 @@ class AccountStore:
             "account_id": state.get("account_id") or meta.get("workspace_id") or meta.get("account_id"),
         }
         profile_id = profile_id_for(identity)
-        blob, now = sqlite3.Binary(dpapi.protect(auth_bytes)), _now()
         with self._lock, self._conn:
+            if existing_only or require_account:
+                if not self._conn.execute(
+                    "SELECT 1 FROM accounts WHERE email=? COLLATE NOCASE", (email,)
+                ).fetchone():
+                    if existing_only:
+                        return None
+                    raise InvalidProfileError("account_not_found")
             # Old snapshots may lack user_id. Once official auth supplies it,
             # promote that exact email/workspace and keep old references usable.
             previous = None
@@ -673,6 +683,12 @@ class AccountStore:
                     "AND (auth_user_id IS NULL OR auth_user_id='') AND identity_error IS NULL",
                     (email, identity["account_id"]),
                 ).fetchone()
+            if existing_only and not previous and not self._conn.execute(
+                "SELECT 1 FROM auth_profiles WHERE profile_id=? AND email=? AND identity_error IS NULL",
+                (profile_id, email),
+            ).fetchone():
+                return None
+            blob, now = sqlite3.Binary(dpapi.protect(auth_bytes)), _now()
             self._conn.execute(
                 """INSERT INTO auth_profiles
                    (profile_id,email,auth_blob,auth_email,auth_name,auth_plan,auth_user_id,
@@ -747,13 +763,15 @@ class AccountStore:
         with self._lock:
             return self._profile_row(email, include_auth=False) is not None
 
-    def list_auth_snapshots(self) -> list[dict]:
+    def list_auth_snapshots(self, *, email: str | None = None) -> list[dict]:
+        where = "" if email is None else "WHERE p.email=? COLLATE NOCASE"
         with self._lock:
             rows = self._conn.execute(
                 f"""SELECT {PROFILE_DISPLAY_COLUMNS},a.email_masked,a.status,a.tags,a.note,
                           a.priority AS account_priority,a.disabled AS account_disabled
                    FROM auth_profiles p LEFT JOIN accounts a ON a.email=p.email COLLATE NOCASE
-                   ORDER BY p.saved_at DESC,p.email,p.profile_id"""
+                   {where} ORDER BY p.saved_at DESC,p.email,p.profile_id""",
+                () if email is None else (email,),
             ).fetchall()
         return [self._public_profile_row(row) for row in rows]
 
@@ -793,12 +811,9 @@ class AccountStore:
     def delete_auth_profile(self, profile_id: str) -> dict:
         with self._lock, self._conn:
             row = self._conn.execute("SELECT email FROM auth_profiles WHERE profile_id=?", (profile_id,)).fetchone()
-            self._conn.execute("DELETE FROM auth_profile_aliases WHERE profile_id=?", (profile_id,))
-            deleted = self._conn.execute("DELETE FROM auth_profiles WHERE profile_id=?", (profile_id,))
-            samples = self._conn.execute("DELETE FROM quota_samples WHERE profile_id=?", (profile_id,))
-            if row and not self._conn.execute("SELECT 1 FROM auth_profiles WHERE email=? COLLATE NOCASE", (row["email"],)).fetchone():
-                self._conn.execute("UPDATE accounts SET status='unknown',updated_at=? WHERE email=? COLLATE NOCASE", (_now(), row["email"]))
-        return {"profile": deleted.rowcount > 0, "snapshot": deleted.rowcount > 0, "samples": max(0, samples.rowcount)}
+            if not row:
+                return {"profile": False, "snapshot": False, "samples": 0}
+            return trash.move(self._conn, row["email"], _now(), profile_id=profile_id)
 
     def set_status(
         self,

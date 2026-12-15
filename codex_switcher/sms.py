@@ -193,7 +193,7 @@ def _record_code(activation_id: str, code: str) -> None:
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
     )
-    _log(f"收到验证码 id={activation_id} code={code}")
+    _log("已收到短信验证码")
 
 
 # --------------------------------------------------------------------- grizzly
@@ -291,7 +291,7 @@ def acquire_number(
             raise SmsError("bad_response", f"getNumber 响应格式异常：{text[:120]}")
         activation_id, phone = parts[1].strip(), _digits(parts[2])
         _remember(activation_id, phone, service, country)
-        _log(f"取号成功 provider=grizzly id={activation_id} phone=+{phone}")
+        _log("取号成功 provider=grizzly")
         return activation_id, phone
 
     if name == "smsbower":
@@ -349,7 +349,7 @@ def acquire_number(
         if not activation_id or not phone:
             raise SmsError("bad_response", f"take-phone 响应缺少 id/phone：{str(data)[:160]}")
         _remember(activation_id, phone, service, country)
-        _log(f"取号成功 provider=l id={activation_id} phone=+{phone}")
+        _log("取号成功 provider=l")
         return activation_id, phone
 
     if name == "h":
@@ -370,7 +370,7 @@ def acquire_number(
         if not activation_id or not phone:
             raise SmsError("bad_response", f"take-phone 响应缺少 id/phone：{str(data)[:160]}")
         _remember(activation_id, phone, service, country)
-        _log(f"取号成功 provider=h id={activation_id} phone=+{phone}")
+        _log("取号成功 provider=h")
         return activation_id, phone
 
     raise SmsError("bad_provider", f"未知接码平台：{name}")

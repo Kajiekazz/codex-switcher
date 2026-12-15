@@ -316,10 +316,42 @@ def mask_phone(digits: str) -> str:
     return f"+{value[:2]}****{value[-4:]}"
 
 
+def _official_login_page(url) -> bool:
+    try:
+        parsed = urlparse(url)
+        return (parsed.scheme == "https" and parsed.hostname in {"auth.openai.com", "chatgpt.com"}
+                and parsed.port in {None, 443} and not parsed.username and not parsed.password)
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _page_hint(page) -> str:
+    """A progress indicator only. Never read field contents or select a login action."""
+    if not _official_login_page(page.url):
+        return "external"
+    try:
+        step = page.evaluate("""() => {
+            const visible = [...document.querySelectorAll("input")].filter(el =>
+                el.type !== "hidden" && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden");
+            const has = selector => visible.some(el => el.matches(selector));
+            if (has('[autocomplete="new-password"]')) return "other";
+            if (has('[autocomplete="current-password"],[type="password"]')) return "password";
+            if (has('[autocomplete="one-time-code"]') ||
+                visible.filter(el => el.maxLength === 1).length >= 4) return "verification";
+            if (has('[autocomplete="username"],[autocomplete="email"],[type="email"]')) return "email";
+            return "other";
+        }""")
+        return step if step in ("email", "password", "verification") else "other"
+    except Exception:
+        return "other"
+
+
 def trace_login(session, message: str) -> None:
     """Append a short diagnostic line next to the session's artifacts."""
-    # Never persist query strings: auth URLs carry one-time OAuth codes.
-    safe = re.sub(r"\?[^\s]*", "?<redacted>", str(message))
+    # Log transitions only. Redirect paths, fragments and query strings can
+    # contain per-login values, even on a successful authorization.
+    safe = re.sub(r"https?://[^\s]+", "<url>", str(message))
+    safe = _redact_login_output(safe)
     try:
         path = session.codex_home / "driver.log"
         with path.open("a", encoding="utf-8") as handle:
@@ -583,6 +615,7 @@ class LoginSession:
     callback_owned: bool = field(default=False, repr=False)
     browser_opened_by_cli: bool = field(default=False, repr=False)
     needs_input: bool = False
+    browser_step: str = ""
     attempt_errors: list[dict] = field(default_factory=list)
     started_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
@@ -608,11 +641,20 @@ class LoginSession:
     def touch(self) -> None:
         self.updated_at = time.time()
 
+    def observe_page(self, page) -> str:
+        step = _page_hint(page)
+        if step != self.browser_step:
+            self.browser_step = step
+            self.touch()
+            trace_login(self, f"signin step={step} manual={self.needs_input}")
+        return step
+
     def waiting_for_input(self, message: str) -> None:
         self.clear_challenge()
         self.status = "waiting_for_input"
         self.needs_input = True
         self.phase = "manual_verification"
+        self.browser_step = ""
         self.message = message
         self.touch()
         if self.on_change:
@@ -621,6 +663,7 @@ class LoginSession:
     def input_finished(self) -> None:
         self.clear_challenge()
         self.needs_input = False
+        self.browser_step = ""
         self.status = "waiting_for_browser"
         self.touch()
         if self.on_change:
@@ -689,6 +732,9 @@ class LoginSession:
             "profile_id": self.profile_id,
             "workspace_id": self.workspace_id,
             "needs_input": self.needs_input,
+            "browser_step": self.browser_step if active and self.phase in {
+                "signing_in", "authorizing_workspace", "manual_verification"
+            } else "",
             "challenge": ({key: value for key, value in challenge.items() if key != "fingerprint"}
                           if active and challenge else None),
             "attempt_errors": list(self.attempt_errors),
@@ -720,7 +766,7 @@ class ManualDriver:
         session: LoginSession,
     ) -> None:
         if session.login_method == "browser":
-            session.waiting_for_input("请在浏览器完成 Team 登录并选择目标工作区，授权完成后会自动保存")
+            session.waiting_for_input("请在系统浏览器完成登录并确认目标工作区，授权完成后会自动保存")
             import webbrowser
             if not session.browser_opened_by_cli:
                 webbrowser.open(device_url, new=2)
@@ -828,6 +874,19 @@ class PlaywrightDriver:
         deadline = time.monotonic() + 14 * 60
         while True:
             self._manual_check(page, session, deadline)
+            previous = session.browser_step
+            step = session.observe_page(page)
+            if step != previous:
+                hints = {
+                    "email": "请在浏览器确认登录邮箱。",
+                    "password": "请在浏览器完成密码验证。",
+                    "verification": "请按浏览器提示完成本次验证。",
+                    "external": "请在浏览器完成跳转或组织登录。",
+                }
+                if previous and step == "other":
+                    session.message = "页面已切换，请查看浏览器中的下一步。"
+                elif step in hints and (previous or step in {"email", "password"}):
+                    session.message = hints[step]
             if session.login_method == "browser" and (session.auth_path.exists() or self._official_workspace_consent(page)):
                 session.input_finished()
                 return
@@ -839,7 +898,10 @@ class PlaywrightDriver:
             # OAuth completion is tied to this request's callback, and the
             # manager validates its email/workspace before saving. Polling the
             # separate ChatGPT session here can stall every OTP interaction.
-            actual = None if session.login_method == "browser" or authorization_step else self._get_chatgpt_email(page)
+            actual = None
+            if session.login_method != "browser" and not authorization_step:
+                actual = (self._get_chatgpt_email(page, timeout_ms=1500)
+                          if step in {"email", "password", "verification"} else self._get_chatgpt_email(page))
             if actual and actual.casefold() == email.casefold() and session.login_method != "browser":
                 session.input_finished()
                 return
@@ -892,7 +954,7 @@ class PlaywrightDriver:
     def _code_form(self, page):
         """Recognize a code step; its DOM token changes after navigation/re-render."""
         try:
-            if urlparse(page.url).hostname not in {"auth.openai.com", "chatgpt.com"}:
+            if not _official_login_page(page.url):
                 return None
             body = re.sub(r"\s+", "", self._body_text(page)).lower()
             if any(word in body for word in ("authenticator", "身份验证器", "验证器应用")):
@@ -1067,21 +1129,19 @@ class PlaywrightDriver:
                 return page
             except Exception as exc:  # noqa: BLE001 - retried below
                 last_error = exc
-                first_line = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
                 if session is not None:
                     trace_login(
                         session,
-                        f"nav retry attempt={attempt} url={url} err={first_line}",
+                        f"nav retry attempt={attempt} err={type(exc).__name__}",
                     )
                 try:
                     page.wait_for_timeout(1500 * attempt)
                 except Exception:
                     pass
+        site = urlparse(url).hostname if _official_login_page(url) else "授权站点"
         raise LoginError(
             "navigation_failed",
-            f"打不开 {url}（尝试 {self.NAV_ATTEMPTS} 次都超时）：浏览器根本没连上页面，"
-            "通常不是账号问题，而是代理/VPN 节点抖动或断流。"
-            "确认 Clash/VPN 可用（系统代理端口能连通）后重试即可。",
+            f"尝试 {self.NAV_ATTEMPTS} 次仍无法打开 {site}，请检查网络和代理，或改用系统浏览器授权。",
         ) from last_error
 
     def _start(self) -> None:
@@ -1137,19 +1197,6 @@ class PlaywrightDriver:
         except Exception:
             pass
         page.wait_for_timeout(2_500)
-        try:
-            page.screenshot(path=str(session.codex_home / "approved.png"))
-        except Exception:
-            pass
-
-    def _screenshot(self, session: LoginSession) -> None:
-        if self._page is None:
-            return
-        try:
-            path = session.codex_home / "failure.png"
-            self._page.screenshot(path=str(path), full_page=True)
-        except Exception:
-            pass
 
     def _ensure_visible(self, page) -> None:
         try:
@@ -1760,17 +1807,22 @@ class PlaywrightDriver:
             self._goto(page, start_url or "https://chatgpt.com/auth/login", session)
             page.wait_for_timeout(1200)
 
-        last_body = ""
         disabled_email = 0
         chose_password = False
+        unknown_since = None
+        submitted_step = None
         for _ in range(24):
             if session.cancel_event.is_set():
                 raise LoginError("cancelled", "登录已取消")
             if start_url and (session.auth_path.exists() or self._official_workspace_consent(page)):
                 return
-            if start_url and urlparse(page.url).hostname not in {"auth.openai.com", "chatgpt.com", "localhost", "127.0.0.1"}:
-                self._wait_manual_authorization(page, session, "请完成组织 SSO 登录", resume_browser_authorization=True)
+            if not _official_login_page(page.url):
+                if start_url:
+                    self._wait_manual_authorization(page, session, "请完成浏览器授权或组织 SSO 登录", resume_browser_authorization=True)
+                else:
+                    self._wait_manual_signin(page, email, session, "请在浏览器确认当前登录页面")
                 return
+            session.observe_page(page)
             if session.manual_event.is_set():
                 self._wait_manual_signin(page, email, session, "已切换为手动验证")
                 return
@@ -1809,6 +1861,8 @@ class PlaywrightDriver:
             email_verification = not password_visible and _email_verification_step(page.url, body_norm)
             has_login_form = (email_verification or password_visible or self._is_visible(email_input)
                               or self._is_visible(otp_input))
+            if has_login_form:
+                unknown_since = None
             if not has_login_form and any(marker in body.casefold() for marker in (
                     "选择账户", "选择账号", "欢迎回来", "choose an account", "welcome back")):
                 if not self._click_any_text(
@@ -1848,6 +1902,9 @@ class PlaywrightDriver:
                 or "身份验证器" in body_norm
                 or "authenticator" in body.lower()
             ):
+                if submitted_step == "verification":
+                    self._wait_manual_signin(page, email, session, "验证页面仍未完成，请在浏览器核对提示")
+                    return
                 if not totp:
                     self._wait_manual_signin(page, email, session, "该账号需要验证器验证码，尚未提供 TOTP 密钥")
                     return
@@ -1860,6 +1917,7 @@ class PlaywrightDriver:
                     otp_input.wait_for(state="visible", timeout=15_000)
                     try:
                         otp_input.fill(code)
+                        submitted_step = "verification"
                     except Exception:
                         # React can disable/detach the OTP input the moment the
                         # code is accepted and start the callback navigation.
@@ -1882,6 +1940,9 @@ class PlaywrightDriver:
 
             # Password step.
             if "输入密码" in body_norm or password_visible:
+                if submitted_step == "password":
+                    self._wait_manual_signin(page, email, session, "密码已提交，请在浏览器核对提示")
+                    return
                 if not password:
                     raise LoginError("password_missing", "账号池里没有保存密码")
                 try:
@@ -1895,6 +1956,7 @@ class PlaywrightDriver:
                         page.wait_for_timeout(900)
                         continue
                     field.fill(password)
+                    submitted_step = "password"
                     if not self._click_continue(page):
                         raise LoginError(
                             "ui_changed", "找不到密码步骤的「继续」按钮"
@@ -1943,15 +2005,18 @@ class PlaywrightDriver:
                 page.wait_for_timeout(2200)
                 continue
 
-            # Unknown intermediate state (Cloudflare, render, redirect).
-            last_body = body
+            # A short rendering transition is normal. On a persistent unknown
+            # page give control back, keeping the same authorization request.
+            if unknown_since is None:
+                unknown_since = time.monotonic()
+            elif time.monotonic() - unknown_since >= 8:
+                self._wait_manual_signin(page, email, session, "当前页面需要在浏览器中确认")
+                return
             page.wait_for_timeout(1200)
 
-        snippet = (self._body_text(page) or last_body)[-800:]
         raise LoginError(
             "login_flow_timeout",
-            "登录流程没有到达已登录状态，可能是页面改版、Cloudflare 或网络问题。",
-            snippet,
+            "尚未确认登录结果，请查看当前验证窗口，或取消后改用系统浏览器授权。",
         )
 
     def _fill_device_code(self, page, code: str) -> bool:
@@ -2126,6 +2191,9 @@ class PlaywrightDriver:
             if session.manual_event.is_set():
                 self._wait_manual_authorization(page, session, "已切换为手动授权")
                 return
+            if not _official_login_page(page.url):
+                self._wait_manual_authorization(page, session, "请在浏览器中确认授权页面")
+                return
             self._ensure_visible(page)
 
             if self._retry_error_page(page):
@@ -2145,8 +2213,7 @@ class PlaywrightDriver:
             body = self._body_text(page)
             trace_login(
                 session,
-                f"iter={iteration} submitted={submitted} url={page.url} "
-                f"body={body[:160]!r}",
+                f"iter={iteration} submitted={submitted} url={page.url}",
             )
             if self._device_flow_done(page, submitted):
                 trace_login(session, "device_done url=%s" % page.url)
@@ -2371,6 +2438,7 @@ class LoginManager:
                 record.pop("device_code", None)
                 record.pop("log_tail", None)
                 record.pop("challenge", None)
+                record.pop("browser_step", None)
                 if session.login_method == "browser":
                     record.pop("verification_url", None)
                 records.append(record)
@@ -2451,10 +2519,14 @@ class LoginManager:
                 "login_disabled",
                 "登录助手未开启，请在「设置 → 登录」中启用登录助手。",
             )
-        secret = self.store.get_secret(email)
+        queued = self._sessions.get(queued_session_id) if queued_session_id else None
+        if queued and queued.driver == "manual" and queued.login_method == "browser":
+            # Official browser authorization has no use for stored secrets.
+            secret = {} if self.store.get(email) else None
+        else:
+            secret = self.store.get_secret(email)
         if secret is None:
             raise LoginError("account_not_found", f"账号池里没有 {email}")
-        queued = self._sessions.get(queued_session_id) if queued_session_id else None
         purpose = queued.purpose if queued else purpose
         if queued:
             identity_type, profile_id, workspace_id = queued.identity_type, queued.profile_id, queued.workspace_id
@@ -2608,7 +2680,8 @@ class LoginManager:
         ).start()
         return session
 
-    def enqueue(self, email: str, *, source: str = "manual", purpose="login", identity_type="personal", profile_id=None, workspace_id=None) -> dict:
+    def enqueue(self, email: str, *, source: str = "manual", purpose="login", identity_type="personal",
+                profile_id=None, workspace_id=None, system_browser=False) -> dict:
         """Queue an account for login (auto-login / per-row button).
 
         Returns ``{"state": "running"|"queued", "position": n, "session": ...}``.
@@ -2620,7 +2693,12 @@ class LoginManager:
                 "login_disabled",
                 "登录助手未开启，请在「设置 → 登录」中启用登录助手。",
             )
-        secret = self.store.get_secret(email)
+        if system_browser and purpose != "login":
+            raise LoginError("invalid_purpose", "系统浏览器授权仅用于登录")
+        if system_browser:
+            secret = {} if self.store.get(email) else None
+        else:
+            secret = self.store.get_secret(email)
         if secret is None:
             raise LoginError("account_not_found", f"账号池里没有 {email}")
         if purpose not in {"login", "totp_setup"}:
@@ -2659,7 +2737,7 @@ class LoginManager:
                 id=session_id, email=email, codex_home=self.sessions_dir / session_id,
                 status="queued", source=source, driver=requested_driver, purpose=purpose,
                 identity_type=identity_type, profile_id=profile_id, workspace_id=workspace_id,
-                login_method="browser" if identity_type == "team" and purpose == "login" else "device",
+                login_method="browser" if system_browser or (identity_type == "team" and purpose == "login") else "device",
                 message="等待登录", initial_login=self._initial_login(email, profile_id, workspace_id, identity_type),
             )
             self._sessions[session_id] = session
@@ -2745,7 +2823,7 @@ class LoginManager:
                         failed.done_event.set()
                     if self._pending.get(email.lower()) == queued_session_id:
                         self._pending.pop(email.lower(), None)
-                sys.stderr.write(f"[login-queue] {email}: {exc}\n")
+                sys.stderr.write(f"[login-queue] login start failed: {type(exc).__name__}\n")
             finally:
                 with self._queue_cv:
                     self._reserved = max(0, self._reserved - 1)
@@ -2872,6 +2950,7 @@ class LoginManager:
                     "user_id": state.get("user_id"),
                     "workspace_name": state.get("workspace_name"),
                 },
+                require_account=True,
             )
             session.profile_id = saved_profile or state.get("profile_id") or session.profile_id
             session.workspace_id = actual_workspace

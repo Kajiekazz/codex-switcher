@@ -19,6 +19,7 @@ class Element {
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
   appendChild(child) { this.children.push(child); return child; }
   setAttribute() {}
+  removeAttribute(name) { delete this[name]; }
   addEventListener(name, callback) { this.listeners[name] = callback; }
 }
 function harness(sessions) {
@@ -53,6 +54,37 @@ function harness(sessions) {
 }
 const session = (id, status = 'queued') => ({ id, email: id + '@example.com', status, phase: 'queued', message: '', source: 'import' });
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('system browser authorization is opt-in and scoped to one launch', async () => {
+  const s = session('member');
+  const h = harness([s]);
+  h.ui.openLoginModal(s.email, { chooseIdentity: true, identity_type: 'personal' });
+  assert.equal(h.$('#loginSystemBrowser').hidden, false);
+  await h.ui.startLoginFor(s.email, true);
+  const first = h.calls.find(c => c.url === '/api/accounts/login');
+  assert.deepEqual(first.body, {email: s.email, identity_type: 'personal', system_browser: true});
+  assert.equal(h.$('#loginSystemBrowser').hidden, true);
+  h.ui.openLoginModal(s.email, { chooseIdentity: true, identity_type: 'team' });
+  await h.ui.startLoginFor(s.email);
+  const next = h.calls.filter(c => c.url === '/api/accounts/login').at(-1);
+  assert.deepEqual(next.body, {email: s.email, identity_type: 'team'});
+  assert.ok(!h.calls.some(c => c.url === '/api/settings'));
+});
+
+test('progress reflects changes on the same page and clears a closed authorization link', async () => {
+  const s = { ...session('one', 'waiting_for_input'), driver: 'playwright', login_method: 'browser',
+    phase: 'manual_verification', browser_step: 'password', verification_url: 'https://auth.openai.com/?state=fixture' };
+  const h = harness([s]);
+  h.ui.openLoginModal(s.email, {session:s});
+  await h.ui.refreshLoginModal();
+  assert.match(h.$('#loginModalStatus').textContent, /密码/);
+  assert.equal(h.$('#loginModalUrl').textContent, '');
+  s.browser_step = 'verification';
+  await h.ui.refreshLoginModal();
+  assert.match(h.$('#loginModalStatus').textContent, /验证码/);
+  h.ui.closeLoginModal();
+  assert.equal(h.$('#loginModalOpenAuth').href, undefined);
+});
 
 test('identity selection does not attach an older personal login or start before selection', async () => {
   const s = session('one', 'success');

@@ -3,8 +3,8 @@
 Every switch is deliberately boring and reversible:
 
 1. The target auth.json snapshot is decrypted from the DPAPI store.
-2. The current live auth.json is snapshotted back into the store (so the
-   previous account is itself a switch target afterwards).
+2. Refresh the outgoing authorization only if its exact profile is still
+   in the pool. The encrypted rollback backup is independent of membership.
 3. The live auth.json is backed up to an encrypted, timestamped file.
 4. The target bytes are written with a same-directory temp file + os.replace.
 5. The new file is re-read and verified by SHA-256 + member/workspace identity.
@@ -22,6 +22,7 @@ import json
 import os
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -214,9 +215,19 @@ class SwitchManager:
     def current(self) -> dict:
         return read_auth_state(self.auth_path)
 
+    @contextmanager
+    def exclusive_change(self):
+        """Serialize destructive pool changes and manual restarts with switching."""
+        if not self._lock.acquire(blocking=False):
+            raise SwitchError("switch_in_progress", "正在切号或重启桌面端，请等待完成后再操作。")
+        try:
+            yield
+        finally:
+            self._lock.release()
+
     def list_targets(self) -> list[dict]:
         current = self.current()
-        snapshots = self.store.list_auth_snapshots()
+        snapshots = [s for s in self.store.list_auth_snapshots() if s.get("in_pool", True)]
         for snapshot in snapshots:
             snapshot["is_current"] = bool(current.get("logged_in") and same_identity(current, snapshot))
         return snapshots
@@ -234,6 +245,7 @@ class SwitchManager:
             {key: state.get(key) for key in (
                 "email", "name", "plan", "account_id", "user_id", "workspace_name", "expires_at",
             )},
+            existing_only=True,
         )
         return state
 
@@ -283,6 +295,8 @@ class SwitchManager:
                 resolver = getattr(self.store, "resolve_auth_profile", None)
                 profile = resolver(target_ref) if callable(resolver) else None
                 profile = profile if isinstance(profile, dict) else None
+                if profile is not None and not profile.get("in_pool", True):
+                    raise SwitchError("snapshot_not_found", "该账号不在账号池中，请先从垃圾箱恢复或重新添加。")
                 target_bytes = self.store.get_auth_snapshot(target_ref)
             except ValueError as exc:
                 raise SwitchError(getattr(exc, "code", "workspace_required"), str(exc)) from exc
@@ -328,7 +342,7 @@ class SwitchManager:
                 except Exception:
                     resume_context = {"eligible": {}, "error": "snapshot_failed"}
 
-            # Make the outgoing account switchable before touching the live file.
+            # Never re-create a removed account or workspace from the outgoing login.
             if current_email:
                 try:
                     self._snapshot_current()

@@ -120,9 +120,13 @@ class SetupApiTests(unittest.TestCase):
         self.assertFalse(self.setup.startup.status()["enabled"])
 
     def test_exit_requires_the_current_instance_token(self):
+        stopped = threading.Event()
+        self.runtime.stop.side_effect = stopped.set
         self.assertEqual(self.request("/api/app/exit", {"confirm": True})[0], 403)
         self.runtime.stop.assert_not_called()
         self.assertEqual(self.request("/api/app/exit", {"confirm": True}, {"X-Cs-Instance": self.runtime.token})[0], 200)
+        # The server flushes its response before asking the tray to stop.
+        self.assertTrue(stopped.wait(2))
         self.runtime.stop.assert_called_once()
 
     def local_auth(self):

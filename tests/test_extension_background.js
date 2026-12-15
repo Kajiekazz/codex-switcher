@@ -13,7 +13,7 @@ const quota = (id = 'a', extra = {}) => ({ ok: true, profile_id: 'profile_' + id
   fetched_at: '2026-11-07T16:00:00Z', primary_window: { used_percent: 20 },
   secondary_window: { used_percent: 30 }, ...extra });
 
-function harness(seed = {}) {
+function harness(seed = {}, responsive = false) {
   const stored = { ...seed }, calls = [], timers = new Map(), titles = [], notifications = [], messages = [], tabs = [];
   let notificationClick;
   let timerId = 0;
@@ -25,7 +25,7 @@ function harness(seed = {}) {
     // badge refresh/coalescing behavior after a service has been selected.
     importScripts() {},
     CodexLocalService: { fetch: (path, options) => context.fetch('http://127.0.0.1:8787' + path, options),
-      connectionFailed() {},
+      connectionFailed() {}, isResponsive: async () => responsive,
       resolve: async () => stored.cs_service_discovered_url || 'http://127.0.0.1:8787' },
     setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { fn, ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
@@ -169,6 +169,20 @@ test('legacy identity fallback requires both workspace and user/email', async ()
     const snapshot = await pending;
     assert.equal(snapshot.quota_ok, workspace === 'workspace-a');
   }
+});
+
+test('a responsive service with stalled status shows unknown identity instead of guessing from quota', async () => {
+  const h = harness({}, true);
+  const pending = h.refresh();
+  h.reject('/api/status', 'fixture slow status');
+  h.resolve('/api/quota', { quota: quota() });
+  const snapshot = await pending;
+  assert.equal(snapshot.online, true);
+  assert.equal(snapshot.status_unavailable, true);
+  assert.equal(snapshot.quota_ok, false);
+  assert.equal(h.stored.cs_quota_sample, undefined);
+  assert.match(h.titles.at(-1), /服务在线.*暂未刷新/);
+  assert.equal(h.notifications.length, 0);
 });
 
 test('status failure remains offline even when the quota request succeeds', async () => {

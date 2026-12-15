@@ -96,6 +96,7 @@ class AutoResumeSwitchTests(AutoResumeEnv):
             GoalResumeService(
                 session_factory=lambda: session,
                 goals_provider=lambda: list(goals),
+                execution_provider=lambda ids: {},  # Never consult the user's live turn history.
                 history_path=self.root / "goal-resume-history.jsonl",
                 sessions_provider=lambda **kwargs: {
                     "total": 0,

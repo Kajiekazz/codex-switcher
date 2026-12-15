@@ -971,6 +971,7 @@ class AutoSwitchSwitchIntegrationTests(unittest.TestCase):
             b_bytes = _make_auth(root / "b.json", "b@example.com", "acct-b")
             store = AccountStore(root / "accounts.sqlite3")
             try:
+                store.upsert({"email": "b@example.com"})
                 store.save_auth_snapshot(
                     "b@example.com",
                     b_bytes,

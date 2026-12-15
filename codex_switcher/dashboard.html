@@ -455,7 +455,13 @@
   .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
   .modal-head h3 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
   #credentialsDialog { width: min(520px, calc(100% - 32px)); color: var(--fg); }
-  #credentialsDialog::backdrop { background: rgba(0, 0, 0, .35); backdrop-filter: blur(4px); }
+  #trashDialog { width: min(630px, calc(100% - 32px)); color: var(--fg); }
+  #trashDialog .snapshot-row { flex-wrap: wrap; padding-left: 0; }
+  #trashDialog .row-main { flex-basis: 230px; }
+  #trashDialog .row-sub, #trashDialog .row-title { white-space: normal; overflow-wrap: anywhere; }
+  #trashDialog .row-actions { margin-left: auto; }
+  #trashDialog > .hint { margin: 0 0 16px; }
+  #trashDialog::backdrop, #credentialsDialog::backdrop { background: rgba(0, 0, 0, .35); backdrop-filter: blur(4px); }
   .credential-fields { margin: 0; }
   .credential-fields dt { font-size: 11px; color: var(--muted-fg); margin-bottom: 6px; }
   .credential-fields dd {
@@ -813,6 +819,7 @@
       <div class="row-actions">
         <span class="sub" id="poolSummary"></span>
         <button id="poolQuotaBtn" class="btn small ghost" type="button" title="立即刷新每个账号的额度（跳过缓存）">刷新额度</button>
+        <button id="trashBtn" class="btn small ghost" type="button">垃圾箱<span id="trashCount"></span></button>
         <button id="addAccountBtn" class="btn small" type="button">＋ 添加账号</button>
       </div>
     </div>
@@ -848,7 +855,7 @@
         <button id="desktopRestartBtn" class="btn small ghost" type="button">立即重启桌面端</button>
         <span id="desktopHint" class="sub">桌面端：读取中…</span>
       </div>
-      <div id="switchMsg" class="msg"></div>
+      <div id="switchMsg" class="msg" role="status" aria-live="polite"></div>
     </section>
 
     <section class="card" id="sms">
@@ -994,6 +1001,19 @@
   </div>
 </div>
 
+<dialog id="trashDialog" class="modal" aria-labelledby="trashTitle" aria-describedby="trashInfo">
+  <div class="modal-head">
+    <h3 id="trashTitle">垃圾箱</h3>
+    <div class="row-actions">
+      <button id="trashRefresh" class="btn ghost small" type="button">刷新</button>
+      <button id="trashClose" class="btn ghost small" type="button" autofocus>关闭</button>
+    </div>
+  </div>
+  <p id="trashInfo" class="hint">这里的账号和工作区不会参与切号。记录保存在本机，直到你恢复或彻底删除。</p>
+  <div id="trashList" class="list"></div>
+  <div id="trashNotice" class="msg" role="status" aria-live="polite"></div>
+</dialog>
+
 <dialog id="credentialsDialog" class="modal" aria-labelledby="credentialsTitle">
   <div class="modal-head">
     <h3 id="credentialsTitle">账号凭证</h3>
@@ -1024,7 +1044,7 @@
     <p class="hint">登录成功后账号才可切换。关闭此窗口后任务继续运行。</p>
     <div class="field" id="loginIdentityField"><label for="loginIdentity">本次登录身份</label><select id="loginIdentity"><option value="personal">普通账号（设备码授权）</option><option value="team">Team / Business（浏览器授权）</option></select></div>
     <div id="loginBatchList" class="login-history" hidden></div>
-    <div id="loginModalStatus" class="hint"></div>
+    <div id="loginModalStatus" class="hint" role="status" aria-live="polite"></div>
     <div id="loginModalCode" class="code"></div>
     <div id="loginModalUrl" class="hint mono"></div>
     <div id="loginVerification" hidden>
@@ -1049,6 +1069,7 @@
     <div class="modal-actions">
       <button id="loginModalCancel" class="btn danger" type="button" style="display:none">取消登录</button>
       <button id="loginModalManual" class="btn ghost" type="button" style="display:none">手动接管</button>
+      <button id="loginSystemBrowser" class="btn ghost" type="button" hidden title="本次直接在系统浏览器完成官方授权，不使用保存的密码和 2FA 密钥。">系统浏览器授权 ↗</button>
       <button id="loginModalRetry" class="btn primary" type="button" style="display:none">重试登录</button>
     </div>
   </div>
@@ -1208,8 +1229,8 @@
       pendingReads.clear();
       readGeneration++;
     }
-    const controller = method === "GET" ? new AbortController() : null;
     const requestOptions = { ...options };
+    const controller = method === "GET" || requestOptions.timeoutMs ? new AbortController() : null;
     const timeoutMs = requestOptions.timeoutMs || 12000;
     delete requestOptions.timeoutMs;
     const signal = options && options.signal;
@@ -1225,7 +1246,9 @@
     const network = (async () => {
       const res = await fetch(path, requestOptions);
       let data = {};
-      try { data = await res.json(); } catch (_) {}
+      try { data = await res.json(); } catch (_) {
+        if (res.ok) throw new Error("本地服务返回的数据不完整");
+      }
       if (!res.ok) {
         const err = new Error(data.message || ("HTTP " + res.status));
         err.data = data;
@@ -1233,8 +1256,8 @@
       }
       return data;
     })();
-    // Bound the entire GET, including a response body that never finishes.
-    // Mutations deliberately have no client timeout: their outcome could be unknown.
+    // Include response bodies in the deadline. Writes only opt in when their
+    // callers can reconcile an unknown outcome without repeating the request.
     const request = controller ? Promise.race([network, new Promise((_, reject) => {
       timer = setTimeout(() => {
         reject(new Error("请求超时，请稍后重试"));
@@ -1344,8 +1367,8 @@
 
   function setConn(ok) {
     const badge = $("#connBadge");
-    badge.className = "pill " + (ok ? "ok" : "bad");
-    $("#connText").textContent = ok ? "本地服务在线" : "本地服务离线";
+    badge.className = "pill " + (ok ? "ok" : ok === null ? "warn" : "bad");
+    $("#connText").textContent = ok ? "本地服务在线" : ok === null ? "正在确认连接" : "暂时连不上本地服务";
   }
 
   function formatDate(value) {
@@ -1810,7 +1833,7 @@
         const actions = el("div", undefined, "row-actions");
         const target = el("button", isCurrentProfile(profile) ? "当前工作区" : "设为目标", "btn small");
         target.disabled = isCurrentProfile(profile);
-        target.addEventListener("click", () => { $("#switchTarget").value = profileRef(profile); updateSwitchButton(); $("#switch").scrollIntoView({ behavior: "smooth" }); });
+        target.addEventListener("click", () => { $("#switchTarget").value = profileRef(profile); $("#switchConfirm").checked = false; updateSwitchButton(); $("#switch").scrollIntoView({ behavior: "smooth" }); });
         actions.appendChild(target);
         const reset = el("button", "用券", "btn small");
         reset.disabled = count === 0;
@@ -1890,6 +1913,7 @@
         const option = Array.prototype.find.call(select.options, (item) => item.value === targetRef && !item.disabled);
         if (option) {
           select.value = targetRef;
+          $("#switchConfirm").checked = false;
           updateSwitchButton();
           $("#switch").scrollIntoView({ behavior: "smooth", block: "start" });
         } else {
@@ -1970,10 +1994,14 @@
   }
 
   async function changeWorkspace(profile, action, values = {}) {
-    if (action === "delete" && !window.confirm("移除 " + workspaceLabel(profile) + " 已保存的授权？邮箱资料、其他工作区和 Codex 原会话会保留。")) return;
+    if (action === "delete" && !window.confirm("将 " + workspaceLabel(profile) + " 移入垃圾箱？邮箱资料、其他工作区和 Codex 原会话会保留。")) return;
     try {
-      await api("/api/profiles/" + action, { method: "POST", body: JSON.stringify({ confirm: true, profile_id: profile.profile_id, ...values }) });
-      await refresh(); await refreshSnapshots(); await refreshPoolQuotas(true);
+      const data = await api("/api/profiles/" + action, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: true, profile_id: profile.profile_id, ...values }),
+      });
+      if (action === "delete") await movedToTrash(data, profile, profile);
+      else await refreshPoolViews();
     } catch (err) { $("#poolNotice").className = "msg bad"; $("#poolNotice").textContent = err.message; }
   }
 
@@ -2024,11 +2052,14 @@
     const candidates = (accounts || []).flatMap(account => (account.profiles || []).length ? account.profiles.map(p => ({ ...account, ...p, disabled: account.disabled || p.disabled })) : [account]);
     const usable = candidates.filter(
       (account) =>
+        account.in_pool !== false &&
+        account.has_auth_snapshot !== false &&
+        !account.identity_error &&
         !account.disabled &&
         !isCurrentProfile(account)
     );
     if (!usable.length) {
-      node.textContent = "自动切号：账号池里没有其它可用账号（当前账号、停用账号不参与）";
+      node.textContent = "自动切号：暂无可用的其他已授权账号";
       return;
     }
     // Percentages from different plans/window shapes have different denominators.
@@ -2062,7 +2093,7 @@
       });
     if (!ranked.length) {
       node.textContent =
-        "自动切号：现在没有有额度的账号（全部用尽/冷却中），等额度重置后自动恢复";
+        "自动切号：候选账号额度已用尽，等待额度恢复";
       return;
     }
     const names = ranked.slice(0, 5).map((item, index) => {
@@ -2307,6 +2338,8 @@
   }
 
   function closeAccountModal() {
+    $("#acctPassword").value = "";
+    $("#acctTotp").value = "";
     $("#accountModal").classList.remove("open");
     $("#accountModal").setAttribute("aria-hidden", "true");
   }
@@ -2352,38 +2385,154 @@
     }
   }
 
-  async function deleteAccount(account) {
-    const email = typeof account === "string" ? account : account.email;
-    const label = (account && account.email_masked) || email;
-    if (!window.confirm(
-      "从账号池删除 " + label + "？\n\n会删除该账号的登录资料、已保存授权和额度记录。" +
-      "\n当前 Codex 登录保持不变。"
-    )) return;
-    const notice = $("#poolNotice");
-    try {
-      const data = await api("/api/accounts/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email, confirm: true }),
-      });
-      closeAccountModal();
-      notice.className = "msg ok";
-      notice.textContent = "已删除 " + label +
-        (data.warning ? "\n" + data.warning : "");
-      trendFetchedAt = 0;
-      await refresh();
-    } catch (err) {
-      notice.className = "msg bad";
-      notice.textContent = "删除失败：" + err.message;
+  let trashRevision = 0;
+  let trashBusy = false;
+
+  function trashName(item) {
+    const email = item.email_masked || item.email;
+    if (item.kind !== "profile") return email;
+    return email + " · " + (item.workspace_name || planLabel(item.plan) || "工作区");
+  }
+
+  function renderTrash(items) {
+    const wrap = $("#trashList");
+    wrap.textContent = "";
+    $("#trashCount").textContent = items.length ? " (" + items.length + ")" : "";
+    if (!items.length) {
+      wrap.appendChild(empty("垃圾箱是空的", "移除的账号和工作区会保留在这里。"));
+      return;
+    }
+    for (const item of items) {
+      const row = el("div", undefined, "snapshot-row");
+      const main = el("div", undefined, "row-main");
+      const title = el("div", trashName(item), "row-title");
+      title.title = item.email;
+      main.appendChild(title);
+      const kind = item.kind === "profile" ? "工作区" : item.kind === "legacy" ? "历史授权" : "账号";
+      const time = (item.kind === "legacy" ? "整理于 " : "移入于 ") + formatDate(item.deleted_at);
+      const detail = item.kind === "profile" ? "" : " · " + item.profile_count + " 个工作区";
+      main.appendChild(el("div", kind + detail + " · " + time, "row-sub"));
+      if (item.kind === "legacy") {
+        main.appendChild(el("div", "旧版遗留的授权，不含密码和 2FA 密钥。", "hint"));
+      }
+      row.appendChild(main);
+      const actions = el("div", undefined, "row-actions");
+      for (const [action, label] of [["restore", "恢复"], ["purge", "彻底删除"]]) {
+        const button = el("button", label, "btn small " + (action === "restore" ? "" : "danger"));
+        button.type = "button";
+        button.setAttribute("aria-label", label + " " + trashName(item));
+        button.addEventListener("click", () => changeTrash(item, action));
+        actions.appendChild(button);
+      }
+      row.appendChild(actions);
+      wrap.appendChild(row);
     }
   }
 
+  async function loadTrash(message = "") {
+    const revision = ++trashRevision;
+    const dialog = $("#trashDialog");
+    moduleNotice("#trashNotice", message || "正在读取垃圾箱…");
+    try {
+      const data = await api("/api/accounts/trash");
+      if (revision !== trashRevision || !dialog.open) return;
+      renderTrash(data.items || []);
+      moduleNotice("#trashNotice", message);
+    } catch (err) {
+      if (revision !== trashRevision || !dialog.open) return;
+      moduleNotice("#trashNotice", (message ? message + "\n" : "") + "列表更新失败，" + err.message, true);
+    }
+  }
+
+  async function openTrash() {
+    const dialog = $("#trashDialog");
+    $("#trashList").textContent = "";
+    if (!dialog.open) dialog.showModal();
+    await loadTrash();
+  }
+
+  function refreshPoolViews() {
+    // Drop reads started while the write was in flight, including old switch targets.
+    pendingReads.clear();
+    readGeneration++;
+    trendFetchedAt = 0;
+    return Promise.allSettled([refreshStatus(), refreshAccounts(), refreshSnapshots(), refreshPoolQuotas(), refreshTrend()]);
+  }
+
+  async function changeTrash(item, action) {
+    if (trashBusy) return;
+    const label = trashName(item);
+    const dialog = $("#trashDialog");
+    const notice = dialog.open ? "#trashNotice" : "#poolNotice";
+    if (action === "purge" && !window.confirm("彻底删除 " + label + "？\n\n此记录将无法从垃圾箱恢复。当前 Codex 登录和独立备份会保留。")) return;
+    trashBusy = true;
+    $("#trashList").inert = true;
+    moduleNotice(notice, action === "restore" ? "正在恢复…" : "正在彻底删除…");
+    try {
+      const data = await api("/api/accounts/trash/" + action, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trash_id: item.trash_id, confirm: true }),
+      });
+      const message = (action === "restore" ? "已恢复 " : "已彻底删除 ") + label;
+      $("#trashCount").textContent = data.trash_count ? " (" + data.trash_count + ")" : "";
+      moduleNotice("#poolNotice", message);
+      if (action === "restore") refreshPoolViews();
+      if (dialog.open) await loadTrash(message);
+    } catch (err) {
+      const message = "操作失败，" + err.message;
+      if (dialog.open && err.data && err.data.error === "trash_not_found") await loadTrash(message);
+      else moduleNotice(dialog.open ? "#trashNotice" : "#poolNotice", message, true);
+    } finally {
+      trashBusy = false;
+      $("#trashList").inert = false;
+    }
+  }
+
+  function movedToTrash(data, account, profile = null) {
+    const email = account.email.toLowerCase();
+    const removed = p => profile ? p.profile_id === profile.profile_id : (p.email || "").toLowerCase() === email;
+    lastAccounts = lastAccounts.filter(a => profile || a.email.toLowerCase() !== email).map(a => {
+      if (!profile || a.email.toLowerCase() !== email) return a;
+      const profiles = (a.profiles || []).filter(p => !removed(p));
+      return { ...a, profiles, profile_count: profiles.length, has_auth_snapshot: !!profiles.length };
+    });
+    for (const snapshot of snapshots.filter(removed)) delete poolQuotas[profileRef(snapshot).toLowerCase()];
+    delete poolQuotas[email];
+    renderSwitch({ snapshots: snapshots.filter(p => !removed(p)) });
+    renderAccounts(lastAccounts);
+    renderSwitchOrder(lastAccounts);
+    const item = { ...account, ...(profile || {}), kind: profile ? "profile" : "account", trash_id: data.deleted.trash_id };
+    const notice = $("#poolNotice");
+    notice.className = "msg ok";
+    notice.textContent = "已将 " + trashName(item) + " 移入垃圾箱。";
+    const undo = el("button", "撤销", "btn small ghost");
+    undo.type = "button";
+    undo.addEventListener("click", () => changeTrash(item, "restore"));
+    notice.appendChild(undo);
+    if (data.warning) notice.appendChild(el("div", data.warning, "hint"));
+    return refreshPoolViews();
+  }
+
+  async function deleteAccount(account) {
+    if (typeof account === "string") account = { email: account };
+    if (!window.confirm("将 " + (account.email_masked || account.email) + " 移入垃圾箱？\n\n账号资料、全部工作区和额度记录可从垃圾箱恢复。当前 Codex 登录保持不变。")) return;
+    try {
+      const data = await api("/api/accounts/delete", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: account.email, confirm: true }),
+      });
+      closeAccountModal();
+      await movedToTrash(data, account);
+    } catch (err) {
+      moduleNotice($("#accountModal").classList.contains("open") ? "#acctMsg" : "#poolNotice", "移除失败，" + err.message, true);
+    }
+  }
 
   function renderSnapshots(list) {
     const wrap = $("#snapshotsWrap");
     wrap.textContent = "";
     if (!list || !list.length) {
-      wrap.appendChild(empty("还没有可切换的已授权账号", "先在账号池完成登录；首次切换时也会自动保存当前账号的授权。"));
+      wrap.appendChild(empty("还没有可切换的已授权账号", "先在账号池完成登录，或从垃圾箱恢复已移除的账号。"));
       return;
     }
     list.forEach((snapshot) => {
@@ -2423,10 +2572,13 @@
     const button = $("#switchBtn");
     const target = $("#switchTarget").value;
     const confirmed = $("#switchConfirm").checked;
-    button.disabled = !target || !confirmed;
+    const changing = $("#desktopRestartBtn").disabled;
+    button.disabled = !target || !confirmed || changing;
     const hint = $("#switchGateHint");
     if (hint) {
-      if (!target) {
+      if (changing) {
+        hint.textContent = "正在处理上一次操作，请稍候。";
+      } else if (!target) {
         hint.textContent = "请先在上方选择目标账号。";
       } else if (!confirmed) {
         hint.textContent = "请勾选「我已确认目标账号」。";
@@ -2439,7 +2591,7 @@
 
   function renderSwitch(data) {
     switchState = (data && data.switching) || switchState;
-    snapshots = (data && data.snapshots) || [];
+    snapshots = ((data && data.snapshots) || []).filter(s => s.in_pool !== false);
 
     const select = $("#switchTarget");
     const previous = select.value;
@@ -2457,6 +2609,8 @@
     });
     if (Array.prototype.some.call(select.options, (option) => option.value === previous && !option.disabled)) {
       select.value = previous;
+    } else if (previous) {
+      $("#switchConfirm").checked = false;
     }
 
     renderSnapshots(snapshots);
@@ -2469,14 +2623,7 @@
     pageBadge.textContent = "手动切号可用";
     pageBadge.title = "选择目标账号并确认即可切换";
 
-    const msg = $("#switchMsg");
-    if (!snapshots.length) {
-      msg.className = "msg";
-      msg.textContent = "还没有可切换的已授权账号，请先登录。";
-    } else {
-      msg.className = "msg";
-      msg.textContent = "";
-    }
+    // Snapshot polling must not erase a pending action or the last result.
     updateSwitchButton();
   }
 
@@ -2534,6 +2681,8 @@
   }
 
   async function restartDesktop() {
+    const button = $("#desktopRestartBtn");
+    if (button.disabled) return;
     const msg = $("#switchMsg");
     if (!window.confirm(
       "立即重启 ChatGPT 桌面端？\n\n会中断所有正在运行的会话和工具命令，" +
@@ -2541,25 +2690,37 @@
     )) return;
     msg.className = "msg";
     msg.textContent = "正在重启桌面端…";
+    button.disabled = true;
+    updateSwitchButton();
+    const progress = setTimeout(() => {
+      msg.textContent = "正在等待桌面端重新启动，其他页面功能仍可使用。请勿重复操作。";
+    }, 5000);
     try {
       const data = await api("/api/desktop/restart", {
-        method: "POST",
+        method: "POST", timeoutMs: 75000,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ confirm: true }),
       });
-      const desktop = data.desktop || {};
+      if (typeof data.desktop?.ok !== "boolean") throw new Error("未收到重启结果");
+      const desktop = data.desktop;
       msg.className = desktop.ok ? "msg ok" : "msg bad";
       msg.textContent = (desktop.message || (desktop.ok ? "桌面端已重启" : "桌面端重启失败")) +
         (desktop.pids && desktop.pids.length ? "\nPID：" + desktop.pids.join(", ") : "") +
         (desktop.error ? "\n" + desktop.error : "");
-      await refreshDesktop(true);
     } catch (err) {
       msg.className = "msg bad";
-      msg.textContent = "重启桌面端失败：" + err.message;
+      msg.textContent = err.data ? err.message : "暂时无法确认重启结果，请先查看桌面端状态。";
+    } finally {
+      clearTimeout(progress);
+      button.disabled = false;
+      updateSwitchButton();
+      refreshDesktop(true);
     }
   }
 
   async function switchAccount() {
+    const button = $("#desktopRestartBtn");
+    if (button.disabled) return;
     const email = $("#switchTarget").value;
     const msg = $("#switchMsg");
     if (!email) {
@@ -2581,9 +2742,14 @@
     }
     msg.className = "msg";
     msg.textContent = "切换中…";
+    button.disabled = true;
+    updateSwitchButton();
+    const progress = setTimeout(() => {
+      msg.textContent = "正在等待切号结果，其他页面功能仍可使用。请勿重复操作。";
+    }, 5000);
     try {
       const data = await api("/api/switch", {
-        method: "POST",
+        method: "POST", timeoutMs: 120000,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           profile_id: email.startsWith("profile_") ? email : undefined,
@@ -2592,7 +2758,8 @@
           restart_desktop: $("#switchRestart").checked,
         }),
       });
-      const result = data.switch || {};
+      if (!data.switch?.target_email) throw new Error("未收到切号结果");
+      const result = data.switch;
       const desktop = result.desktop_restart;
       let desktopText = "";
       if (desktop) {
@@ -2610,14 +2777,23 @@
         "已切换：" + (result.previous_email || "—") + " → " + result.target_email +
         (result.warning ? "\n" + result.warning : "") +
         desktopText + "\n" + autoResumeSummary(result.auto_resume);
-      $("#switchConfirm").checked = false;
-      trendFetchedAt = 0;
-      await refresh();
-      await refreshDesktop(true);
     } catch (err) {
       msg.className = "msg bad";
-      msg.textContent = "切换失败：" + err.message +
-        (err.data && err.data.detail ? "\n" + err.data.detail : "");
+      msg.textContent = err.data
+        ? "切换失败：" + err.message + (err.data.detail ? "\n" + err.data.detail : "")
+        : "暂时无法确认切号结果。请先核对当前账号和桌面端状态，勿重复切换。";
+    } finally {
+      clearTimeout(progress);
+      $("#switchConfirm").checked = false;
+      button.disabled = false;
+      updateSwitchButton();
+      // A dropped response may still mean the change completed. Read again,
+      // ignoring any slow polls that began while the write was in flight.
+      pendingReads.clear();
+      readGeneration++;
+      trendFetchedAt = 0;
+      refresh();
+      refreshDesktop(true);
     }
   }
 
@@ -2670,12 +2846,13 @@
     loginQueued = queued || null;
     const phases = {
       queued: "等待登录", generating_device_code: "生成设备登录码", signing_in: "登录账号",
-      waiting_for_callback: "等待浏览器回调", starting_browser_auth: "准备浏览器授权", waiting_for_oauth: "等待浏览器授权通道",
+      authorizing_workspace: "授权工作区", waiting_for_callback: "等待浏览器回调", starting_browser_auth: "准备浏览器授权", waiting_for_oauth: "等待浏览器授权通道",
       waiting_for_callback_slot: "等待登录通道释放",
       waiting_for_sms: "等待短信验证", authorizing_device: "授权设备",
       saving_credentials: "校验并保存登录凭据", retrying: "等待重试", ready: "账号可用",
       preparing_browser: "准备登录组件", configuring_totp: "配置 TOTP", manual_verification: "请在浏览器继续",
     };
+    $("#loginSystemBrowser").hidden = isTotp || !!queued || !session || !["failed", "cancelled", "success"].includes(session.status);
     if (queued || (session && session.status === "queued")) {
       statusEl.textContent = "排队等待登录" + (queued && queued.position ? " · 第 " + queued.position + " 位" : "") + "；新号首次登录依次进行。";
       codeEl.textContent = "";
@@ -2687,11 +2864,13 @@
     }
     if (!session) return;
     $("#loginModalOpenAuth").hidden = isTotp || session.driver !== "manual" || !["waiting_for_browser", "waiting_for_input"].includes(session.status);
+    const browserSteps = { email: "邮箱", password: "密码", verification: "验证码", external: "浏览器确认" };
+    const step = browserSteps[session.browser_step] || phases[session.phase];
     statusEl.textContent = (loginBatchEmails.length ? session.email + " · " : "") + (LOGIN_LABELS[session.status] || session.status) +
-      (phases[session.phase] ? " · " + phases[session.phase] : "") +
+      (step ? " · " + step : "") +
       (session.message ? " · " + session.message : "");
     codeEl.textContent = session.device_code ? "设备码 " + session.device_code : "";
-    urlEl.textContent = session.verification_url || "";
+    urlEl.textContent = session.login_method === "browser" ? "" : (session.verification_url || "");
     if (session.verification_url && /^https:\/\//.test(session.verification_url)) $("#loginModalOpenAuth").href = session.verification_url;
     const active = ["starting", "waiting_for_browser", "waiting_for_cli", "waiting_for_input"].includes(session.status);
     cancel.style.display = active ? "" : "none";
@@ -2740,6 +2919,7 @@
     $("#loginTotpSecret").value = "";
     $("#loginModalManual").style.display = "none";
     $("#loginModalStatus").textContent = "读取登录进度…";
+    $("#loginSystemBrowser").hidden = !loginSelectingIdentity || loginPurpose !== "login";
     $("#loginModalCode").textContent = "";
     $("#loginModalUrl").textContent = "";
     $("#loginModalMsg").className = "msg";
@@ -2751,7 +2931,7 @@
     $("#loginModal").setAttribute("aria-hidden", "false");
     renderLoginHistory(email);
     if (loginSelectingIdentity) {
-      $("#loginModalStatus").textContent = "选择本次登录身份后开始授权。验证码或 SSO 可在浏览器中手动完成。";
+      $("#loginModalStatus").textContent = "按所选身份开始登录。若登录页有变化，可直接在系统浏览器完成官方授权。";
       $("#loginModalRetry").textContent = "开始登录";
       $("#loginModalRetry").style.display = "";
       return;
@@ -2845,13 +3025,18 @@
     loginChallenge = null;
     $("#loginVerificationCode").value = "";
     $("#loginVerification").hidden = true;
+    $("#loginTotpSecret").value = "";
+    $("#loginModalCode").textContent = "";
+    $("#loginModalUrl").textContent = "";
+    $("#loginModalOpenAuth").removeAttribute("href");
     loginViewSequence++;
     $("#loginModal").classList.remove("open");
     $("#loginModal").setAttribute("aria-hidden", "true");
   }
 
-  async function startLoginFor(email) {
+  async function startLoginFor(email, systemBrowser = false) {
     loginSelectingIdentity = false;
+    $("#loginSystemBrowser").hidden = true;
     const sequence = ++loginViewSequence;
     loginFinishedSessionId = null;
     const msg = $("#loginModalMsg");
@@ -2865,6 +3050,7 @@
       const data = await api(loginPurpose === "totp_setup" ? "/api/accounts/totp/setup" : "/api/accounts/login", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify(loginPurpose === "totp_setup" ? { email, confirm: true } : { email,
+          system_browser: systemBrowser || undefined,
           identity_type: $("#loginIdentity").value || "personal", profile_id: loginProfileId || undefined }),
       });
       if (sequence !== loginViewSequence) return;
@@ -2877,6 +3063,7 @@
       msg.className = "msg bad";
       msg.textContent = err.message;
       $("#loginModalRetry").style.display = "";
+      $("#loginSystemBrowser").hidden = loginPurpose !== "login";
     }
   }
 
@@ -2895,6 +3082,7 @@
       if (!loginSessionId) {
         const session = (data.sessions || []).find(item => item.email.toLowerCase() === loginModalEmail.toLowerCase() && (item.purpose || "login") === loginPurpose && (!loginProfileId || item.profile_id === loginProfileId));
         if (!session) {
+          $("#loginSystemBrowser").hidden = loginPurpose !== "login";
           $("#loginModalStatus").textContent = loginPurpose === "totp_setup" ? "推荐开启 TOTP，可自动配置，也可手动设置后填写密钥。" : "尚无登录任务";
           $("#loginModalRetry").textContent = loginPurpose === "totp_setup" ? "一键开启并保存" : "开始登录";
           $("#loginModalRetry").style.display = "";
@@ -4977,12 +5165,15 @@
 
   async function refreshStatus() {
     return refreshView("status", async valid => {
+      let received = false;
       try {
         const status = await api("/api/status");
+        if (!status?.auth || typeof status.auth !== "object") throw new Error("本地状态不完整");
+        received = true;
         if (!valid()) return;
         setConn(true);
         moduleNotice("#statusNotice", "");
-        $("#version").textContent = "v" + status.version;
+        if (status.version) $("#version").textContent = "v" + status.version;
         const previousIdentity = currentIdentity();
         const first = !authLoaded;
         renderAuth(status.auth);
@@ -5012,8 +5203,24 @@
         }
       } catch (err) {
         if (!valid()) return;
-        setConn(false);
-        moduleNotice("#statusNotice", "本地状态更新失败，已有数据保留：" + err.message, true);
+        if (received) {
+          moduleNotice("#statusNotice", "状态显示异常，已保留上次数据。" + err.message, true);
+          return;
+        }
+        setConn(null);
+        try {
+          const live = await api("/api/health?quick=1", { timeoutMs: 2500 });
+          if (!valid()) return;
+          if (!live.ok || live.service !== "codex-switcher") throw new Error("服务未就绪");
+          setConn(true);
+          moduleNotice("#statusNotice", live.desktop_restarting
+            ? "桌面端正在重启，已保留上次数据。"
+            : "本地服务在线，状态暂未刷新。已保留上次数据，稍后自动重试。");
+        } catch (_) {
+          if (!valid()) return;
+          setConn(false);
+          moduleNotice("#statusNotice", "暂时连不上本地服务，正在自动重试。若持续无响应，请从托盘重新打开管理页。", true);
+        }
       }
     });
   }
@@ -5024,6 +5231,7 @@
         const list = await api("/api/accounts");
         if (!valid()) return;
         lastAccounts = list.accounts || [];
+        $("#trashCount").textContent = list.trash_count ? " (" + list.trash_count + ")" : "";
         if (list.login_concurrency) loginConcurrency = list.login_concurrency;
         renderAccounts(lastAccounts);
         safeCall(renderSwitchOrder, lastAccounts);
@@ -5794,6 +6002,7 @@
   $("#loginModalClose").addEventListener("click", closeLoginModal);
   $("#loginModalCancel").addEventListener("click", cancelLogin);
   $("#loginModalRetry").addEventListener("click", () => startLoginFor(loginModalEmail));
+  $("#loginSystemBrowser").addEventListener("click", () => startLoginFor(loginModalEmail, true));
   $("#loginModalManual").addEventListener("click", takeOverLogin);
   $("#loginVerificationSubmit").addEventListener("click", submitLoginCode);
   $("#loginVerificationCode").addEventListener("keydown", (event) => { if (event.key === "Enter") submitLoginCode(); });
@@ -5831,7 +6040,10 @@
   $("#settingsModal").addEventListener("click", (event) => {
     if (event.target === $("#settingsModal")) closeSettings();
   });
-  $("#switchTarget").addEventListener("change", updateSwitchButton);
+  $("#switchTarget").addEventListener("change", () => {
+    $("#switchConfirm").checked = false;
+    updateSwitchButton();
+  });
   $("#switchConfirm").addEventListener("change", updateSwitchButton);
   $("#switchBtn").addEventListener("click", switchAccount);
   $("#toggleAutoSwitch").addEventListener("change", (event) => toggleAutoSwitching(event.target.checked));
@@ -5880,6 +6092,14 @@
   $("#extStatusBtn").addEventListener("click", () => refreshExtension(true));
   $("#smsCancelBtn").addEventListener("click", () => cancelSms(""));
   $("#modalClose").addEventListener("click", closeAccountModal);
+  $("#trashBtn").addEventListener("click", openTrash);
+  $("#trashClose").addEventListener("click", () => $("#trashDialog").close());
+  $("#trashRefresh").addEventListener("click", () => loadTrash());
+  $("#trashDialog").addEventListener("close", () => {
+    trashRevision++;
+    $("#trashList").textContent = "";
+    moduleNotice("#trashNotice", "");
+  });
   $("#credentialsClose").addEventListener("click", closeCredentialsDialog);
   credentialCopyButtons = Object.fromEntries(Array.from(
     $("#credentialsDialog").querySelectorAll("[data-copy-credential]"), button => [button.dataset.copyCredential, button]
@@ -5901,7 +6121,7 @@
     if (event.target === $("#accountModal")) closeAccountModal();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !$("#credentialsDialog").open) {
+    if (event.key === "Escape" && !$("#credentialsDialog").open && !$("#trashDialog").open) {
       closeLongGoal();
       closeAccountModal();
       closeLoginModal();
@@ -6012,6 +6232,7 @@
   }
   function dashboardVisibilityChanged() {
     if (document.hidden) {
+      if (credentialsRequest) closeCredentialsDialog();
       stopViewPolls();
       stopGoalPoll();
       return;

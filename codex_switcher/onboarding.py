@@ -119,7 +119,7 @@ class Onboarding:
                 return {"email": email, "profile_id": state.get("profile_id"), "result": "unchanged"}
             if existing is None:
                 self.store.upsert({"email": email})
-            profile_id = self.store.save_auth_snapshot(email, raw, state)
+            profile_id = self.store.save_auth_snapshot(email, raw, state, require_account=True)
             return {"email": email, "profile_id": profile_id, "result": "updated" if existing else "inserted"}
 
     def finish(self, action):

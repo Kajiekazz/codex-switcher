@@ -110,6 +110,10 @@ async function paint(snapshot) {
     await setBadge("!", COLORS.off, "Codex Switcher：未连接本地服务，可在侧边栏检查连接设置");
     return;
   }
+  if (snapshot.status_unavailable) {
+    await setBadge("?", COLORS.off, "Codex Switcher：服务在线，当前账号状态暂未刷新");
+    return;
+  }
   if (!snapshot.logged_in) {
     await setBadge("–", COLORS.off, "Codex Switcher：未检测到已登录账号");
     return;
@@ -221,13 +225,14 @@ async function refreshOnce(generation) {
   const quotaRead = apiGet("/api/quota?background=1").then(value => { quotaResult = { value }; }, error => { quotaResult = { error }; });
   await loadQuotaSample();
   const statusResult = await statusRead;
-  if (statusResult.error) {
-    await quotaRead;
+  if (statusResult.error || !statusResult.value?.auth || typeof statusResult.value.auth !== "object") {
+    const [online] = await Promise.all([CodexLocalService.isResponsive(), quotaRead]);
     return publishSnapshot({
       ok: false,
-      online: false,
+      online,
+      status_unavailable: online,
       at: Date.now(),
-      error: statusResult.error.message || "offline",
+      error: online ? "status_unavailable" : "offline",
       logged_in: false,
       quota_ok: false,
       remaining_5h: null,

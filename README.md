@@ -64,7 +64,7 @@ pythonw switcher.pyw
 | [打包与发布](docs/packaging.md) | Windows 安装包、x64 / ARM64 构建与发布流程 |
 | [更新日志](CHANGELOG.md) | 版本变更 |
 
-账号数据保存在本机，凭据使用 Windows 账户加密。存储位置、备份和配置说明见[配置与数据](docs/reference.md)。
+误删账号或工作区后，可在「账号池 → 垃圾箱」恢复。账号数据保存在本机，凭据使用 Windows 账户加密。存储位置、备份和配置说明见[配置与数据](docs/reference.md)。
 
 ## 许可
 

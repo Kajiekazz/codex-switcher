@@ -18,6 +18,7 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 | 方法 | 路径 | 参数或请求体示例 | 返回内容 / 条件 |
 |---|---|---|---|
 | GET | `/api/health` | — | 版本、功能开关、监控状态、额度地址 |
+| GET | `/api/health?quick=1` | — | 只检查进程和 HTTP 服务，返回 `service`、`service_pid`、版本、桌面启动器标记和手动重启状态 `desktop_restarting` |
 | GET | `/api/status` | — | 当前凭据状态、账号池统计、自动切换状态 |
 | GET | `/api/config` | — | 路径、端口、功能开关、CLI 路径 |
 | GET | `/api/settings` | — | 设置分组、字段、值、来源、掩码密钥、重启标记 |
@@ -48,15 +49,20 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 
 | 方法 | 路径 | 参数或请求体示例 | 返回内容 / 条件 |
 |---|---|---|---|
-| GET | `/api/accounts` | — | 账号公开信息、`profiles[]`、`profile_count`、登录状态和并发数 |
-| GET | `/api/snapshots` | — | 当前凭据公共信息、快照列表、切换状态 |
+| GET | `/api/accounts` | — | 账号公开信息、`profiles[]`、`profile_count`、登录状态、并发数和垃圾箱条目数 `trash_count` |
+| GET | `/api/snapshots` | — | 当前登录信息、账号池内的授权列表和切换状态 |
 | POST | `/api/accounts/import` | `{"text":"account@example.com\|your-password"}` | 无需确认；批量新增或更新，返回逐行错误与排队结果 |
 | POST | `/api/accounts/add` | `{"email":"account@example.com","password":"your-password","priority":100}` | 无需确认；可附带 `totp`、`tags`、`note`、`disabled` |
 | POST | `/api/accounts/update` | `{"email":"account@example.com","note":"备用账号","disabled":false}` | 无需确认；更新已有账号的凭据或元数据 |
-| POST | `/api/accounts/delete` | `{"email":"account@example.com","confirm":true}` | 需确认；删除账号、快照、采样，保留当前 `auth.json` |
+| POST | `/api/accounts/delete` | `{"email":"account@example.com","confirm":true}` | 将账号、所有工作区授权和采样移入垃圾箱，保留当前 `auth.json` |
+| GET | `/api/accounts/trash` | — | 本机垃圾箱列表，含 `trash_id`、类型、邮箱、工作区数量和移入时间 |
+| POST | `/api/accounts/trash/restore` | `{"trash_id":"…","confirm":true}` | 恢复指定条目，冲突时返回 409，保留两份记录 |
+| POST | `/api/accounts/trash/purge` | `{"trash_id":"…","confirm":true}` | 彻底删除指定条目，保留当前登录和切号备份 |
 | POST | `/api/profiles/update` | `{"confirm":true,"profile_id":"profile_…","priority":150,"disabled":false}` | 需确认；更新工作区优先级、停用状态，可附带 `workspace_name` |
-| POST | `/api/profiles/delete` | `{"confirm":true,"profile_id":"profile_…"}` | 需确认；仅删除该工作区快照与采样，保留账号资料、其他工作区和当前 `auth.json` |
+| POST | `/api/profiles/delete` | `{"confirm":true,"profile_id":"profile_…"}` | 将该工作区授权和采样移入垃圾箱，保留其他工作区和账号资料 |
 | POST | `/api/accounts/reorder` | `{"emails":["first@example.com","second@example.com"]}` | 无需确认；依次赋值 `priority` 为 100、99…，最低 1 |
+
+移除成功后会返回 `deleted.trash_id`。垃圾箱的 `kind` 可取 `account`、`profile` 和 `legacy`，分别表示完整账号、单个工作区和旧版遗留授权。垃圾箱接口仅接受本机访问，浏览器请求须同源。恢复和彻底删除均需 JSON 请求体，记录已处理时返回 404。正在切号或登录时，移除相关记录会返回 409。
 
 账号查询不返回密码或 TOTP 密钥。`add` 中密码可省略，默认为空；启用自动登录时会尝试排队登录，未保存密码则转为手动授权。`update` 中空密码和空 `totp` 保留原凭据，删除 TOTP 使用 `"clear_totp":true`；空 `tags`、`note` 可清空对应元数据。`totp` 接受 base32 或 `otpauth://`，备注最多保留 200 字。
 
@@ -76,7 +82,7 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 |---|---|---|---|
 | GET | `/api/login/status` | — | 登录开关、驱动、并发数、会话公开信息 |
 | GET | `/api/login/session/<id>` | `<id>` 为返回的会话 ID | 单个登录会话，不存在时 404 |
-| POST | `/api/accounts/login` | `{"email":"account@example.com"}` | 无需确认；加入受并发数限制的登录队列 |
+| POST | `/api/accounts/login` | `{"email":"account@example.com"}` | 本次可选 `system_browser:true`，在系统浏览器完成官方授权。未指定时沿用默认登录方式 |
 | POST | `/api/login/start` | `{"email":"account@example.com"}` | 无需确认；直接创建或复用登录会话 |
 | POST | `/api/login/cancel` | `{"session_id":"session-id"}` | 无需确认；取消会话，不存在时 404 |
 | POST | `/api/login/manual` | `{"confirm":true,"session_id":"session-id"}` | 请求正在运行的自动化任务交由用户接管；任务已结束返回 409 |

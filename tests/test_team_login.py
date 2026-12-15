@@ -50,6 +50,24 @@ class TeamLoginTests(unittest.TestCase):
         browser.assert_not_called()
         self.assertEqual((result.status, result.identity_type, result.login_method), ("success", "personal", "device"))
 
+    def test_system_browser_choice_is_request_scoped_and_does_not_read_passwords(self):
+        manager = self.manager(None)
+        manager.driver_name = "playwright"
+        for identity in ["personal", "team"]:
+            if identity == "team":
+                self.team_fixture()
+            with self.subTest(identity=identity), \
+                    mock.patch.object(self.store, "get_secret", side_effect=AssertionError("no stored credentials")), \
+                    mock.patch.object(ManualDriver, "complete_login", side_effect=fixtures.FakeDriver().complete_login) as manual, \
+                    mock.patch("codex_switcher.login.start_browser_auth", side_effect=self.browser_start):
+                session = self.finish(manager, manager.enqueue("a@example.com", identity_type=identity, system_browser=True))
+                self.assertEqual((session.status, session.login_method, session.driver), ("success", "browser", "manual"))
+                self.assertEqual(manager.driver_name, "playwright")
+                self.assertFalse(_BROWSER_AUTH_LOCK.locked())
+                manual.assert_called_once()
+                self.assertFalse(manual.call_args.kwargs["password"])
+                self.assertFalse(manual.call_args.kwargs["totp"])
+
     def test_team_uses_browser_and_saves_actual_workspace(self):
         self.team_fixture()
         manager = self.manager(lambda session: fixtures.FakeDriver())

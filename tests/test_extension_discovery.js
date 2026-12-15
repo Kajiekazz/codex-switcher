@@ -30,8 +30,8 @@ function harness(seed = {}, endpoints = {}) {
   const client = createClient(options);
   return { client, calls, stored, endpoints, options, setClock: value => { clock = value; },
     changed(address) { listeners.forEach(fn => fn({ cs_service_address: { newValue: address } }, 'local')); },
-    probes: () => calls.filter(call => call.url.endsWith('/api/health')),
-    requests: () => calls.filter(call => !call.url.endsWith('/api/health')) };
+    probes: () => calls.filter(call => call.url.endsWith('/api/health?quick=1')),
+    requests: () => calls.filter(call => !call.url.endsWith('/api/health?quick=1')) };
 }
 
 test('custom address accepts only an explicit numeric IPv4 loopback port', () => {
@@ -69,13 +69,27 @@ test('parallel reads share discovery and healthy polling does not scan again', a
 test('persisted discovered address is checked first after a worker restarts', async () => {
   const h = harness({ cs_service_discovered_url: BASE + '8793' }, { 8793: true });
   assert.equal(await h.client.resolve(), BASE + '8793');
-  assert.deepEqual(h.probes().map(call => call.url), [BASE + '8793/api/health']);
+  assert.deepEqual(h.probes().map(call => call.url), [BASE + '8793/api/health?quick=1']);
+});
+
+test('checking liveness after a timeout retests only the previous endpoint and sends no data', async () => {
+  const h = harness({cs_service_discovered_url: BASE + '8793'}, {8793: true});
+  await h.client.resolve();
+  h.client.connectionFailed();
+  assert.equal(await h.client.isResponsive(), true);
+  h.endpoints[8793] = false;
+  h.endpoints[8787] = true;
+  assert.equal(await h.client.isResponsive(), false);
+  assert.equal(h.probes().length, 3);
+  assert.ok(h.probes().every(c => c.url === BASE + '8793/api/health?quick=1' && c.init.method === 'GET'));
+  assert.equal(h.requests().length, 0);
 });
 
 test('unavailable service scans at most the bounded range and backs off between polls', async () => {
   const h = harness();
   await assert.rejects(h.client.resolve());
   assert.equal(h.probes().length, 11);
+  assert.equal(await h.client.isResponsive(), false);
   await assert.rejects(h.client.resolve());
   assert.equal(h.probes().length, 11);
   h.setClock(5000);

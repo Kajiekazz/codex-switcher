@@ -15,7 +15,7 @@ const quotaSource = extract('  async function refreshQuota(', '  let goalState =
 const poolSource = extract('  function poolQuotaFailure(', '  function poolQuotaLine(') +
   extract('  async function refreshPoolQuotas(', '  async function useResetCredit(');
 const snapshotsSource = extract('  async function refreshSnapshots(', '  function renderDesktop(');
-const desktopSource = extract('  async function refreshDesktop(', '  async function restartDesktop(');
+const desktopSource = extract('  async function refreshDesktop(', '  let loginModalEmail =');
 const trendSource = extract('  async function refreshTrend(', '  function openAccountModal(');
 const pollSource = extract('  function pollDashboard(', '  document.addEventListener("visibilitychange"');
 const defer = () => {
@@ -54,7 +54,8 @@ function harness(route = () => undefined) {
       if (!elements.has(selector)) elements.set(selector, { textContent: '', className: '', title: '' });
       return elements.get(selector);
     },
-    document: { hidden: false },
+    document: { hidden: false }, window: { confirm: () => true },
+    updateSwitchButton() {}, autoResumeSummary() { return ''; },
     currentProfileId: 'profile_a', currentEmail: 'a@example.com', authLoaded: true,
     lastCurrentQuota: null, lastAccounts: [], poolQuotas: {}, lastDesktop: null,
     trendFetchedAt: 0, loginConcurrency: 1,
@@ -142,6 +143,46 @@ test('GET timeout also covers a hanging body; mutations have no client deadline'
   mutation.resolve(response({ ok: true })); assert.equal((await post).ok, true);
 });
 
+test('a truncated status body preserves the current identity and checks independent liveness', async () => {
+  const h = harness(url => {
+    if (url === '/api/status') return Promise.resolve({ok: true, json: async () => { throw new SyntaxError('EOF'); }});
+    if (url === '/api/health?quick=1') return Promise.resolve(response({ok: true, service: 'codex-switcher'}));
+  });
+  await h.ctx.refreshStatus();
+  assert.deepEqual(h.values('connection'), [null, true]);
+  assert.equal(h.ctx.currentEmail, 'a@example.com');
+  assert.deepEqual(h.values('auth'), []);
+});
+
+for (const [action, url, timeout] of [
+  ['restartDesktop', '/api/desktop/restart', 75000],
+  ['switchAccount', '/api/switch', 120000],
+]) {
+  test(action + ' prevents duplicate clicks and reconciles a stalled response without replay', async () => {
+    const h = harness(path => path === url ? Promise.resolve({ok: true, json: () => new Promise(() => {})}) : undefined);
+    const button = h.ctx.$('#desktopRestartBtn');
+    Object.assign(h.ctx.$('#switchTarget'), {value: 'profile_b', selectedOptions: [{text: 'fixture B'}]});
+    h.ctx.$('#switchConfirm').checked = true;
+    const request = h.ctx[action]();
+    assert.equal(button.disabled, true);
+    await h.ctx[action]();
+    await h.fire(5000);
+    assert.match(h.notice('#switchMsg'), /请勿重复操作/);
+    await h.fire(timeout);
+    await request;
+    await flush();
+    assert.equal(button.disabled, false);
+    assert.match(h.notice('#switchMsg'), /暂时无法确认/);
+    assert.equal(h.calls.filter(c => c.url === url).length, 1);
+    assert.equal(h.calls.find(c => c.url === url).options.signal.aborted, true);
+    assert.ok(h.calls.some(c => c.url.startsWith('/api/desktop/status')));
+    if (action === 'switchAccount') {
+      assert.equal(h.ctx.$('#switchConfirm').checked, false);
+      assert.ok(h.calls.some(c => c.url === '/api/status'));
+    }
+  });
+}
+
 test('fast dashboard modules paint before a slow snapshot, and keep polling independently', async () => {
   const snapshots = defer();
   const h = harness(url => url === '/api/snapshots' ? snapshots.promise : undefined);
@@ -161,6 +202,31 @@ test('auto-switch failure cannot erase a successful quota or mark the whole dash
   assert.equal(h.values('quota').at(-1).used, 20);
   assert.deepEqual(h.values('connection'), [true]);
   assert.match(h.notice('#autoNotice'), /auto unavailable/); assert.equal(h.notice('#quotaMsg'), '');
+});
+
+test('a failed status query checks independent liveness before displaying the connection state', async () => {
+  const h = harness(url => {
+    if (url === '/api/status') return Promise.reject(new Error('busy'));
+    if (url === '/api/health?quick=1') return Promise.resolve(response({
+      ok:true, service:'codex-switcher', desktop_restarting:true
+    }));
+  });
+  await h.ctx.refreshStatus();
+  assert.deepEqual(h.values('connection'), [null, true]);
+  assert.match(h.notice('#statusNotice'), /重启/);
+  assert.equal(h.ctx.currentEmail, 'a@example.com');
+});
+
+test('two unresponsive endpoints leave data intact and a successful poll clears the warning', async () => {
+  let fail = true;
+  const h = harness(() => fail ? Promise.reject(new Error('unavailable')) : undefined);
+  await h.ctx.refreshStatus();
+  assert.deepEqual(h.values('connection'), [null, false]);
+  assert.match(h.notice('#statusNotice'), /自动重试/);
+  fail = false;
+  await h.ctx.refreshStatus();
+  assert.equal(h.values('connection').at(-1), true);
+  assert.equal(h.notice('#statusNotice'), '');
 });
 
 test('account-list failure keeps the last list while other modules update', async () => {

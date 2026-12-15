@@ -200,6 +200,7 @@ def main(argv=None):
             os.replace(path, path.with_suffix(".previous.log"))
         log = path.open("a", encoding="utf8", buffering=1)
         sys.stdout = sys.stderr = log
+        print(f"[service] {time.strftime('%Y-%m-%d %H:%M:%S')} starting pid={os.getpid()} startup={args.startup}")
         runtime = ApplicationRuntime(startup_launch=args.startup)
         runtime.startup.upgrade_command()
 
@@ -209,6 +210,8 @@ def main(argv=None):
             except BaseException:
                 traceback.print_exc()
             finally:
+                print(f"[service] {time.strftime('%Y-%m-%d %H:%M:%S')} worker stopped "
+                      f"pid={os.getpid()} stop_requested={runtime.stopped.is_set()}")
                 runtime.close()
 
         service = threading.Thread(target=serve, name="switcher-service", daemon=True)
@@ -226,6 +229,7 @@ def main(argv=None):
         finally:
             runtime.stop()
             service.join(timeout=10)
+            print(f"[service] {time.strftime('%Y-%m-%d %H:%M:%S')} launcher exiting pid={os.getpid()}")
         return 0
     except Exception as exc:
         if log:

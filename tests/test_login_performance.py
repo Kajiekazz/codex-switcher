@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from codex_switcher.login import LoginError, LoginSession, PlaywrightDriver
+from codex_switcher.login import LoginError, LoginSession, PlaywrightDriver, _page_hint, trace_login
 
 
 class LoginResponsivenessTests(unittest.TestCase):
@@ -23,6 +23,47 @@ class LoginResponsivenessTests(unittest.TestCase):
         self.driver._ensure_visible(self.page)
         self.page.bring_to_front.assert_not_called()
         self.page.wait_for_timeout.assert_not_called()
+
+    def test_only_anonymous_form_categories_reach_progress_and_diagnostics(self):
+        self.session.phase = "signing_in"
+        self.page.evaluate.side_effect = ["password", "password", "verification", "private fixture"]
+        for expected in ("password", "password", "verification", "other"):
+            self.assertEqual(self.session.observe_page(self.page), expected)
+            self.assertEqual(self.session.to_public()["browser_step"], expected)
+        trace_login(self.session, "nav ok url=https://auth.openai.com/fixture?code=private#fragment")
+        trace = (self.session.codex_home / "driver.log").read_text(encoding="utf8")
+        self.assertEqual(trace.count("step=password"), 1)
+        self.assertIn("step=verification", trace)
+        self.assertNotIn("fixture", trace)
+        self.assertNotIn("private", trace)
+        self.assertNotIn("fragment", trace)
+
+    def test_page_progress_never_inspects_external_or_insecure_forms(self):
+        for address in ("https://example.org", "http://auth.openai.com", "https://auth.openai.com:8443",
+                        "https://auth.openai.com.example.org", "https://example.org@auth.openai.com"):
+            self.page.url = address
+            self.assertEqual(_page_hint(self.page), "external")
+            self.assertIsNone(self.driver._code_form(self.page))
+        self.page.evaluate.assert_not_called()
+        self.page.locator.assert_not_called()
+
+    def test_manual_handoff_tracks_form_changes_without_filling_any_fields(self):
+        self.page.url = "https://auth.openai.com/log-in"
+        self.page.evaluate.side_effect = ["password", "verification"]
+        seen = []
+        def advance(_):
+            seen.append((self.session.browser_step, self.session.message))
+            if len(seen) == 2:
+                self.session.cancel_event.set()
+        self.page.wait_for_timeout.side_effect = advance
+        with mock.patch.object(self.driver, "_ensure_visible"), \
+                mock.patch.object(self.driver, "_code_form", return_value=None), \
+                self.assertRaises(LoginError):
+            self.driver._wait_manual_signin(self.page, self.session.email, self.session, "请查看邮箱")
+        self.assertEqual([s for s, _ in seen], ["password", "verification"])
+        self.assertIn("密码", seen[0][1])
+        self.assertNotIn("密码", seen[1][1])
+        self.page.locator.assert_not_called()
 
     def test_unfocused_or_unreadable_page_still_activates_and_checks_visibility(self):
         for initial in (False, RuntimeError("page navigating")):
