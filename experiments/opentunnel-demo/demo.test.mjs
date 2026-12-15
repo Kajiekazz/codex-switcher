@@ -60,6 +60,27 @@ test("timeout cancels unfinished provisioning and permits retry", async t => {
   await waitFor("ready")
 })
 
+test("cancelling in-flight provisioning finishes SDK cleanup before disposing", async t => {
+  const client = fakeClient()
+  const events = []
+  client.tunnel.connect = ({ signal }) => new Promise((_, reject) => {
+    events.push("connecting")
+    signal.addEventListener("abort", () => {
+      setTimeout(() => { events.push("cancelled"); reject(new Error("cancelled")) }, 30)
+    })
+  })
+  client.dispose = async () => { events.push("disposed") }
+  const { base, send, waitFor } = await fixture(t, {}, client)
+  await send("start")
+  await waitFor("connecting")
+  for (let i = 0; !events.length && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  await send("stop")
+  assert.equal((await waitFor("stopped")).address, "")
+  assert.equal((await local(base + "/qr.svg")).status, 404)
+  for (let i = 0; events.length < 3 && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(events, ["connecting", "cancelled", "disposed"])
+})
+
 test("expiration closes the sample port and removes the link and QR", async t => {
   const { send, waitFor, client, base } = await fixture(t, { ttl: 300 })
   await send("start")

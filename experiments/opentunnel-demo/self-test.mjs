@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { request } from "node:http"
+import { create, OpenTunnelStorage } from "@opentunnel/client"
 import { startDemo } from "./server.mjs"
 import { controllerScript } from "./control.mjs"
 
@@ -26,6 +27,7 @@ export function fakeClient() {
   const fake = {
     connects: 0,
     disposals: 0,
+    closes: 0,
     tunnel: {
       async connect(options) {
         fake.connects++
@@ -37,11 +39,13 @@ export function fakeClient() {
         fake.address = `https://${route}.offline.opentunnel.xyz`
         fake.emit = options.onEvent
         const closed = new Promise(resolve => { fake.end = resolve })
+        const close = async () => { fake.closes++; fake.end() }
+        options.signal.addEventListener("abort", close, { once: true })
         return {
           tunnel: { hostname: "offline.opentunnel.xyz" },
           urls: { [route]: fake.address },
           closed,
-          close: async () => fake.end(),
+          close,
         }
       },
     },
@@ -68,6 +72,14 @@ export function controls(base) {
 }
 
 export async function selfTest() {
+  // Exercise the bundled SDK and its runtime with an empty in-memory store.
+  // No provisioning, saved profile or external connection is involved.
+  const sdk = create({ store: OpenTunnelStorage.memory() })
+  try {
+    assert.deepEqual(await sdk.profile.list(), [])
+  } finally {
+    await sdk.dispose()
+  }
   const fake = fakeClient()
   const app = await startDemo({ clientFactory: () => fake, controllerScript })
   const { base } = app
@@ -94,6 +106,7 @@ export async function selfTest() {
     assert.equal((await waitFor("stopped")).address, "")
     assert.equal((await local(base + "/qr.svg")).status, 404)
     assert.equal(fake.disposals, 1)
+    assert.equal(fake.closes, 1)
   } finally {
     await app.close()
   }

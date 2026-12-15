@@ -60,11 +60,14 @@ export async function startDemo({ clientFactory, controllerScript, ttl = TTL, ti
     phase = reason
     failure = message
     clearTimeout(run.timer)
-    run.abort.abort()
+    // The SDK also closes an attached link when its signal is aborted.
+    // Abort only a pending attach and await it before disposing the runtime.
+    if (!run.connection) run.abort.abort()
     closing = (async () => {
       try {
-        await run.connection?.close()
-      } catch { /* Already detached. */ }
+        const link = run.connection ?? await run.attaching
+        await link?.close()
+      } catch { /* Already detached or cancelled before attachment. */ }
       try {
         await run.client?.dispose()
       } catch { /* The aborted attach may have disposed itself. */ }
@@ -105,7 +108,7 @@ export async function startDemo({ clientFactory, controllerScript, ttl = TTL, ti
       if (current !== run) return shut(run.site)
       const route = randomBytes(16).toString("hex")
       run.client = clientFactory()
-      const link = await run.client.tunnel.connect({
+      run.attaching = run.client.tunnel.connect({
         profile: "switcher-demo",
         routes: { [route]: `${LOCAL}:${run.site.address().port}` },
         signal: run.abort.signal,
@@ -116,7 +119,8 @@ export async function startDemo({ clientFactory, controllerScript, ttl = TTL, ti
           if (event.type === "connected") phase = "ready"
         },
       })
-      if (current !== run) return await link.close()
+      const link = await run.attaching
+      if (current !== run) return
       run.connection = link
       link.closed.then(fail, fail)
       run.address = publicAddress(link, route)
