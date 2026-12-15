@@ -523,6 +523,7 @@
     align-items: center; font-size: 11px; color: var(--muted-fg);
   }
   .event-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #smsEvents .event-name.warning { color: var(--warning); white-space: normal; overflow-wrap: anywhere; }
   .event-row.is-wide { grid-template-columns: 54px minmax(0, 1fr); }
   .event-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -1064,7 +1065,7 @@
         <a class="btn ghost small" href="https://chatgpt.com/settings/security" target="_blank" rel="noopener noreferrer">手动打开官方设置 ↗</a>
       </div>
     </div>
-    <div id="loginModalMsg" class="msg"></div>
+    <div id="loginModalMsg" class="msg" role="status" aria-live="polite"></div>
     <div id="loginModalHistory" class="login-history"></div>
     <div class="modal-actions">
       <button id="loginModalCancel" class="btn danger" type="button" style="display:none">取消登录</button>
@@ -2812,7 +2813,7 @@
   const LOGIN_LABELS = {
     starting: "启动中",
     waiting_for_browser: "等待浏览器授权",
-    waiting_for_cli: "正在保存授权",
+    waiting_for_cli: "正在核对授权",
     waiting_for_input: "等待手动验证",
     success: "登录成功",
     failed: "登录失败",
@@ -2820,9 +2821,27 @@
     queued: "排队中",
   };
 
+  function loginFailureLabel(error) {
+    const labels = {
+      device_network_error: "设备授权网络异常", device_request_expired: "设备授权已过期",
+      device_rate_limited: "授权请求过于频繁", device_request_rejected: "授权请求被拒绝",
+      device_approval_declined: "设备授权未获同意", cli_failed: "设备授权中断",
+      sms_timeout: "等待短信超时", sms_failed: "短信验证未完成", sms_not_configured: "需要手动验证短信",
+      sms_no_balance: "短信服务余额不足", sms_no_numbers: "短信服务暂不可用",
+      sms_code_rejected: "短信验证未通过", sms_number_rejected: "手机号验证未通过",
+      sms_code_unexpected: "短信请求无法确认",
+      browser_closed: "验证窗口已关闭", browser_auth_timeout: "浏览器授权超时",
+      browser_auth_failed: "浏览器授权未完成", manual_verification_timeout: "手动验证超时",
+      interrupted: "登录中断", navigation_failed: "授权页打开失败",
+      workspace_mismatch: "工作区不匹配", account_mismatch: "登录账号不匹配",
+    };
+    return Object.prototype.hasOwnProperty.call(labels, error) ? labels[error] : "";
+  }
+
   function loginStateLabel(login) {
     if (!login) return "";
     if (login.state === "queued") return "排队第 " + (login.position || 1) + " 位";
+    if (login.state === "failed") return loginFailureLabel(login.error) || LOGIN_LABELS.failed;
     return LOGIN_LABELS[login.state] || login.state || "登录中";
   }
 
@@ -2842,13 +2861,15 @@
     $("#loginIdentity").disabled = !!(loginProfileId || queued || session && !["success", "failed", "cancelled"].includes(session.status));
     $("#loginTotpFields").hidden = !isTotp;
     $("#loginModalOpenAuth").hidden = true;
+    $("#loginModalOpenAuth").removeAttribute("href");
     manual.style.display = "none";
     loginQueued = queued || null;
     const phases = {
       queued: "等待登录", generating_device_code: "生成设备登录码", signing_in: "登录账号",
-      authorizing_workspace: "授权工作区", waiting_for_callback: "等待浏览器回调", starting_browser_auth: "准备浏览器授权", waiting_for_oauth: "等待浏览器授权通道",
+      authorizing_workspace: "授权工作区", waiting_for_callback: "等待 Codex 授权结果", starting_browser_auth: "准备浏览器授权", waiting_for_oauth: "等待浏览器授权通道",
       waiting_for_callback_slot: "等待登录通道释放",
-      waiting_for_sms: "等待短信验证", authorizing_device: "授权设备",
+      opening_browser: "打开授权窗口", waiting_for_sms: "等待短信验证", checking_sms: "正在核对短信",
+      awaiting_auth_page: "等待授权页响应", authorizing_device: "授权设备",
       saving_credentials: "校验并保存登录凭据", retrying: "等待重试", ready: "账号可用",
       preparing_browser: "准备登录组件", configuring_totp: "配置 TOTP", manual_verification: "请在浏览器继续",
     };
@@ -2865,17 +2886,27 @@
     if (!session) return;
     $("#loginModalOpenAuth").hidden = isTotp || session.driver !== "manual" || !["waiting_for_browser", "waiting_for_input"].includes(session.status);
     const browserSteps = { email: "邮箱", password: "密码", verification: "验证码", external: "浏览器确认" };
-    const step = browserSteps[session.browser_step] || phases[session.phase];
-    statusEl.textContent = (loginBatchEmails.length ? session.email + " · " : "") + (LOGIN_LABELS[session.status] || session.status) +
-      (step ? " · " + step : "") +
-      (session.message ? " · " + session.message : "");
+    const emailVerification = session.status === "waiting_for_input" &&
+      (session.challenge?.kind === "email" || session.browser_step === "email_verification");
+    const step = emailVerification ? "邮箱验证" : browserSteps[session.browser_step] || phases[session.phase];
+    const failed = session.status === "failed";
+    const label = failed && loginFailureLabel(session.error)
+      || (session.phase === "waiting_for_callback" && ["waiting_for_browser", "waiting_for_cli"].includes(session.status) ? "浏览器步骤已结束" : "")
+      || (session.status === "waiting_for_browser" && step ? "登录中" : "")
+      || LOGIN_LABELS[session.status] || session.status;
+    const attempts = session.attempt_errors || [];
+    const previousSms = attempts.filter(item => item.phase === "waiting_for_sms").at(-1);
+    statusEl.textContent = (loginBatchEmails.length ? session.email + " · " : "") + label +
+      (!failed && step ? " · " + step : "") +
+      (!failed && session.message ? " · " + session.message : "");
     codeEl.textContent = session.device_code ? "设备码 " + session.device_code : "";
     urlEl.textContent = session.login_method === "browser" ? "" : (session.verification_url || "");
-    if (session.verification_url && /^https:\/\//.test(session.verification_url)) $("#loginModalOpenAuth").href = session.verification_url;
+    if (!$("#loginModalOpenAuth").hidden && session.verification_url && /^https:\/\//.test(session.verification_url)) $("#loginModalOpenAuth").href = session.verification_url;
     const active = ["starting", "waiting_for_browser", "waiting_for_cli", "waiting_for_input"].includes(session.status);
     cancel.style.display = active ? "" : "none";
     cancel.textContent = isTotp ? "跳过本次设置" : "取消登录";
-    manual.style.display = active && session.driver === "playwright" ? "" : "none";
+    const browserDone = ["waiting_for_callback", "saving_credentials"].includes(session.phase);
+    manual.style.display = active && !browserDone && session.driver === "playwright" ? "" : "none";
     manual.textContent = session.needs_input ? "前往验证窗口" : "手动接管";
     retry.style.display = active ? "none" : "";
     retry.textContent = isTotp ? "重试自动配置" : session.status === "success" ? "重新登录" : "重试登录";
@@ -2887,11 +2918,25 @@
     } else if (session.status === "failed") {
       msg.className = "msg bad";
       msg.textContent = (isTotp ? "自动设置未完成，可手动打开官方设置并填写密钥：" : "账号已保存，本次登录失败：") + (session.message || session.error || "未知原因") +
-        (phases[session.phase] ? "\n失败步骤：" + phases[session.phase] : "");
-      const detail = (session.attempt_errors || []).filter(attempt => attempt.detail).at(-1);
+        (session.error?.startsWith("device_") ? "\n未收到 Codex 的授权结果，账号资料和原有授权已保留。"
+          : phases[session.phase] ? "\n失败步骤：" + phases[session.phase] : "");
+      const detail = attempts.filter(attempt => attempt.detail && attempt.error === session.error).at(-1)
+        || (!session.error ? attempts.filter(attempt => attempt.detail).at(-1) : null);
       if (detail) msg.textContent += "\n错误详情：" + detail.detail;
     } else if (session.status === "cancelled") {
       msg.textContent = "登录已取消，账号资料仍保留。";
+    } else if (emailVerification) {
+      msg.textContent = "如官方页面提供「使用密码登录」，可在原窗口自行选择。若要求额外验证，请按页面提示完成。";
+    }
+    if (previousSms && session.status !== "success") {
+      if (active) msg.className = "msg warn";
+      msg.textContent += (msg.textContent ? "\n" : "") + "此前步骤 · " +
+        (loginFailureLabel(previousSms.error) || "短信验证未完成") + "。请核对短信订单状态，避免重复付费。";
+    }
+    const retries = attempts.filter(t => ["generating_device_code", "signing_in", "authorizing_device", "starting_browser_auth"].includes(t.phase)
+      && ["navigation_failed", "sentinel_timeout", "device_code_not_found"].includes(t.error));
+    if (retries.length && session.status !== "success" && session.phase !== "retrying") {
+      msg.textContent += (msg.textContent ? "\n" : "") + "此前因连接异常重试了 " + retries.length + " 次。";
     }
   }
 
@@ -2958,7 +3003,8 @@
       if (session && session.status === "success") success++;
       if (session && session.status === "failed") failed++;
       if (session && session.needs_input) waiting++;
-      const row = el("button", email + " · " + (session ? LOGIN_LABELS[session.status] || session.status : "等待登录"), "btn small ghost");
+      const state = session ? loginStateLabel({ state: session.status, error: session.error }) : "等待登录";
+      const row = el("button", email + " · " + state, "btn small ghost");
       row.type = "button";
       row.style.display = "block";
       row.addEventListener("click", () => openLoginModal(email, { session, preserveBatch: true }));
@@ -3010,11 +3056,11 @@
     const shown = sessions.slice(0, 5);
     box.appendChild(el("div", "最近 " + shown.length + " 次登录记录（落盘保留，重启后仍在）：", "hint"));
     shown.forEach((item) => {
-      const label = LOGIN_LABELS[item.status] || item.status || "";
+      const label = loginStateLabel({ state: item.status, error: item.error });
       const line = el(
         "div",
         fmtLoginTime(item.updated_at || item.started_at) + " · " + label +
-          (item.error ? " · " + item.error : ""),
+          (item.error && !loginFailureLabel(item.error) && item.status === "failed" ? " · " + item.error : ""),
         "hint mono"
       );
       box.appendChild(line);
@@ -5065,7 +5111,7 @@
       (data.events || []).slice(-10).forEach((event) => {
         const row = el("div", undefined, "event-row is-wide");
         row.appendChild(el("span", event.ts ? new Date(event.ts).toLocaleTimeString() : "—", "event-time"));
-        row.appendChild(el("span", event.message || "", "event-name"));
+        row.appendChild(el("span", event.message || "", event.level === "error" ? "event-name warning" : "event-name"));
         events.appendChild(row);
       });
     }

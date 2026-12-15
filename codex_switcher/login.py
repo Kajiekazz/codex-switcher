@@ -32,6 +32,7 @@ from . import sms as sms_client
 from .accounts import mask_email, totp_code, totp_remaining
 from .auth_state import read_auth_state, read_auth_state_bytes
 from .identity import is_team_plan
+from .login_diagnostics import DEVICE_ERRORS, SMS_HANDOFFS, device_failure, old_device_failure
 from .store import AccountStore
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -341,6 +342,8 @@ def _page_hint(page) -> str:
             if (has('[autocomplete="username"],[autocomplete="email"],[type="email"]')) return "email";
             return "other";
         }""")
+        if step in ("other", "verification") and urlparse(page.url).path.rstrip("/") == "/email-verification":
+            return "email_verification"
         return step if step in ("email", "password", "verification") else "other"
     except Exception:
         return "other"
@@ -546,6 +549,19 @@ def start_device_auth(
     return proc, code, url, out
 
 
+def _authorization_exit(proc, out, exit_code, *, browser=False):
+    """Classify a completed CLI's output. Never forward the raw text to the UI."""
+    if browser or (isinstance(proc, BrowserAuthProcess) and proc.failed):
+        return LoginError("browser_auth_failed", "浏览器授权未完成，请在官方页面核对账号和工作区。")
+    if isinstance(out, ProcessOutput):
+        # The reader can still be draining the final line when poll() sees exit.
+        out.done.wait(0.15)
+        code = device_failure(out.tail(4096))
+        if code:
+            return LoginError(code, DEVICE_ERRORS[code])
+    return LoginError("cli_failed", f"设备授权程序已退出（退出码 {exit_code}），未收到授权结果。")
+
+
 def wait_for_auth(
     proc: subprocess.Popen,
     auth_path: Path,
@@ -580,13 +596,7 @@ def wait_for_auth(
                 data = auth_path.read_bytes()
                 if data.strip():
                     return data
-            if isinstance(proc, BrowserAuthProcess) and proc.failed:
-                raise LoginError("browser_auth_failed", "浏览器授权未通过，请检查工作区权限并重新登录")
-            raise LoginError(
-                "cli_failed",
-                f"CLI 退出码 {exit_code}，没有生成 auth.json",
-                out.tail(),
-            )
+            raise _authorization_exit(proc, out, exit_code)
         time.sleep(0.4)
     raise LoginError("timeout", "等待 CLI 写入 auth.json 超时", out.tail())
 
@@ -641,6 +651,18 @@ class LoginSession:
     def touch(self) -> None:
         self.updated_at = time.time()
 
+    def progress(self, phase: str, message: str = "") -> None:
+        """Change the displayed step without carrying over an old form or prompt."""
+        if self.status in {"success", "failed", "cancelled"}:
+            return
+        previous = self.phase
+        self.phase = phase
+        self.message = message
+        self.browser_step = ""
+        self.touch()
+        if previous != phase and re.fullmatch(r"[a-z_]{1,40}", phase):
+            trace_login(self, f"progress phase={phase}")
+
     def observe_page(self, page) -> str:
         step = _page_hint(page)
         if step != self.browser_step:
@@ -648,6 +670,17 @@ class LoginSession:
             self.touch()
             trace_login(self, f"signin step={step} manual={self.needs_input}")
         return step
+
+    def handoff_message(self, exc, default):
+        """Keep an earlier failed step visible even if the CLI later disconnects."""
+        code = getattr(exc, "code", None)
+        if code in SMS_HANDOFFS:
+            event = {"phase": "waiting_for_sms", "error": code}
+            if not self.attempt_errors or self.attempt_errors[-1] != event:
+                self.attempt_errors.append(event)
+                trace_login(self, f"manual_handoff cause={code}")
+            return SMS_HANDOFFS[code]
+        return default
 
     def waiting_for_input(self, message: str) -> None:
         self.clear_challenge()
@@ -710,6 +743,7 @@ class LoginSession:
 
     def to_public(self) -> dict:
         active = self.status in ACTIVE_STATUSES
+        can_verify = active and self.phase not in {"waiting_for_callback", "saving_credentials"}
         with self._input_lock:
             challenge = dict(self.challenge) if self.challenge else None
         payload = {
@@ -718,8 +752,8 @@ class LoginSession:
             "email_masked": mask_email(self.email),
             "status": self.status,
             "message": self.message,
-            "device_code": self.device_code if active else None,
-            "verification_url": self.verification_url if active or self.login_method == "device" else None,
+            "device_code": self.device_code if can_verify else None,
+            "verification_url": self.verification_url if can_verify else None,
             "driver": self.driver,
             "error": self.error,
             "source": self.source,
@@ -742,11 +776,9 @@ class LoginSession:
             "updated_at": self.updated_at,
             "codex_home": str(self.codex_home),
         }
-        if self.sms_number or self.sms_activation_id:
+        if active and (self.sms_number or self.sms_activation_id):
             payload["sms_number"] = mask_phone(self.sms_number or "")
             payload["sms_active"] = bool(self.sms_activation_id)
-        if self.status == "failed" and self.output is not None:
-            payload["log_tail"] = self.output.tail()
         return payload
 
 
@@ -814,27 +846,31 @@ class PlaywrightDriver:
             page = self._page
             assert page is not None
             self._ensure_visible(page)
-            session.phase = "signing_in"
+            session.progress("signing_in")
             if session.login_method == "browser":
-                session.phase = "authorizing_workspace"
+                session.progress("authorizing_workspace")
                 try:
                     self._ensure_target_account(page, email, password, totp, session, start_url=device_url)
                 except Exception as exc:
                     if isinstance(exc, LoginError) and exc.code in {"cancelled", "browser_closed", "manual_verification_timeout", "browser_auth_failed"}:
                         raise
                     reason = exc.message if isinstance(exc, LoginError) else "自动登录未完成，请在浏览器继续"
-                    self._wait_manual_signin(page, email, session, _redact_login_output(reason))
+                    self._wait_manual_signin(page, email, session, session.handoff_message(exc, _redact_login_output(reason)))
                 self._approve_browser_authorization(page, session)
                 return
             self._signin_or_manual(page, email, password, totp, session)
-            session.phase = "authorizing_device"
+            session.progress("authorizing_device")
             try:
                 self._approve_device_code(page, email, device_url, device_code, session)
+                session.progress("waiting_for_callback", "无需再次提交。")
                 self._settle_after_approval(page, session)
             except Exception as exc:
-                if isinstance(exc, LoginError) and exc.code in {"cancelled", "browser_closed", "manual_verification_timeout"}:
+                if isinstance(exc, LoginError) and (exc.code in DEVICE_ERRORS or exc.code in {
+                    "cancelled", "browser_closed", "manual_verification_timeout", "cli_failed",
+                }):
                     raise
-                self._wait_manual_authorization(page, session, "自动设备授权未完成")
+                reason = session.handoff_message(exc, "自动设备授权未完成")
+                self._wait_manual_authorization(page, session, reason)
         except Exception as exc:
             if isinstance(exc, LoginError):
                 raise
@@ -852,16 +888,22 @@ class PlaywrightDriver:
         try:
             self._ensure_target_account(page, email, password, totp, session)
         except Exception as exc:
-            if isinstance(exc, LoginError) and exc.code in {"cancelled", "browser_closed", "manual_verification_timeout"}:
+            if isinstance(exc, LoginError) and (exc.code in DEVICE_ERRORS or exc.code in {
+                "cancelled", "browser_closed", "manual_verification_timeout", "cli_failed",
+            }):
                 raise
             reason = exc.message if isinstance(exc, LoginError) else "自动登录未完成，请在浏览器继续"
-            self._wait_manual_signin(page, email, session, reason)
+            self._wait_manual_signin(page, email, session, session.handoff_message(exc, reason))
 
     def _manual_check(self, page, session, deadline):
         if session.cancel_event.is_set():
             raise LoginError("cancelled", "操作已取消")
         if page.is_closed():
             raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
+        if session.purpose == "login" and session.login_method == "device" and session.process is not None:
+            exit_code = session.process.poll()
+            if exit_code is not None and not session.auth_path.exists():
+                raise _authorization_exit(session.process, session.output, exit_code)
         if time.monotonic() >= deadline:
             raise LoginError("manual_verification_timeout", "等待手动验证超时，账号资料已保留，可以重试")
         if session.show_browser_event.is_set():
@@ -881,6 +923,7 @@ class PlaywrightDriver:
                     "email": "请在浏览器确认登录邮箱。",
                     "password": "请在浏览器完成密码验证。",
                     "verification": "请按浏览器提示完成本次验证。",
+                    "email_verification": "请在原窗口核对可用的登录方式。",
                     "external": "请在浏览器完成跳转或组织登录。",
                 }
                 if previous and step == "other":
@@ -901,7 +944,7 @@ class PlaywrightDriver:
             actual = None
             if session.login_method != "browser" and not authorization_step:
                 actual = (self._get_chatgpt_email(page, timeout_ms=1500)
-                          if step in {"email", "password", "verification"} else self._get_chatgpt_email(page))
+                          if step in {"email", "password", "verification", "email_verification"} else self._get_chatgpt_email(page))
             if actual and actual.casefold() == email.casefold() and session.login_method != "browser":
                 session.input_finished()
                 return
@@ -993,9 +1036,8 @@ class PlaywrightDriver:
                     and self._official_workspace_consent(page)):
                 session.input_finished()
                 return
-            if session.process is not None and session.process.poll() is not None:
-                raise LoginError("browser_auth_failed" if session.login_method == "browser" else "cli_failed",
-                                 "浏览器授权未通过，请检查工作区权限并重新登录" if session.login_method == "browser" else "设备授权已结束，请重新登录")
+            if session.login_method == "browser" and session.process is not None and session.process.poll() is not None:
+                raise _authorization_exit(session.process, session.output, None, browser=True)
             try:
                 page.wait_for_timeout(1_000)
             except Exception:
@@ -1511,8 +1553,7 @@ class PlaywrightDriver:
                 raise LoginError("cancelled", "登录已取消") from exc
             raise LoginError("sms_failed", exc.message) from exc
 
-        session.message = "已收到短信验证码，正在提交"
-        session.touch()
+        session.progress("checking_sms", "短信已收到。")
         if not self._fill_phone_code(page, code):
             sms_client.cancel(activation)
             session.sms_activation_id = None
@@ -1534,8 +1575,7 @@ class PlaywrightDriver:
         sms_client.complete(activation)
         session.sms_activation_id = None
         session.sms_number = None
-        session.message = "手机验证已通过"
-        session.touch()
+        session.progress("awaiting_auth_page", "短信验证已提交，尚未确认最终授权。")
         page.wait_for_timeout(1500)
         return True
 
@@ -1584,7 +1624,7 @@ class PlaywrightDriver:
                     break
                 activation, phone = sms_client.acquire_number()
                 session.sms_activation_id = activation
-                session.phase = "waiting_for_sms"
+                session.progress("waiting_for_sms")
                 session.sms_number = phone
                 session.message = (
                     f"接码中（第 {attempt}/{attempts} 次）：{mask_phone(phone)}"
@@ -2384,6 +2424,10 @@ class LoginManager:
             status = str(entry.get("status") or "failed")
             message = str(entry.get("message") or "")
             error = entry.get("error")
+            if status == "failed" and error == "cli_failed" and entry.get("login_method", "device") == "device":
+                diagnostic = old_device_failure(self.sessions_dir, session_id)
+                if diagnostic:
+                    error, message = diagnostic, DEVICE_ERRORS[diagnostic]
             if status in ACTIVE_STATUSES | {"queued"}:
                 # The service died while this login was in flight; the codex
                 # process and Chrome window went with it.
@@ -2436,7 +2480,8 @@ class LoginManager:
                 record = session.to_public()
                 # Never write the one-time device code or CLI output to disk.
                 record.pop("device_code", None)
-                record.pop("log_tail", None)
+                record.pop("sms_number", None)
+                record.pop("sms_active", None)
                 record.pop("challenge", None)
                 record.pop("browser_step", None)
                 if session.login_method == "browser":
@@ -2668,10 +2713,9 @@ class LoginManager:
         session.device_code = code
         session.verification_url = url
         session.status = "waiting_for_browser"
-        session.message = "等待浏览器选择工作区并授权" if session.login_method == "browser" else "设备码已生成，等待浏览器授权"
+        session.progress("opening_browser", "" if session.login_method == "browser" else "设备码已生成。")
         self._note(session)
 
-        self._persist()
         threading.Thread(
             target=self._run,
             args=(session, secret),
@@ -2906,8 +2950,7 @@ class LoginManager:
                 session.waiting_for_input("等待你在默认浏览器完成授权，完成后会自动保存登录凭据")
             else:
                 session.status = "waiting_for_cli"
-                session.phase = "saving_credentials"
-                session.message = "浏览器授权完成，等待 CLI 写入临时 auth.json"
+                session.progress("waiting_for_callback", "无需再次提交。")
             self._note(session)
             auth_bytes = wait_for_auth(
                 session.process,  # type: ignore[arg-type]
@@ -2916,6 +2959,11 @@ class LoginManager:
                 timeout=14 * 60,
                 cancel_event=session.cancel_event,
             )
+            if session.cancel_event.is_set():
+                raise LoginError("cancelled", "登录已取消")
+            session.needs_input = False
+            session.status = "waiting_for_cli"
+            session.progress("saving_credentials")
             state = read_auth_state_bytes(auth_bytes)
             if not state.get("logged_in") or state.get("identity_error"):
                 raise LoginError("invalid_auth", "CLI 生成的 auth.json 无法解析")
@@ -2969,6 +3017,8 @@ class LoginManager:
                 session.status = "failed"
                 session.error = exc.code
                 session.message = exc.message
+                if exc.code in DEVICE_ERRORS:
+                    trace_login(session, f"device_exit cause={exc.code}")
         except Exception as exc:
             if session.cancel_event.is_set() or session.status == "cancelled":
                 session.status = "cancelled"

@@ -92,7 +92,9 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 
 导入响应的 `login_tasks[]` 返回与手动登录相同的任务信息；`session.id` 在排队阶段就存在。重复请求同一身份会复用排队或登录中的任务，查看 `/api/login/session/<id>` 不会启动登录。公开历史记录包括 `source`、`phase`、`attempt` 和 `attempt_errors`；设备码生成失败也会落盘。新导入账号首次认证串行执行，已有凭据的普通账号按并发设置调度；Team 浏览器 OAuth 授权排队使用本机回调端口。
 
-`/api/accounts/login` 和 `/api/login/start` 接受以下可选字段；触发登录的 `accounts/add`、`accounts/update`、`accounts/import` 和 `setup/import` 同样支持传入：
+设备授权退出时，`error` 区分 `device_network_error`、`device_request_expired`、`device_request_rejected`、`device_approval_declined` 和 `device_rate_limited`。原因不明时保留 `cli_failed`。短信验证转为手动处理时，`attempt_errors` 会保留对应步骤和错误类型。会话响应不再返回 CLI 输出尾部 `log_tail`。
+
+`/api/accounts/login` 和 `/api/login/start` 接受以下可选字段，触发登录的 `accounts/add`、`accounts/update`、`accounts/import` 和 `setup/import` 同样支持传入：
 
 | 字段 | 含义 |
 |---|---|

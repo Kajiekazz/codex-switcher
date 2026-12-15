@@ -318,7 +318,7 @@ def acquire_number(
                 )
                 if activation_id and phone:
                     _remember(activation_id, phone, service, country)
-                    _log(f"取号成功 provider=smsbower id={activation_id}")
+                    _log("取号成功 provider=smsbower")
                     return activation_id, phone
             raise SmsError("bad_response", f"getNumberV2 响应异常：{text[:120]}")
         if not text.startswith("ACCESS_NUMBER:"):
@@ -328,7 +328,7 @@ def acquire_number(
             raise SmsError("bad_response", f"getNumber 响应格式异常：{text[:120]}")
         activation_id, phone = parts[1].strip(), _digits(parts[2])
         _remember(activation_id, phone, service, country)
-        _log(f"取号成功 provider=smsbower id={activation_id}")
+        _log("取号成功 provider=smsbower")
         return activation_id, phone
 
     if name == "l":
@@ -485,9 +485,10 @@ def _cancel_now(activation_id: str) -> None:
                 )
         else:
             set_status(activation_id, 8)
-        _log(f"已释放号码 id={activation_id}")
-    except Exception as exc:  # noqa: BLE001 - release is best effort
-        _log(f"释放号码失败（忽略）：{exc}")
+        _log("号码释放请求已完成")
+    except Exception as exc:  # Do not report a successful refund or log provider payloads.
+        reason = "（BAD_ACTION）" if "BAD_ACTION" in str(exc) else ""
+        _log(f"未确认号码已释放{reason}，请在短信平台核对订单和扣费记录。", level="error")
     finally:
         _forget(activation_id)
 

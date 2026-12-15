@@ -184,6 +184,65 @@ test('failed authorization shows the latest diagnostic as plain text without res
   assert.equal(h.calls.some(call => call.body), false);
 });
 
+test('email verification suggests the official user choice without starting a second login', async () => {
+  const s = {...session('one','waiting_for_input'), driver: 'playwright', phase: 'manual_verification',
+    needs_input: true, challenge: { id: 'fixture', kind: 'email', length: 6 }};
+  const h = harness([s]);
+  h.ui.openLoginModal(s.email, {session:s});
+  await settle();
+  assert.match(h.$('#loginModalStatus').textContent, /邮箱验证/);
+  assert.match(h.$('#loginModalMsg').textContent, /使用密码登录/);
+  h.$('#loginVerificationCode').value = 'temporary';
+  s.browser_step = 'password';
+  s.challenge = null;
+  await h.ui.refreshLoginModal();
+  assert.equal(h.$('#loginVerificationCode').value, '');
+  assert.doesNotMatch(h.$('#loginModalMsg').textContent, /使用密码登录/);
+  assert.equal(h.calls.some(call => call.body), false);
+});
+
+test('earlier SMS timeout and final device connection error stay visible together after a reload', async () => {
+  const s = {...session('one','failed'), phase:'manual_verification', error:'device_network_error',
+    message:'设备授权请求发送失败', attempt_errors:[{phase:'waiting_for_sms', error:'sms_timeout'}]};
+  const h = harness([s]);
+  h.ui.openLoginModal(s.email, {session:s});
+  await settle();
+  assert.match(h.$('#loginModalStatus').textContent, /设备授权网络异常/);
+  const message = h.$('#loginModalMsg').textContent;
+  assert.match(message, /短信超时/);
+  assert.match(message, /订单状态/);
+  assert.doesNotMatch(message, /请在浏览器继续/);
+  assert.equal(h.$('#loginSystemBrowser').hidden,false);
+  assert.equal(h.calls.some(call => call.body), false);
+});
+
+test('the displayed phase leaves SMS immediately and hides handoff during callback', async () => {
+  const s = {...session('one','waiting_for_browser'), driver:'playwright', phase:'waiting_for_sms'};
+  const h = harness([s]);
+  h.ui.openLoginModal(s.email,{session:s});
+  await settle();
+  assert.match(h.$('#loginModalStatus').textContent,/等待短信验证/);
+  for (const [phase,label] of [['checking_sms',/正在核对短信/], ['awaiting_auth_page',/等待授权页响应/],
+    ['waiting_for_callback',/等待 Codex 授权结果/], ['saving_credentials',/校验并保存/]]) {
+    s.phase = phase;
+    await h.ui.refreshLoginModal();
+    assert.match(h.$('#loginModalStatus').textContent,label);
+    assert.doesNotMatch(h.$('#loginModalStatus').textContent,/等待短信验证|登录成功/);
+  }
+  assert.equal(h.$('#loginModalManual').style.display,'none');
+  assert.equal(h.calls.some(call => call.body), false);
+});
+
+test('an email page without an inline challenge still explains the manual password option', async () => {
+  const s = {...session('one','waiting_for_input'),phase:'manual_verification',browser_step:'email_verification'};
+  const h = harness([s]);
+  h.ui.openLoginModal(s.email,{session:s});
+  await settle();
+  assert.match(h.$('#loginModalMsg').textContent,/使用密码登录/);
+  assert.equal(h.$('#loginVerification').hidden,true);
+  assert.equal(h.calls.some(c => c.body),false);
+});
+
 test('a queued import can be cancelled using its stable task id', async () => {
   const h = harness([session('one')]);
   h.ui.openImportedLogins([{ email: 'one@example.com', session: session('one') }]); await settle();
