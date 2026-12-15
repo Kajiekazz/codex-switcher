@@ -9,7 +9,6 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
-import math
 from pathlib import Path
 import sys
 from urllib.parse import urlparse
@@ -21,7 +20,7 @@ from codex_switcher import __version__
 from codex_switcher.components import browser_launch_options
 
 # A fixed clock keeps dates, relative ages and chart labels reproducible.
-NOW = datetime(2026, 11, 8, 8, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 15, 8, tzinfo=timezone.utc)
 EPOCH = int(NOW.timestamp())
 
 
@@ -35,6 +34,9 @@ def fixtures():
         ('personal', 'lin@example.com', '林晨', '个人空间', 'plus', True, 100),
         ('team', 'lin@example.com', '林晨', '产品设计团队', 'team', False, 90),
         ('pro', 'zhou@example.com', '周文', '个人空间', 'pro', False, 80),
+        ('dev', 'qi@example.com', '齐一', '个人空间', 'plus', False, 70),
+        ('docs', 'jiang@example.com', '江月', '个人空间', 'plus', False, 60),
+        ('free', 'chen@example.com', '陈果', '个人空间', 'free', False, 50),
     ):
         profiles.append(dict(profile_id='profile_demo_' + key, email=email, email_masked=email,
             name=name, workspace_id='workspace_demo_' + key, account_id='workspace_demo_' + key,
@@ -48,7 +50,10 @@ def fixtures():
                      profiles=[p for p in profiles if p['email'] == email])
                 for email, name, status, priority, totp in (
                     ('lin@example.com', '林晨', 'active', 100, True),
-                    ('zhou@example.com', '周文', 'ready', 80, False))]
+                    ('zhou@example.com', '周文', 'ready', 80, False),
+                    ('qi@example.com', '齐一', 'ready', 70, True),
+                    ('jiang@example.com', '江月', 'ready', 60, True),
+                    ('chen@example.com', '陈果', 'ready', 50, False))]
     for account in accounts:
         account['profile_count'] = len(account['profiles'])
     auth = dict(profiles[0], logged_in=True)
@@ -57,7 +62,13 @@ def fixtures():
                 switches_last_hour=0, max_switches_per_hour=3, predictive_enabled=False,
                 interval_seconds=90, cooldown_seconds=900, failure_threshold=3,
                 auto_reset=dict(enabled=False, gate='disabled', secondary_threshold=98,
-                                min_wait_hours=72, max_per_week=1, used_last_7d=0), events=[])
+                                min_wait_hours=72, max_per_week=1, used_last_7d=0),
+                recent_events=[
+                    dict(ts=ago(48), event='quota_recovered', email='qi@example.com'),
+                    dict(ts=ago(30), event='quota_limit_detected', affected_chats=1),
+                    dict(ts=ago(29), event='switched', previous_email='zhou@example.com', target_email='lin@example.com'),
+                    dict(ts=ago(4), event='desktop_recovered', message='桌面端已启动'),
+                ])
 
     def quota(profile, five, seven, credits):
         return dict(ok=True, source='live', email=profile['email'], profile_id=profile['profile_id'],
@@ -68,7 +79,12 @@ def fixtures():
                     secondary_window=dict(used_percent=seven, reset_at=EPOCH + 5 * 86400, window_seconds=604800),
                     reset_credits=dict(known=True, available_count=credits, applicable_available_count=0))
     quotas = {profile['profile_id']: quota(profile, five, seven, credits)
-              for profile, five, seven, credits in zip(profiles, (35, 12, 100), (62, 24, 82), (2, 0, 1))}
+              for profile, five, seven, credits in zip(profiles, (35, 12, 100, 48, 100, 26),
+                                                       (62, 24, 82, 20, 100, 0), (2, 0, 1, 3, 0, 0), strict=True)}
+    quotas['profile_demo_personal']['reset_credits']['applicable_available_count'] = 1
+    quotas['profile_demo_docs']['secondary_window']['reset_at'] = EPOCH + 17 * 3600
+    quotas['profile_demo_free'].update(primary_window=None, secondary_window=None, allowed=None,
+                                       ok=False, error='request_failed', message='连接超时', fetched_at=None)
     quotas['profile_demo_team']['primary_window']['reset_at'] = EPOCH + 1800
     quotas['profile_demo_team']['secondary_window']['reset_at'] = EPOCH + 86400 + 900
     quotas['profile_demo_pro']['primary_window']['reset_at'] = EPOCH + 7200
@@ -129,8 +145,9 @@ def fixtures():
     return {
         '/api/health': dict(ok=True, service='codex-switcher', session_api_version=6),
         '/api/theme': dict(ok=True, theme='dark'),
+        '/api/remote/status': dict(ok=True, phase='idle'),
         '/api/status': dict(ok=True, version=__version__, auth=auth, switching=switching,
-                            accounts=dict(total=2, by_status=dict(active=1, ready=1)), auto_switch=auto),
+                            accounts=dict(total=len(accounts), by_status=dict(active=1, ready=len(accounts) - 1)), auto_switch=auto),
         '/api/accounts': dict(ok=True, accounts=accounts, login_concurrency=2),
         '/api/quota': dict(ok=True, quota=quotas[profiles[0]['profile_id']], pending=False),
         '/api/accounts/quotas': dict(ok=True, quotas=quotas, pending=[], skipped=[]),
@@ -142,13 +159,16 @@ def fixtures():
                             soonest_window='primary', soonest_eta_seconds=4 * 3600)),
         '/api/goals': goals,
         '/api/login/status': dict(ok=True, login_enabled=True, sessions=[], queue=[], history=[]),
-        '/api/setup/status': dict(ok=True, show_guide=False, accounts=dict(total=2, ready=2),
+        '/api/setup/status': dict(ok=True, show_guide=False, accounts=dict(total=len(accounts), ready=len(accounts)),
                                  local_account=dict(available=False)),
         '/api/sms/status': dict(ok=True, enabled=False, activations=[], events=[]),
         '/api/desktop/status': dict(ok=True, desktop=dict(running=True, enabled=True, available=True, pids=[1234]),
                                    pending=False, fetched_at=ago()),
-        '/api/extension/status': dict(ok=True, installed=True, extension=dict(present=True,
-            version=__version__, path='C:/Projects/codex-switcher/extension')),
+        '/api/settings': dict(ok=True, items=[dict(key='restart_desktop', value=True)]),
+        '/api/extension/status': dict(ok=True, installed=True,
+            matches=[dict(browser='Chrome', profile='Default', enabled=True, version=__version__),
+                     dict(browser='Edge', profile='Profile 1', enabled=False, version=__version__)],
+            extension=dict(present=True, version=__version__, path=r'C:\Projects\codex-switcher\extension')),
     }
 
 
@@ -172,7 +192,7 @@ def main():
             route.fulfill(status=200, content_type='application/json', body=json.dumps(data[parsed.path]))
         elif parsed.path == '/api/theme/events':
             route.fulfill(status=200, content_type='text/event-stream', body='data: {"theme":"dark"}\n\n')
-        elif parsed.path in ('/', '/extension/sidepanel.html', '/extension/local-service.js', '/extension/sidepanel.js'):
+        elif parsed.path in ('/', '/extension/sidepanel.html', '/extension/theme-init.js', '/extension/local-service.js', '/extension/sidepanel.js'):
             file = ROOT / ('codex_switcher/dashboard.html' if parsed.path == '/' else parsed.path.lstrip('/'))
             route.fulfill(status=200, content_type='application/javascript' if parsed.path.endswith('.js') else 'text/html',
                           body=file.read_text(encoding='utf-8'))
@@ -183,7 +203,7 @@ def main():
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, **browser_launch_options())
         try:
-            context = browser.new_context(viewport=dict(width=1440, height=1100), device_scale_factor=1.5,
+            context = browser.new_context(viewport=dict(width=1366, height=820), device_scale_factor=1.25,
                 locale='zh-CN', timezone_id='Asia/Shanghai', color_scheme='dark', service_workers='block')
             context.route('**/*', intercept)
             context.add_init_script('''(() => {
@@ -192,7 +212,6 @@ def main():
                     constructor(...args) { super(...(args.length ? args : [fixed])); }
                     static now() { return fixed; }
                 };
-                localStorage.setItem('codex-sidepanel-theme', 'dark');
                 window.chrome = {
                     runtime: {getManifest: () => ({version: ''' + json.dumps(manifest['version']) + '''}),
                               sendMessage: (_message, callback) => callback && callback({ok:true})},
@@ -203,34 +222,80 @@ def main():
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.goto('http://docs-preview.test/', wait_until='domcontentloaded')
             expect(page.locator('#version')).to_have_text('v' + __version__)
-            expect(page.locator('#statAccounts')).to_have_text('2')
-            expect(page.locator('#accountsWrap .account-row')).to_have_count(2)
+            expect(page.locator('html')).to_have_attribute('data-theme', 'dark')
+            expect(page.locator('#statAccounts')).to_have_text('5')
+            expect(page.locator('#accountsWrap .account-row')).to_have_count(5)
             expect(page.locator('#accountsWrap .workspace-entry')).to_have_count(2)
             expect(page.locator('#accountsWrap')).to_contain_text('产品设计团队')
-            expect(page.locator('#accountsWrap')).to_contain_text('剩余 0 张券')
-            expect(page.locator('#accountsWrap .metric-value')).to_have_text(['65%', '38%', '88%', '76%', '0%', '18%'])
+            expect(page.locator('#accountsWrap .metric-value')).to_have_text(
+                ['65%', '38%', '88%', '76%', '0%', '18%', '52%', '80%', '0%', '0%', '—', '—'])
             expect(page.locator('#accountsWrap .metric-reset').first).to_have_text('今天 20:00 重置')
-            expect(page.locator('#accountsWrap .profile-note')).to_have_text('已用尽，预计今天 18:00 恢复')
-            expect(page.locator('#accountsWrap .workspace-entry').nth(1)
-                   .get_by_role('button', name='用券', exact=True)).to_be_disabled()
-            expect(page.locator('#authBadge')).to_have_text('已登录')
+            expect(page.locator('#accountsWrap [data-recovery]')).to_have_text(['今天 18:00 恢复', '明天 09:00 恢复'])
+            expect(page.locator('#accountsWrap .workspace-entry').nth(1).locator('.pool-credit button')).to_be_disabled()
+            expect(page.locator('#taskPreview .task-preview')).to_have_count(3)
+            expect(page.locator('#toggleAutoSwitch')).to_be_checked()
+            expect(page.locator('#accounts')).to_be_visible()
+            expect(page.locator('#resumeQueue')).to_be_hidden()
+            page.mouse.move(5, 5)
+            page.screenshot(path=str(output / 'dashboard.png'), animations='disabled')
+
+            def visit(view, height):
+                page.set_viewport_size(dict(width=1366, height=height))
+                page.locator(f'.dock [href="#{view}"]').click()
+                page.mouse.move(5, 5)
+                expect(page.locator('#' + view)).to_be_visible()
+                expect(page.locator('#accounts')).to_be_hidden()
+
+            visit('resumeQueue', 590)
             expect(page.locator('#resumeQueueList .resume-queue-row')).to_have_count(3)
             expect(page.locator('#resumeQueue')).to_contain_text('持续到完成')
             expect(page.locator('#resumeQueue')).to_contain_text('只跑一轮')
+            page.screenshot(path=str(output / 'resume-queue.png'), animations='disabled')
+            visit('overview', 860)
             page.locator('#trendChart path.line-5h').wait_for(state='attached')
-            page.wait_for_function('Array.from(document.images).every(image => image.complete)')
-            # Capture natural components without rearranging the page. Enough
-            # viewport padding keeps the floating navigation below each crop.
-            for selector, filename in (('#accounts', 'dashboard.png'),
-                                       ('#resumeQueue', 'resume-queue.png')):
-                component = page.locator(selector)
-                box = component.bounding_box()
-                page.set_viewport_size(dict(width=1440, height=max(2000, math.ceil(box['height'] + 400))))
-                component.evaluate('''(element) => window.scrollTo({
-                    top: element.getBoundingClientRect().top + window.scrollY - 80,
-                    behavior: 'instant'
-                })''')
-                component.screenshot(path=str(output / filename), animations='disabled')
+            expect(page.locator('#statAvailable')).to_have_text('2 个')
+            expect(page.locator('#statRecovery')).to_have_text('今天 18:00')
+            expect(page.locator('#workspaceHealth .health')).to_have_count(6)
+            expect(page.locator('#recentActivity .feed')).to_have_count(4)
+            page.screenshot(path=str(output / 'overview.png'), animations='disabled')
+
+            # Availability includes the current profile, switchable excludes it.
+            page.locator('[data-highlight="switchable"]').click()
+            expect(page.locator('#accountsWrap [data-profile-ref]')).to_have_count(2)
+            expect(page.locator('#accountsWrap .profile-flag.current')).to_have_count(0)
+            page.locator('#poolFilters button').filter(has_text='有额度').click()
+            expect(page.locator('#accountsWrap [data-profile-ref]')).to_have_count(3)
+            page.locator('#poolFilters button').filter(has_text='全部').click()
+            visit('overview', 860)
+            # Navigation must expand the selected row even if cached data has not changed.
+            page.locator('#workspaceHealth .health').nth(1).click()
+            team = page.locator('[data-profile-ref="profile_demo_team"]')
+            expect(team.locator('.pool-more')).to_be_visible()
+            team.locator('.row-actions > .target').first.click()
+            expect(page.locator('#switchRestart')).to_be_enabled()
+            expect(page.locator('#switchImpact')).to_contain_text('会尝试恢复')
+            page.locator('#switchConfirm').check()
+            expect(page.locator('#switchBtn')).to_be_enabled()
+            page.locator('#switchRestart').click()
+            expect(page.locator('#switchConfirm')).not_to_be_checked()
+            expect(page.locator('#switchBtn')).to_be_disabled()
+            page.keyboard.press('Escape')
+            page.locator('#taskPreview .task-preview').first.click()
+            expect(page.locator('#resumeQueueList .resume-queue-detail').first).to_be_visible()
+
+            visit('extension', 660)
+            page.locator('#extBrowser').select_option('Chrome')
+            expect(page.locator('#extState')).to_have_text('已启用')
+            page.screenshot(path=str(output / 'extension-setup.png'), animations='disabled')
+            page.locator('#extBrowser').select_option('Edge')
+            expect(page.locator('#extState')).to_have_text('已停用')
+            expect(page.locator('#extPageUrl')).to_have_value('edge://extensions')
+            for width in (320, 390, 780, 781, 1016):
+                page.set_viewport_size(dict(width=width, height=844))
+                for view in ('extension', 'accounts', 'resumeQueue', 'overview', 'history'):
+                    page.locator(f'.dock [href="#{view}"]').click()
+                    expect(page.locator('#' + view)).to_be_visible()
+                    assert page.locator('#app').evaluate('e => e.scrollWidth <= e.clientWidth'), (width, view)
             page.close()
 
             panel = context.new_page()
@@ -245,7 +310,10 @@ def main():
             panel.locator('#switchToggle').click()
             expect(panel.locator('#switchBox')).to_be_visible()
             expect(panel.locator('#switchTarget')).to_contain_text('产品设计团队')
-            expect(panel.locator('#switchBadge')).to_have_text('可切换账号')
+            expect(panel.locator('#switchBadge')).to_have_text('其他授权 5 个')
+            expect(panel.locator('#primaryName')).to_have_text('5 小时')
+            expect(panel.locator('#secondaryName')).to_have_text('7 天')
+            expect(panel.locator('#quotaHint')).to_contain_text('当前适用 1 张')
             panel.screenshot(path=str(output / 'sidepanel.png'), animations='disabled')
             context.close()
         finally:
@@ -255,7 +323,7 @@ def main():
     assert not errors, errors
     print(json.dumps(dict(version=__version__, example_data_only=True, mutations=mutations,
         unexpected_requests=unexpected, browser_errors=errors,
-        images=[str(output / name) for name in ('dashboard.png', 'resume-queue.png', 'sidepanel.png')]),
+        images=[str(output / name) for name in ('dashboard.png', 'overview.png', 'resume-queue.png', 'extension-setup.png', 'sidepanel.png')]),
         ensure_ascii=False))
 
 

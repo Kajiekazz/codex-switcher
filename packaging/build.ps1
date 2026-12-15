@@ -11,6 +11,12 @@ try {
     $nativeArch = (& $Python -c 'import sysconfig; print("arm64" if "arm64" in sysconfig.get_platform() else "x64")').Trim()
     if (-not $Architecture) { $Architecture = $nativeArch }
     if ($Architecture -ne $nativeArch) { throw 'Use a native Python interpreter and runner for the target architecture.' }
+    & npm.cmd ci --prefix remote --ignore-scripts --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) { throw 'Remote access dependencies failed.' }
+    & node --test remote/server.test.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Remote access offline tests failed.' }
+    & node remote/build.mjs
+    if ($LASTEXITCODE -ne 0) { throw 'Remote access build failed.' }
     & $Python packaging\build_metadata.py
     if ($LASTEXITCODE -ne 0) { throw 'Build metadata failed.' }
     & $Python -m PyInstaller --noconfirm --distpath dist --workpath build packaging\CodexSwitcher.spec

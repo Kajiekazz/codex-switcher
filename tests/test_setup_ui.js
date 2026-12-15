@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const html = fs.readFileSync(path.join(__dirname, '../codex_switcher/dashboard.html'), 'utf8');
-const script = html.slice(html.indexOf('  // ---- first-run guide'), html.indexOf('  // ---- dock:'));
+const script = html.slice(html.indexOf('  // ---- first-run guide'), html.indexOf('  // One URL per view.'));
 
 function harness(respond) {
   const nodes = new Map(), calls = [];
@@ -23,7 +23,7 @@ function harness(respond) {
     return nodes.get(key);
   };
   $('#setupSteps').children = [0, 1, 2, 3].map(element);
-  const context = vm.createContext({ $, closeSettings() {}, openLoginModal() {},
+  const context = vm.createContext({ $, closeSettings() { return true; }, openLoginModal() {},
     el: (tag, text) => { const e = element(); e.textContent = text; return e; },
     LOGIN_LABELS: { waiting_for_input: '等待手动验证', queued: '排队中' }, api: async (url, options) => {
     const body = options && JSON.parse(options.body);

@@ -45,6 +45,21 @@ class LoginStatusTests(unittest.TestCase):
         self.session["profile_id"] = "profile-personal"
         self.assertEqual(self.overlay(), {})
 
+    def test_account_rows_only_expose_the_current_manual_step(self):
+        for step, kind, expected in (
+            ("email", None, "email"), ("verification", "email", "email_verification"),
+            ("password", None, "password"), ("unknown_step", None, ""),
+        ):
+            with self.subTest(step=step):
+                active = {**self.session, "status": "waiting_for_input", "device_code": None,
+                          "browser_step": step, "challenge": {"id": "private", "kind": kind}}
+                self.manager.active_map.return_value = {"profile-personal": active}
+                row = self.overlay()[self.session["email"]]
+                self.assertEqual(row["browser_step"], expected)
+                self.assertNotIn("challenge", row)
+                active["status"] = "waiting_for_cli"
+                self.assertEqual(self.overlay()[self.session["email"]]["browser_step"], "")
+
     def test_active_or_queued_login_stays_visible_after_credentials_exist(self):
         active = {**self.session, "status": "waiting_for_input", "device_code": None, "profile_id": "profile-personal"}
         self.manager.active_map.return_value = {"profile-personal": active}

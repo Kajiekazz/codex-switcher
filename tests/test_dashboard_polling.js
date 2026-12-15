@@ -160,6 +160,7 @@ for (const [action, url, timeout] of [
 ]) {
   test(action + ' prevents duplicate clicks and reconciles a stalled response without replay', async () => {
     const h = harness(path => path === url ? Promise.resolve({ok: true, json: () => new Promise(() => {})}) : undefined);
+    const result = action === 'switchAccount' ? '#switchMsg' : '#desktopResult';
     const button = h.ctx.$('#desktopRestartBtn');
     Object.assign(h.ctx.$('#switchTarget'), {value: 'profile_b', selectedOptions: [{text: 'fixture B'}]});
     h.ctx.$('#switchConfirm').checked = true;
@@ -167,12 +168,12 @@ for (const [action, url, timeout] of [
     assert.equal(button.disabled, true);
     await h.ctx[action]();
     await h.fire(5000);
-    assert.match(h.notice('#switchMsg'), /请勿重复操作/);
+    assert.match(h.notice(result), /请勿重复操作/);
     await h.fire(timeout);
     await request;
     await flush();
     assert.equal(button.disabled, false);
-    assert.match(h.notice('#switchMsg'), /暂时无法确认/);
+    assert.match(h.notice(result), /暂时无法确认/);
     assert.equal(h.calls.filter(c => c.url === url).length, 1);
     assert.equal(h.calls.find(c => c.url === url).options.signal.aborted, true);
     assert.ok(h.calls.some(c => c.url.startsWith('/api/desktop/status')));
@@ -369,6 +370,7 @@ test('background refresh failure keeps old success and ends short polling', asyn
 test('hiding stops pending and desktop polls; returning resumes all modules immediately', async () => {
   const h = harness(url => url === '/api/quota?background=1'
     ? Promise.resolve(response({ quota: { ok: false, pending: true }, pending: true })) : undefined);
+  h.ctx.$('#systemDetails').open = true;
   await h.ctx.refreshQuota(); assert.equal(Array.from(h.timers.values()).some(timer => timer.ms === 1500), true);
   h.ctx.document.hidden = true; h.ctx.dashboardVisibilityChanged();
   h.ctx.pollDashboard(); h.ctx.pollDesktop(); h.ctx.pollLoginModal(); await h.fire(1500);

@@ -57,7 +57,7 @@ function harness({ address = 'http://127.0.0.1:8787', stream = false, responsive
       });
     },
   });
-  vm.runInContext(script + '\nglobalThis.ui = { refresh, refreshStatus, refreshQuota, setQuotaIdentity, acceptQuota, suspendPanel, panelVisibilityChanged, startThemeStream };', context);
+  vm.runInContext(script + '\nglobalThis.ui = { renderQuota, refresh, refreshStatus, refreshQuota, setQuotaIdentity, acceptQuota, suspendPanel, panelVisibilityChanged, startThemeStream };', context);
   return {
     ui: context.ui, document, calls, timers, messages, streams, tabs, $: node,
     changeAddress(value) { address = value; addressChanged(value); },
@@ -96,6 +96,38 @@ const auth = (id = 'a') => ({ logged_in: true, profile_id: 'profile_' + id,
 const quota = (id = 'a', extra = {}) => ({ quota: { ok: true, profile_id: 'profile_' + id,
   email: 'same@example.com', account_id: 'workspace-' + id, fetched_at: '2026-11-07T13:00:00Z',
   primary_window: { used_percent: 20 }, ...extra } });
+
+test('sidepanel separates inventory from applicability and respects a weekly-only quota', () => {
+  const h = harness();
+  const primary_window = { used_percent: 33.4, window_seconds: 604800 };
+  for (const [credits, label] of [
+    [{ known: true, available_count: 3, applicable_available_count: 1 }, /重置券 3 张（当前适用 1 张）/],
+    [{ known: true, available_count: 0 }, /重置券 0 张/],
+    [{ known: false, available_count: 0 }, /券数未知/],
+  ]) {
+    h.ui.renderQuota(quota('a', {allowed: false, limit_reached: false, reset_credits: credits, primary_window,
+      secondary_window: null, window_states: {secondary_window: 'not_applicable'}}));
+    assert.match(h.$('#quotaHint').textContent, label);
+    assert.match(h.$('#quotaHint').textContent, /已用尽/);
+    assert.match(h.$('#quota5h').textContent, /剩 67%/);
+    assert.equal(h.$('#primaryName').textContent, '7 天');
+    assert.equal(h.$('#quota7d').textContent, '不适用');
+  }
+});
+
+test('sidepanel only highlights the last blocking reset and treats past estimates as unconfirmed', () => {
+  const h = harness();
+  const fetched_at = new Date().toISOString();
+  const primary_window = {used_percent: 100, reset_after_seconds: 3600};
+  const secondary_window = {used_percent: 100, reset_at: Date.now() + 7200000};
+  h.ui.renderQuota(quota('a', {fetched_at, primary_window, secondary_window}));
+  assert.match(h.$('#quota5h').textContent, /重置/);
+  assert.match(h.$('#quota7d').textContent, /恢复/);
+  h.ui.renderQuota(quota('a', {fetched_at: new Date(Date.now() - 7200000).toISOString(), primary_window, secondary_window}));
+  assert.match(h.$('#quota5h').textContent, /待刷新/);
+  assert.doesNotMatch(h.$('#quota7d').textContent, /恢复/);
+  assert.match(h.$('#quotaHint').textContent, /等待刷新/);
+});
 
 test('sidepanel starts independent reads and paints identity and targets before a slow quota', async () => {
   const h = harness();

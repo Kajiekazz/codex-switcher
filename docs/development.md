@@ -26,6 +26,21 @@ pythonw switcher.pyw
 
 自动切号、自动重启、自动用券等开关在设置中调整，见[配置参考](reference.md#启动参数)。「持续到完成」默认开启该会话的自动恢复，统一暂停开关位于设置。续跑先补建缺失目标，失败时仍投递「继续」并单独记录警告。控制台 HTML 在请求时读取，修改 `dashboard.html` 后刷新页面即可；修改服务端 Python 代码后重启服务。
 
+## 远程访问
+
+源码运行时，在根目录准备 Node.js 24、npm 和上面的 Python 构建依赖。只使用本地服务可以跳过。安装版随包提供远程组件。
+
+```powershell
+npm.cmd ci --prefix remote --ignore-scripts --no-audit --no-fund
+node remote/build.mjs
+node --test remote/server.test.mjs
+python packaging/check_remote.py
+```
+
+`remote_access.py` 按需启停连接，`remote_gate.py` 负责设备确认和请求授权。通过确认后，请求交给原有的 `api.py` 和 `dashboard.html`。添加接口时同步检查其权限和敏感字段。
+
+浏览器联测需要已安装 Chrome。脚本拦截网络请求，使用临时目录、示例账号和本机回环服务验证二维码、授权、数据同步、撤销及断开，不会开通真实公网链接。
+
 ## 测试
 
 运行全部单元测试：
@@ -53,13 +68,13 @@ python -m unittest discover -s tests -p "test_resume_queue.py" -v
 
 ## 更新文档截图
 
-在仓库根目录运行以下命令可生成账号池、续跑任务和扩展侧栏的截图。
+在仓库根目录运行以下命令，使用示例数据生成管理页和浏览器侧栏截图。
 
 ```powershell
 python packaging/capture_docs.py
 ```
 
-默认更新 `docs/dashboard.png`、`docs/resume-queue.png`、`docs/sidepanel.png`；预览可追加 `--output work/docs-preview`。需要 Python Playwright 和已安装的 Chromium（项目登录组件下载的浏览器或系统 Chrome），脚本不会下载浏览器。
+默认更新 `docs/dashboard.png`、`docs/overview.png`、`docs/resume-queue.png`、`docs/extension-setup.png` 和 `docs/sidepanel.png`。脚本同时检查页面跳转、详情展开、切换确认和窄屏布局。预览可追加 `--output work/docs-preview`。需要 Python Playwright 和已安装的 Chromium（项目登录组件下载的浏览器或系统 Chrome），脚本不会下载浏览器。
 
 截图使用当前 HTML / JavaScript、固定时间和示例账号数据。脚本拦截全部网络请求，以预设响应替代 API，并拒绝写请求和未知请求；无需启动本地服务，不连接真实账号池或执行切换、续跑。
 

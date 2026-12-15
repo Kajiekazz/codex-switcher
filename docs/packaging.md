@@ -12,7 +12,7 @@
 
 ## 本地构建
 
-使用目标架构的 Windows 和 Python 3.14，以及 Inno Setup 7 编译器：
+请准备目标架构的 Windows、Python 3.14、Node.js 24（含 npm）和 Inno Setup 7。构建脚本按 `remote/package-lock.json` 安装依赖，运行离线测试后将 OpenTunnel 客户端打包。安装版复用 Playwright 随附的 Node 运行时，用户无需另装 Node 或 Rust。
 
 ```powershell
 python -m pip install -r packaging/requirements-build.txt
@@ -35,12 +35,12 @@ python -m pip install -r packaging/requirements-build.txt
 
 | 触发 | 结果 |
 |---|---|
-| `main` 相关代码变更 | 原生 x64、ARM64 构建和验证，保留 14 天的下载产物 |
+| `main` 或 `feature/remote-access` 相关代码变更 | 原生 x64、ARM64 构建和验证，保留 14 天的下载产物 |
 | Pull Request | 同样构建和测试，不发布 Release |
 | 手动 `Run workflow` | 对选定分支构建两种架构 |
 | `v*` 标签 | 两个架构都成功后，将安装包及校验文件上传到对应 Release |
 
-x64 使用 `windows-2025`，ARM64 使用 `windows-11-arm`，各自安装原生 Python、Playwright 和 PyInstaller。构建后校验主程序、Python DLL、Playwright Node 驱动及二维码解析扩展的机器类型；在清空开发工具 PATH 和空数据目录中验证启动、重复启动、引导、二维码导入和退出。二维码使用公开测试密钥，CI 不使用个人账号，不会触发真实绑定、切号或续跑。
+x64 使用 `windows-2025`，ARM64 使用 `windows-11-arm`，各自安装原生 Python、Playwright 和 PyInstaller。构建后校验主程序、Python DLL、Playwright Node 驱动及二维码解析扩展的机器类型；在清空开发工具 PATH 和空数据目录中验证启动、重复启动、引导、二维码导入和退出。二维码使用公开测试密钥。远程组件在回环地址上离线自检，同时验证启动时远程访问处于关闭状态。CI 不使用个人账号，不建立公网连接，不触发真实绑定、切号或续跑。
 
 ARM64 包的应用、Python 和驱动为原生 ARM64。实际下载的浏览器由 Playwright 版本决定，Windows 上可能通过系统的 x64 兼容支持运行。Windows 10 的源码基础服务与安装版自动登录组件要求不同，浏览器系统要求以当前 Playwright 支持范围为准。
 

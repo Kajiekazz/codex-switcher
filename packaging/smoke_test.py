@@ -88,6 +88,12 @@ def main():
         blocker.bind(("127.0.0.1", port))
         blocker.listen()
         try:
+            offline = subprocess.run([
+                str(binary.parent / "_internal/playwright/driver/node.exe"), "--use-system-ca",
+                str(binary.parent / "_internal/remote/bridge.mjs"), "--self-test",
+            ], env=env, capture_output=True, text=True, timeout=30, creationflags=flags)
+            assert offline.returncode == 0 and "PASS remote offline" in offline.stdout, "remote self-test failed"
+            result["remote_offline"] = True
             diagnose = folder / "diagnose.json"
             subprocess.run([str(binary), "--diagnose", str(diagnose)], env=env, timeout=20,
                            check=True, creationflags=flags)
@@ -127,6 +133,11 @@ def main():
             assert 'id="goalPicker"' in dashboard and 'id="resumeQueueList"' in dashboard
             assert 'id="poolFilters"' in dashboard and 'id="poolSort"' in dashboard
             assert dashboard.index('id="accounts"') < dashboard.index('id="resumeQueue"')
+            assert 'id="remoteBtn"' in dashboard and 'id="remoteDialog"' in dashboard
+            req = urllib.request.Request(base + "/api/remote/status", headers={"X-Switcher-Remote": "dashboard"})
+            with urllib.request.urlopen(req, timeout=5) as response:
+                assert json.load(response) == {"ok": True, "phase": "idle"}
+            result["remote_default_off"] = True
             result["account_pool_and_managed_tasks"] = True
             result["verification_input_and_resume_modes"] = True
             post("/api/setup/progress", {"confirm": True, "step": 2, "browser_mode": "local", "local_selected": False})

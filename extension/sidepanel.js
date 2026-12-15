@@ -121,7 +121,7 @@ function applyThemeName(name) {
   try {
     localStorage.setItem(THEME_CACHE_KEY, name || "");
   } catch (_) {
-    /* private mode: the head bootstrap just starts light */
+    /* private mode: the head bootstrap starts dark */
   }
 }
 
@@ -144,7 +144,7 @@ async function syncTheme() {
 }
 
 function applyThemeState(payload) {
-  const theme = (payload && payload.theme) || "light";
+  const theme = (payload && payload.theme) || "dark";
   const root = document.documentElement;
   if (root.dataset.theme === theme && root.classList.contains("dark") ===
       (theme === "dark" || (theme === "auto" && SYSTEM_DARK.matches))) {
@@ -204,22 +204,33 @@ function setConn(ok, text) {
   $("#conn").textContent = text;
 }
 
-function barColor(remaining) {
-  if (remaining === null || remaining === undefined) return "";
-  if (remaining < 20) return "bad";
-  if (remaining < 50) return "warn";
-  return "";
+function windowName(win, fallback) {
+  const seconds = Number(win?.window_seconds);
+  if (!Number.isFinite(seconds) || seconds <= 0) return fallback;
+  for (const [unit, label] of [[86400, "天"], [3600, "小时"], [60, "分钟"], [1, "秒"]]) {
+    if (seconds % unit === 0) return seconds / unit + " " + label;
+  }
+  return fallback;
 }
 
-function fmtReset(epochSeconds) {
-  if (!epochSeconds) return "";
-  const when = new Date(epochSeconds * 1000);
-  const diffMinutes = Math.round((when.getTime() - Date.now()) / 60000);
-  const clock = when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (diffMinutes <= 0) return "即将重置";
-  if (diffMinutes < 60) return `${diffMinutes} 分钟后重置（${clock}）`;
-  if (diffMinutes < 60 * 36) return `${Math.round(diffMinutes / 60)} 小时后重置（${clock}）`;
-  return `${Math.round(diffMinutes / 1440)} 天后重置`;
+function resetTime(win, sampledAt) {
+  const value = win?.reset_at;
+  if (Number.isFinite(value) && value > 0) return value > 1e12 ? value : value * 1000;
+  const relative = win?.reset_after_seconds;
+  const sample = Date.parse(sampledAt || "");
+  if (!Number.isFinite(relative) || relative < 0 || !Number.isFinite(sample)) return null;
+  return sample + relative * 1000;
+}
+
+function fmtReset(ms, recovery) {
+  if (!ms || !Number.isFinite(new Date(ms).getTime())) return "重置时间未知";
+  if (ms <= Date.now()) return "已到重置时间，待刷新";
+  const date = new Date(ms);
+  const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
+  const days = day(date) - day(new Date());
+  const prefix = days === 0 ? "今天" : days === 1 ? "明天" : (date.getMonth() + 1) + " 月 " + date.getDate() + " 日";
+  const clock = date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return prefix + " " + clock + (recovery ? " 恢复" : " 重置");
 }
 
 function profileRef(profile) {
@@ -282,54 +293,58 @@ function renderStatus(status) {
     $("#accountMail").textContent = "";
     $("#account").title = "";
   }
-  const badge = $("#switchBadge");
-  badge.textContent = sw.enabled ? "可切换账号" : "暂不可切换";
-  badge.className = "badge" + (sw.enabled ? " ok" : "");
-  badge.title = sw.message || "";
+  // Status and snapshots arrive independently. Only matching snapshots
+  // establish whether an additional authorized workspace is present.
+  paintSwitchBadge(sw, auth, switchState.snapshots);
   const total = status.accounts ? status.accounts.total : 0;
   $("#poolBadge").textContent = "账号池 " + total + " 个";
 }
 
 function renderQuota(payload) {
   const quota = payload.quota || {};
-  const five = quota.primary_window || null;
-  const week = quota.secondary_window || null;
-
-  const paint = (label, win, barEl, textEl) => {
-    if (!win || typeof win.used_percent !== "number") {
-      barEl.style.width = "0%";
-      barEl.className = "";
-      textEl.textContent = "—";
-      return null;
+  const windows = [
+    ["primary_window", "#primaryName", "主窗口", "#bar5h", "#quota5h"],
+    ["secondary_window", "#secondaryName", "次窗口", "#bar7d", "#quota7d"],
+  ].map(([key, name, fallback, bar, text]) => {
+    const win = quota.ok && quota[key];
+    $(name).textContent = windowName(win, fallback);
+    const used = win?.used_percent;
+    const left = Number.isFinite(used) && used >= 0 && used <= 100 ? 100 - used : null;
+    return { key, bar: $(bar), text: $(text), left, reset: resetTime(win, quota.fetched_at) };
+  });
+  const empty = windows.filter(item => item.left === 0);
+  const recovery = empty.length && empty.every(item => item.reset > Date.now())
+    ? Math.max(...empty.map(item => item.reset)) : null;
+  const due = windows.some(item => item.reset && item.reset <= Date.now());
+  for (const { key, bar, text, left, reset } of windows) {
+    bar.style.width = (left ?? 0) + "%";
+    bar.className = left === 0 ? "bad" : left !== null && left <= 20 ? "warn" : "";
+    const blocking = !!recovery && reset === recovery && left === 0 && !due;
+    text.className = blocking ? "recovery" : "";
+    if (left === null) {
+      text.textContent = quota.window_states?.[key] === "not_applicable" ? "不适用" : "—";
+      continue;
     }
-    const remaining = Math.max(0, Math.min(100, 100 - win.used_percent));
-    // The bar fills with what is LEFT, so a full bar always means "plenty".
-    barEl.style.width = remaining + "%";
-    barEl.className = barColor(remaining);
-    textEl.textContent = `剩 ${remaining}% · ${fmtReset(win.reset_at)}`;
-    return remaining;
-  };
-
-  const fiveLeft = paint("5h", five, $("#bar5h"), $("#quota5h"));
-  const weekLeft = paint("7d", week, $("#bar7d"), $("#quota7d"));
+    const value = left > 0 && left < 1 ? "<1" : left > 99 && left < 100 ? ">99" : Math.round(left);
+    text.textContent = "剩 " + value + "% · " + fmtReset(reset, blocking);
+  }
 
   const hint = $("#quotaHint");
-  const credits = quota.reset_credits || {};
-  const creditText = credits.known === false
-    ? ""
-    : Number(credits.applicable_available_count || credits.available_count || 0) > 0
-      ? ` · 重置券 ${Number(credits.applicable_available_count || credits.available_count)} 张`
-      : "";
+  const credits = quota.reset_credits;
+  const count = value => value != null && value !== "" && Number.isFinite(Number(value)) && Number(value) >= 0
+    ? Math.floor(Number(value)) : null;
+  const applicable = count(credits?.applicable_available_count);
+  const stock = count(credits?.available_count) ?? applicable;
   if (quota.pending && !quota.ok) {
     hint.textContent = "正在读取额度…";
   } else if (!quota.ok) {
-    hint.textContent = "额度不可用" + (quota.error ? "（" + quota.error + "）" : "") + "，徽章显示 ?";
-  } else if (quota.limit_reached) {
-    hint.textContent = "当前额度已用尽，可切换到有额度的账号。" + creditText;
-  } else if (fiveLeft !== null) {
-    hint.textContent = `主窗口剩余 ${fiveLeft}%（显示于工具栏徽章）` + (weekLeft === null ? "" : `，次窗口剩余 ${weekLeft}%`) + creditText;
+    hint.textContent = "额度不可用" + (quota.error ? "（" + quota.error + "）" : "");
   } else {
-    hint.textContent = "工具栏徽章显示主窗口剩余额度。" + creditText;
+    const limited = quota.limit_reached === true || quota.allowed === false || empty.length > 0;
+    const label = due ? "等待刷新" : limited ? "额度已用尽" : quota.allowed === true ? "额度可用" : "可用状态待确认";
+    const inventory = credits?.known === false || stock === null ? "券数未知" : "重置券 " + stock + " 张" +
+      (applicable != null && applicable !== stock ? "（当前适用 " + applicable + " 张）" : "");
+    hint.textContent = label + " · " + inventory;
   }
   const sample = Date.parse(quota.fetched_at || "");
   if (Number.isFinite(sample)) hint.textContent += " · 更新于 " + new Date(sample).toLocaleTimeString();
@@ -429,6 +444,15 @@ async function refreshQuota(force = false) {
   return quotaFlight;
 }
 
+function paintSwitchBadge(sw, current, snapshots) {
+  const valid = (snapshots || []).filter(item => item.email && item.in_pool !== false &&
+    !item.identity_error && !item.expired && !item.disabled && !isCurrentProfile(item, current));
+  const badge = $("#switchBadge");
+  badge.textContent = !sw.enabled ? "暂不可切换" : valid.length ? "其他授权 " + valid.length + " 个" : "暂无其他有效授权";
+  badge.className = "badge" + (sw.enabled && valid.length ? " ok" : " plain");
+  badge.title = sw.message || "";
+}
+
 function updateSwitchButton() {
   const enabled = !!(switchState.switching && switchState.switching.enabled);
   $("#switchBtn").disabled = !enabled || !$("#switchTarget").value || !$("#switchConfirm").checked;
@@ -463,10 +487,7 @@ function renderSwitch(data) {
     if (snapshots.some((item) => profileRef(item) === previous)) select.value = previous;
   }
   if (previous && previous !== select.value) $("#switchConfirm").checked = false;
-  const badge = $("#switchBadge");
-  badge.textContent = enabled ? "可切换账号" : "暂不可切换";
-  badge.className = "badge" + (enabled ? " ok" : "");
-  badge.title = sw.message || "";
+  paintSwitchBadge(sw, current, snapshots);
   updateSwitchButton();
 }
 

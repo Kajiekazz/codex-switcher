@@ -82,6 +82,16 @@ class ThemeEventStreamTests(unittest.TestCase):
         self.fail("no data frame before the timeout")
 
     # ------------------------------------------------------------------ tests
+    def test_first_paint_defaults_to_dark_and_honors_saved_theme(self):
+        for preference in (None, "light", "auto", "dark"):
+            with self.subTest(preference=preference):
+                if preference is not None:
+                    self._post_theme(preference)
+                with urllib.request.urlopen(self.base + "/", timeout=10) as response:
+                    page = response.read().decode("utf-8")
+                expected = preference or "dark"
+                self.assertIn(f'<html lang="zh-CN" data-theme="{expected}">', page)
+
     def test_stream_opens_with_the_current_theme(self):
         stream = urllib.request.urlopen(
             self.base + "/api/theme/events", timeout=10

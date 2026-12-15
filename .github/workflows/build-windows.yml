@@ -2,10 +2,11 @@ name: Build Windows installers
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/remote-access]
     tags: ['v*']
     paths:
       - 'codex_switcher/**'
+      - 'remote/**'
       - 'packaging/**'
       - 'tests/**'
       - 'switcher.pyw'
@@ -13,6 +14,7 @@ on:
   pull_request:
     paths:
       - 'codex_switcher/**'
+      - 'remote/**'
       - 'packaging/**'
       - 'tests/**'
       - 'switcher.pyw'

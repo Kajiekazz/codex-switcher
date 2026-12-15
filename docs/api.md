@@ -13,6 +13,21 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/health'
 Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 ```
 
+## 远程访问
+
+以下接口仅供本机管理页使用。请求须带 `X-Switcher-Remote: dashboard`。写入还需同源 `Origin`、JSON 请求体和 `confirm=true`。控制接口不允许跨域，也不通过远程连接开放。
+
+| 路径 | 方法 | 作用 |
+|---|---|---|
+| `/api/remote/status` | GET | 状态、到期时间和待确认设备数量，不含邀请链接 |
+| `/api/remote/details` | GET | 远程访问窗口使用的完整链接、二维码和设备列表 |
+| `/api/remote/start` | POST | 开启连接，`minutes` 可选 10、60、480、1440，默认 480 |
+| `/api/remote/stop` | POST | 断开连接并撤销所有设备授权 |
+| `/api/remote/approve` | POST | 允许 `device_id` 对应的待确认设备 |
+| `/api/remote/revoke` | POST | 拒绝待确认请求或撤销已授权设备，传 `device_id` |
+
+已授权设备复用原管理页和业务接口，继续执行各接口的确认检查。[使用指南](usage.md#远程访问)列出了仅限本机的操作。
+
 ## 状态与配置
 
 | 方法 | 路径 | 参数或请求体示例 | 返回内容 / 条件 |
