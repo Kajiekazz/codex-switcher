@@ -168,6 +168,25 @@ class ExecutionPerformanceTests(unittest.TestCase):
         self.append(event("task_complete", error={"codex_error_info": "server_overloaded"}))
         self.assertTrue(self.state()["capacity_limited"])
 
+    def test_cold_read_can_find_a_turn_beyond_eight_mib_without_parsing_tool_output(self):
+        self.path.write_bytes(event("task_started", "long") + output(10 * 1024 * 1024)
+                              + output(200_000) * 39)
+        with mock.patch.object(execution, "_event", wraps=execution._event) as parse:
+            state = self.state()
+        self.assertEqual((state["state"], state["turn_id"]), ("running", "long"))
+        self.assertEqual(parse.call_count, 1)
+        self.append(event("task_complete", "long", error={"code": "usage_limit_reached"}))
+        self.assertTrue(self.state()["usage_limited"])
+
+    def test_reverse_lines_respect_block_boundary_and_limit(self):
+        import io
+        for padding in (0, 1, 2, 250):
+            data = b'first\n' + b'x' * (256 * 1024 - padding) + b'\nend'
+            expected = list(reversed(data.splitlines()))
+            self.assertEqual([line for _, line in execution.reverse_lines(io.BytesIO(data), len(data)) if line], expected)
+            self.assertEqual([line for _, line in execution.reverse_lines(io.BytesIO(data), len(data), limit=4)
+                              if line], [b'end'])
+
     def test_simultaneous_reads_scan_the_same_file_once(self):
         self.path.write_bytes(event("task_started") + output() * 100)
         barrier = threading.Barrier(8)

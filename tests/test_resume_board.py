@@ -347,6 +347,42 @@ class PauseTests(unittest.TestCase):
         self.assertEqual(service._resume_after_switch(switched)["skipped"], "no_armable_goal")
         self.assertEqual(self.calls, [])
 
+    def test_two_enrollments_only_recover_the_newer_quota_failure_and_report_both_decisions(self):
+        service = self.service()
+        for tid in ("done", "limited"):
+            self.states[tid] = {"state": "running", "turn_id": "enrolled"}
+            service.register_running(tid, "enrolled")
+            service._watching[tid]["at"] = "2026-12-15T15:40:28Z"
+        self.states["done"] = {"state": "ended", "turn_id": "enrolled", "at": "2026-12-15T15:54:52Z"}
+        self.states["limited"] = {"state": "ended", "turn_id": "new", "at": "2026-12-15T15:55:02Z",
+                                  "usage_limited": True}
+        plan = service.capture_before_switch()
+        self.assertEqual(plan["eligible"], {"limited": "usage_limited"})
+        self.assertEqual(service.startup_recovery_ids(), ["limited"])
+        preview = service.list()["resume_queue"]["switch_preview"]
+        self.assertEqual(preview["done"]["reason"], "single_turn_finished")
+        self.assertTrue(preview["limited"]["eligible"])
+        service.on_account_switched(SimpleNamespace(resume_context=plan, desktop_restart={"ok": True}))
+        self.wait(service)
+        self.assertEqual([row["thread"] for row in self.queue], ["limited"])
+        self.assertEqual(self.goals["limited"], "paused")
+        records = self.service().list()["resume_queue"]["switch_history"]
+        self.assertEqual({r["thread_id"]: r["decision"] for r in records},
+                         {"done": "single_turn_finished", "limited": "dispatched"})
+
+    def test_following_new_turn_never_replays_old_snapshot_after_a_manual_restart(self):
+        service = self.service()
+        self.states["a"] = {"state": "running", "turn_id": "first"}
+        service.register_running("a", "first")
+        service._watching["a"]["at"] = "2026-12-15T15:40:28Z"
+        self.states["a"].update(turn_id="second", at="2026-12-15T15:55:02Z")
+        plan = service.capture_before_switch()
+        self.assertEqual(plan["eligible"], {"a": "running_before_switch"})
+        self.states["a"].update(turn_id="third", at="2026-12-15T15:57:20Z")
+        result = service.on_account_switched(SimpleNamespace(resume_context=plan, desktop_restart={"ok": True}))
+        self.assertEqual(result["skipped_goals"][0]["reason"], "registration_turn_changed")
+        self.assertFalse(self.calls)
+
     def test_same_registered_turn_recovers_after_quota_or_capacity_interruptions(self):
         service = self.service()
         self.states["ordinary"] = {"state": "running", "turn_id": "original"}

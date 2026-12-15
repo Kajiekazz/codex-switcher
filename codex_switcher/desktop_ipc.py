@@ -74,6 +74,48 @@ class DesktopControl:
     def interrupt(self, thread_id: str, turn_id: str) -> dict:
         if not thread_id or not turn_id:
             raise DesktopIpcError("confirmed_turn_required")
+        result = self._owner(thread_id, "thread-follower-interrupt-turn", {
+            "mode": "user-stop", "expectedTurnId": turn_id,
+        }, 4)
+        if result.get("ok") is not True or result.get("interruptedTurnId") != turn_id:
+            raise DesktopIpcError("desktop_stop_not_confirmed")
+        if result.get("goalPauseError"):
+            raise DesktopIpcError(str(result["goalPauseError"])[:300])
+        return {"stopped": True, "turn_id": turn_id, "evidence": "desktop_ipc"}
+
+    def steer(self, thread_id, turn_id, text, client_id, *, check_turn):
+        """The owner performs turn/steer. Never retry an ambiguous delivery."""
+        if not thread_id or not turn_id or not text or not client_id:
+            raise DesktopIpcError("confirmed_turn_required")
+        response = self._owner(thread_id, "thread-follower-steer-turn", {
+            "expectedTurnId": turn_id, "clientUserMessageId": client_id,
+            "input": [{"type": "text", "text": text, "text_elements": []}],
+            "attachments": [], "restoreMessage": {
+                "id": client_id, "text": text, "context": {"commentAttachments": []},
+            },
+        }, 1, check_turn=check_turn)
+        result = response.get("result", response)
+        if not isinstance(result, dict) or result.get("turnId") != turn_id:
+            raise DesktopIpcError("desktop_steer_not_confirmed")
+        return {"turn_id": turn_id, "evidence": "desktop_ipc"}
+
+    def read_model(self, thread_id):
+        settings = self._owner(thread_id, "thread-follower-read-model-settings", {}, 1).get("settings")
+        model = settings.get("model") if isinstance(settings, dict) else None
+        if not isinstance(model, str) or not model:
+            raise DesktopIpcError("desktop_model_not_confirmed")
+        return model
+
+    def update_model(self, thread_id, model):
+        response = self._owner(thread_id, "thread-follower-update-thread-settings", {
+            "threadSettings": {"model": model},
+        }, 2)
+        if response.get("applied") is not True:
+            raise DesktopIpcError("desktop_model_not_confirmed")
+
+    def _owner(self, thread_id, action, params, version, *, check_turn=None):
+        if not thread_id:
+            raise DesktopIpcError("thread_required")
         pipe = self.pipe_factory()
         deadline = time.monotonic() + self.timeout
         client = "initializing-client"
@@ -114,15 +156,15 @@ class DesktopControl:
             target = owner.get("handledByClientId")
             if not isinstance(target, str) or not target:
                 raise DesktopIpcError("desktop_thread_owner_not_found")
-            response = request("thread-follower-interrupt-turn", {
-                "conversationId": thread_id, "mode": "user-stop", "expectedTurnId": turn_id,
-            }, 4, target)
-            result = response.get("result") or {}
-            if result.get("ok") is not True or result.get("interruptedTurnId") != turn_id:
-                raise DesktopIpcError("desktop_stop_not_confirmed")
-            if result.get("goalPauseError"):
-                raise DesktopIpcError(str(result["goalPauseError"])[:300])
-            return {"stopped": True, "turn_id": turn_id, "evidence": "desktop_ipc"}
+            if check_turn is not None and not check_turn():
+                raise DesktopIpcError("turn_changed")
+            response = request(action, {"conversationId": thread_id, **params}, version, target)
+            if response.get("handledByClientId", target) != target:
+                raise DesktopIpcError("desktop_owner_changed")
+            result = response.get("result")
+            if not isinstance(result, dict):
+                raise DesktopIpcError("desktop_ipc_invalid_response")
+            return result
         except (OSError, ValueError, TypeError, KeyError) as exc:
             raise DesktopIpcError("desktop_ipc_invalid_response") from exc
         finally:

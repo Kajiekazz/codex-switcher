@@ -239,6 +239,12 @@ class GoalResumeService:
         #: outcome of the most recent post-switch auto resume, surfaced in
         #: /api/goals so "换号后什么都没发生" is explainable.
         self._last_auto: dict | None = None
+        self._decisions_path = self._history_path.with_name("resume-decisions.json")
+        try:
+            saved = json.loads(self._decisions_path.read_text(encoding="utf-8"))
+            self._decisions = [row for row in saved if isinstance(row, dict) and row.get("thread_id")][-300:]
+        except (OSError, ValueError, TypeError):
+            self._decisions = []
         #: Keeps a queued message owned after the job ends: the desktop app may
         #: take minutes or lose a wake during its restart for a switch.
         #: Queue disappearance only confirms removal, not execution: editing or
@@ -681,6 +687,27 @@ class GoalResumeService:
             registered=registered, watching=watching, auto_enabled=payload["auto_resume"]["enabled"],
             capacity=(payload["capacity_recovery"] or {}).get("entries"),
         )
+        auto = payload["auto_resume"]
+        plan = self._switch_plan(list(registered), {g["thread_id"]: g for g in goals}, execution,
+                                 payload["last_resume"], preview=True)
+        reasons = {row["thread_id"]: row["reason"] for row in plan["skipped"]}
+        payload["resume_queue"]["switch_preview"] = {
+            tid: {"eligible": bool(auto["enabled"] and self.enabled() and tid in plan["eligible"]),
+                  "reason": ("goal_resume_disabled" if not self.enabled() else
+                             "auto_resume_disabled" if not auto["enabled"] else
+                             plan["eligible"].get(tid) or reasons.get(tid) or "idle_or_unconfirmed")}
+            for tid in registered
+        }
+        for row in payload["resume_queue"]["registrations"]:
+            tid = row["thread_id"]
+            row["different_turn"] = self._different_registered_turn(tid, execution.get(tid) or {})
+            row["can_interrupt"] = bool((execution.get(tid) or {}).get("state") == "running"
+                                        and execution[tid].get("turn_id") and not row.get("archived"))
+        with self._lock:
+            payload["resume_queue"]["switch_history"] = [
+                dict(row) for row in reversed(self._decisions)
+                if row["thread_id"] in registered or row["thread_id"] in payload["last_resume"]
+            ]
         payload["paused_threads"] = pauses
         payload["history_path"] = self.history_path()
         payload["error"] = error
@@ -710,6 +737,9 @@ class GoalResumeService:
                 with self._lock:
                     registration = self._watching.pop(thread_id)
                     previous = registration.get("previous_job_id")
+                    if not previous and (self._pauses.get(thread_id) or {}).get("registration"):
+                        self._pauses.pop(thread_id)
+                        self._save_pauses()
                     if previous:
                         # Do not resurrect an old dispatch after unmarking.
                         self._pauses[thread_id] = {"at": _now_iso(), "removed_job_id": previous}
@@ -759,8 +789,11 @@ class GoalResumeService:
         wanted = self._registered_ids()
         goals = {row["thread_id"]: row for row in self._goals_provider()}
         execution = self._execution_provider(wanted)
+        return self._switch_plan(wanted, goals, execution, self._last_resume_by_thread(),
+                                 allow_capacity_blocked=allow_capacity_blocked)
+
+    def _switch_plan(self, wanted, goals, execution, latest, *, allow_capacity_blocked=False, preview=False):
         eligible, skipped, running_turns = {}, [], {}
-        latest = self._last_resume_by_thread()
         for tid in wanted:
             status = (goals.get(tid) or {}).get("status")
             current = execution.get(tid) or {}
@@ -774,7 +807,8 @@ class GoalResumeService:
             )
             if self.is_paused(tid):
                 reason = "paused_by_user"
-            elif current.get("archived") or thread_archived(config.state_db_path(), tid):
+            elif (current.get("archived") or (goals.get(tid) or {}).get("archived") or
+                  (not preview and thread_archived(config.state_db_path(), tid))):
                 reason = "archived"
             elif self._different_registered_turn(tid, current):
                 reason = "registration_turn_changed"
@@ -793,25 +827,38 @@ class GoalResumeService:
                 running_turns[tid] = current.get("turn_id")
                 continue
             else:
-                reason = "idle_or_unconfirmed"
+                reason = ("single_turn_finished" if once and current.get("state") == "ended"
+                          else "idle_or_unconfirmed")
             skipped.append({"thread_id": tid, "status": status, "reason": reason})
         return {"eligible": eligible, "running_turns": running_turns, "skipped": skipped,
+                "captured_turns": {tid: (execution.get(tid) or {}).get("turn_id") for tid in eligible},
                 "continuation_modes": {tid: self.continuation_mode(tid) for tid in eligible}, "at": _now_iso()}
 
     def _different_registered_turn(self, tid, current, before=None):
-        """A watch-only one-turn enrollment does not follow a later manual turn."""
+        """Enrollment follows the chat. A switch is bound to one captured turn."""
+        observed = current.get("turn_id")
+        if before and observed and observed != before:
+            return True
         with self._lock:
             mark = self._watching.get(tid)
             if not mark or self._modes.get(tid) != "once":
                 return False
-            expected = mark["turn_id"]
-        return (bool(before) and before != expected) or (current.get("turn_id") or before) != expected
+        if (observed or before) == mark["turn_id"]:
+            return False
+        # A subsequent legitimate turn can start and exhaust quota between
+        # monitor polls. Require dated rollout evidence after enrollment, never
+        # bind a stale/missing observation to an unrelated older request.
+        if not observed:
+            return False
+        evidence_at = self._goal_update_time({"updated_at": current.get("at")})
+        enrolled_at = self._goal_update_time({"updated_at": mark.get("at")})
+        return not (evidence_at and enrolled_at and evidence_at >= enrolled_at)
 
     def _unfinished_once(self, tid, last, current):
         with self._lock:
             registration = self._watching.get(tid)
         if registration:
-            return (current.get("turn_id") == registration.get("turn_id") and
+            return (bool(current.get("turn_id")) and not self._different_registered_turn(tid, current) and
                     (current.get("state") in {"running", "interrupted"} or current.get("usage_limited")
                      or current.get("capacity_limited") or current.get("reason") == "writer_not_confirmed"))
         receipt = last.get("execution") or {}
@@ -860,7 +907,37 @@ class GoalResumeService:
         )
         self._last_auto = dict(outcome)
         self._last_auto["at"] = _now_iso()
+        self._record_switch_decisions(switch_result, outcome)
         return outcome
+
+    def _record_switch_decisions(self, switch_result, outcome):
+        """Keep per-chat decisions across restarts without account or message data."""
+        context = getattr(switch_result, "resume_context", None)
+        context = context if isinstance(context, dict) else {}
+        reasons = {row.get("thread_id"): row.get("reason") for row in outcome.get("skipped_goals", [])}
+        eligible = context.get("eligible") or {}
+        job = outcome.get("job") or {}
+        attempted = outcome.get("thread_ids") or []
+        at = _now_iso()
+        rows = []
+        for tid in dict.fromkeys([*self._registered_ids(), *reasons, *attempted]):
+            submitted = bool(tid in attempted and outcome.get("ok") and job.get("id"))
+            reason = ("dispatched" if submitted else reasons.get(tid) or outcome.get("skipped")
+                      or ("dispatch_failed" if not outcome.get("ok") else "not_in_snapshot"))
+            rows.append({"thread_id": tid, "at": at, "decision": reason,
+                         "before": eligible.get(tid), "job_id": job.get("id") if submitted else None})
+        if not rows:
+            return
+        with self._lock:
+            self._decisions = (self._decisions + rows)[-300:]
+            try:
+                self._decisions_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self._decisions_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(self._decisions), encoding="utf-8")
+                os.replace(tmp, self._decisions_path)
+            except OSError:
+                # Diagnostic persistence must not change a successful switch.
+                self._last_auto["history_unavailable"] = True
 
     def on_quota_recovered(self, email: str) -> dict:
         """Recover opted-in quota-blocked chats without switching accounts."""
@@ -1115,12 +1192,14 @@ class GoalResumeService:
                 skipped_goals.append({"thread_id": tid, "reason": "paused_by_user"})
                 continue
             current = current_states.get(tid) or {}
-            previous_turn = (context.get("running_turns") or {}).get(tid)
+            previous_turn = ((context.get("captured_turns") or {}).get(tid)
+                             or (context.get("running_turns") or {}).get(tid))
             if reason and self._different_registered_turn(tid, current, previous_turn):
                 skipped_goals.append({"thread_id": tid, "reason": "registration_turn_changed"})
                 continue
             if reason == "running_before_switch" and (
-                current.get("state") == "ended" or (
+                (current.get("state") == "ended" and not current.get("usage_limited")
+                 and not current.get("capacity_limited")) or (
                     current.get("state") == "running" and previous_turn
                     and current.get("turn_id") != previous_turn
                 )

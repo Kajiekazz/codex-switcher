@@ -1,4 +1,4 @@
-"""Bounded, read-only turn evidence. Goal flags and locks are not turn status."""
+"""Read-only turn evidence with bounded memory and incremental updates."""
 
 from __future__ import annotations
 
@@ -88,38 +88,83 @@ def _turn_state(record, payload):
     }
 
 
+def reverse_lines(stream, size, *, limit=None, max_line=2 * 1024 * 1024):
+    """Read JSONL backwards. Skip whole oversized lines, never parse a fragment.
+
+    Tool output can be larger than a turn's usual tail budget. Only retain one
+    partial line as chunks, so even a huge image costs a bounded amount of RAM.
+    """
+    offset = size
+    stop = max(0, size - limit) if limit is not None else 0
+    pieces, length = [], 0
+    while offset > stop:
+        count = min(offset - stop, 256 * 1024)
+        offset -= count
+        stream.seek(offset)
+        block = stream.read(count)
+        if len(block) != count:
+            raise OSError("rollout changed during read")
+        end = len(block)
+        while end > 0:
+            start = block.rfind(b"\n", 0, end)
+            length += end - start - 1
+            if length <= max_line:
+                pieces.append(block[start + 1:end])
+            if start < 0 and offset > 0:
+                break
+            if length and length <= max_line:
+                yield size - (offset + start + 1), b"".join(reversed(pieces))
+            elif length > max_line:
+                # Never confuse a giant terminal event with a running turn.
+                pos = offset + start + 1
+                stream.seek(pos)
+                prefix = stream.read(min(length, 512))
+                if b'"event_msg"' in prefix and any(key in prefix for key in (
+                        b'"task_complete"', b'"task_completed"', b'"turn_aborted"', b'"task_started"')):
+                    yield size - pos, None
+            pieces, length = [], 0
+            end = start
+        if offset:
+            yield size - offset, b""  # block boundary, including very long lines
+    if not offset and length and length <= max_line:
+        yield size, b"".join(reversed(pieces))
+
+
 def _tail_state(stream, size: int) -> dict:
     state = {"state": "unknown"}
     usage_limited = capacity_limited = False
-    offset, scanned, suffix = size, 0, b""
-    found_start = False
-    while offset > 0 and scanned < MAX_TAIL_BYTES:
-        count = min(offset, 128 * 1024)
-        offset -= count
-        scanned += count
-        stream.seek(offset)
-        lines = (stream.read(count) + suffix).split(b"\n")
-        suffix = lines.pop(0) if offset else b""
-        for line in reversed(lines):
-            event = _event(line)
-            if event is None:
-                continue
-            record, payload = event
-            kind = payload.get("type")
-            if kind == "error":
-                usage_limited = usage_limited or _usage_limit_error(payload)
-                capacity_limited = capacity_limited or is_capacity_error(payload)
-            if kind not in {"task_started", "task_complete", "task_completed", "turn_aborted"}:
-                continue
-            if kind != "task_started":
-                usage_limited = usage_limited or _usage_limit_error(payload.get("error"))
-                capacity_limited = capacity_limited or is_capacity_error(payload.get("error"))
-            if state["state"] == "unknown":
-                state = _turn_state(record, payload)
-            if kind == "task_started":
-                found_start = True
-                break
-        if found_start:
+    for distance, line in reverse_lines(stream, size):
+        # A terminal event is decisive. Look back for separate errors at most
+        # one normal tail window. Without a lifecycle marker keep looking for
+        # the start of the *current* turn, even after a cold restart.
+        if state["state"] != "unknown" and distance >= MAX_TAIL_BYTES:
+            break
+        if line is None:
+            break
+        if b'"event_msg"' not in line:
+            continue
+        if not any(marker in line for marker in (
+            b'"task_started"', b'"task_complete"', b'"task_completed"', b'"turn_aborted"', b'"error"'
+        )):
+            continue
+        event = _event(line)
+        if event is None:
+            continue
+        record, payload = event
+        kind = payload.get("type")
+        if kind == "error":
+            usage_limited = usage_limited or _usage_limit_error(payload)
+            capacity_limited = capacity_limited or is_capacity_error(payload)
+        if kind not in {"task_started", "task_complete", "task_completed", "turn_aborted"}:
+            continue
+        if state.get("turn_id") and payload.get("turn_id") not in (state["turn_id"], None):
+            break
+        if kind != "task_started":
+            usage_limited = usage_limited or _usage_limit_error(payload.get("error"))
+            capacity_limited = capacity_limited or is_capacity_error(payload.get("error"))
+        if state["state"] == "unknown":
+            state = _turn_state(record, payload)
+        if kind == "task_started":
             break
     return {**state, "usage_limited": usage_limited, "capacity_limited": capacity_limited}
 
