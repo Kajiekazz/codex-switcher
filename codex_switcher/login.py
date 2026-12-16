@@ -1795,41 +1795,99 @@ class PlaywrightDriver:
         except Exception:
             return False
 
-    @staticmethod
-    def _stop_on_phone_suspension(body: str) -> None:
-        if is_phone_suspended(body):
-            raise LoginError(
-                "phone_suspended",
-                "该号码或关联账号已被停用。自动验证已停止，请在官方页面手动处理。",
+    def _click_resend_sms(self, page) -> bool:
+        """Click the 'Resend SMS' control on OpenAI's phone code page once."""
+        try:
+            return bool(
+                page.evaluate(
+                    r"""() => {
+                        const pattern = /^(?:重新发送(?:短信|验证码|代码)?|resend(?:\s+(?:sms|code|text|message))?)$/i;
+                        const visible = (el) => {
+                            const r = el.getBoundingClientRect();
+                            const s = getComputedStyle(el);
+                            return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+                        };
+                        const nodes = [...document.querySelectorAll('button, a, [role="button"]')];
+                        const target = nodes.find((el) => {
+                            if (!visible(el)) return false;
+                            if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+                            const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                            return pattern.test(text);
+                        });
+                        if (!target) return false;
+                        target.click();
+                        return true;
+                    }"""
+                )
             )
+        except Exception:
+            return False
 
-    def _finish_phone_code(self, page, session: LoginSession) -> bool:
+    def _finish_phone_code(self, page, session: LoginSession):
         activation = session.sms_activation_id
         if not activation:
             return True
         session.message = f"等待短信验证码：{mask_phone(session.sms_number or '')}"
         session.touch()
 
-        def check_wait(_elapsed=None, _total=None):
-            if session.cancel_event.is_set():
-                raise LoginError("cancelled", "登录已取消")
-            if session.manual_event.is_set():
-                raise LoginError("sms_manual", "已切换为手动验证")
+        class _PhoneSuspendedDuringWait(Exception):
+            pass
+
+        state = {"resent": False}
+
+        def _on_sms_wait(elapsed: float, total: int) -> None:
             if self._page_closed(page):
                 raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
-            self._stop_on_phone_suspension(self._body_text(page))
+            if session.manual_event.is_set():
+                raise LoginError("sms_manual", "已切换为手动验证")
+            if (
+                session.purpose == "login"
+                and session.login_method == "device"
+                and session.process is not None
+                and session.process.poll() is not None
+                and not session.auth_path.exists()
+            ):
+                raise _authorization_exit(
+                    session.process, session.output, session.process.poll()
+                )
+            if is_phone_suspended(self._body_text(page)):
+                raise _PhoneSuspendedDuringWait()
+            if (
+                not state["resent"]
+                and total >= 60
+                and elapsed >= min(45.0, total * 0.45)
+                and self._has_visible_phone_code_input(page)
+            ):
+                if self._click_resend_sms(page):
+                    state["resent"] = True
+                    trace_login(session, "sms_resend_clicked")
+                    session.message = (
+                        f"已重新发送短信，继续等待验证码：{mask_phone(session.sms_number or '')}"
+                    )
+                    session.touch()
 
         try:
-            check_wait()
             code = sms_client.wait_for_code(
-                activation, stop_event=session.cancel_event, on_wait=check_wait
+                activation,
+                stop_event=session.cancel_event,
+                on_wait=_on_sms_wait,
             )
-            check_wait()
-        except sms_client.SmsTimeout as exc:
+        except _PhoneSuspendedDuringWait:
             sms_client.cancel(activation)
             session.sms_activation_id = None
             session.sms_number = None
-            raise LoginError("sms_timeout", exc.message) from exc
+            trace_login(session, "phone_suspended during_wait")
+            return "phone_suspended"
+        except sms_client.SmsTimeout:
+            sms_client.cancel(activation)
+            session.sms_activation_id = None
+            session.sms_number = None
+            return "sms_timeout"
+        except LoginError:
+            sms_client.cancel(activation)
+            session.sms_activation_id = None
+            session.sms_number = None
+            raise
         except sms_client.SmsError as exc:
             sms_client.cancel(activation)
             session.sms_activation_id = None
@@ -1845,10 +1903,58 @@ class PlaywrightDriver:
             session.sms_number = None
             raise LoginError("ui_changed", "找不到短信验证码输入框")
         clicked = self._click_continue(page)
-        page.wait_for_timeout(2500)
-        self._stop_on_phone_suspension(self._body_text(page))
+        poll_ms = 400
+        poll_s = poll_ms / 1000.0
+        waited_s = 0.0
+        gone_settled_s = 0.0
+        while True:
+            if session.cancel_event.is_set():
+                sms_client.cancel(activation)
+                session.sms_activation_id = None
+                session.sms_number = None
+                raise LoginError("cancelled", "登录已取消")
+            if self._page_closed(page):
+                sms_client.cancel(activation)
+                session.sms_activation_id = None
+                session.sms_number = None
+                raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
+            body = self._body_text(page)
+            if is_phone_suspended(body):
+                sms_client.complete(activation)
+                session.sms_activation_id = None
+                session.sms_number = None
+                trace_login(session, "phone_suspended after_code")
+                return "phone_suspended"
+            still_on_code = self._has_visible_phone_code_input(page)
+            if still_on_code:
+                gone_settled_s = 0.0
+                if self._phone_error_text(page):
+                    break
+            else:
+                if not is_phone_prompt(page.url, body) and "糟糕，出错了" not in body:
+                    break
+                if "糟糕，出错了" in body and self._phone_error_text(page):
+                    break
+                if "糟糕，出错了" not in body and gone_settled_s >= 1.6:
+                    break
+            if waited_s >= 6.0:
+                break
+            before = time.monotonic()
+            page.wait_for_timeout(poll_ms)
+            step = max(time.monotonic() - before, poll_s)
+            waited_s += step
+            if not still_on_code:
+                gone_settled_s += step
+
+        body = self._body_text(page)
+        if is_phone_suspended(body):
+            sms_client.complete(activation)
+            session.sms_activation_id = None
+            session.sms_number = None
+            trace_login(session, "phone_suspended after_code")
+            return "phone_suspended"
         still_on_code = self._has_visible_phone_code_input(page)
-        error = self._phone_error_text(page) if still_on_code else ""
+        error = self._phone_error_text(page)
         if error or (not clicked and still_on_code):
             sms_client.cancel(activation)
             session.sms_activation_id = None
@@ -1865,28 +1971,202 @@ class PlaywrightDriver:
         page.wait_for_timeout(1500)
         return True
 
-    def _handle_phone_verification(self, page, session: LoginSession) -> bool:
+    def _recover_phone_input_page(
+        self, page, session: LoginSession, *, email: str = "", restart_url: str | None = None
+    ) -> bool:
+        """Recover from an error/suspended phone screen back to a fresh phone input."""
+        entry_body = self._body_text(page)
+        if (
+            self._phone_input_visible(page)
+            and not is_phone_suspended(entry_body)
+            and not is_http_error_page(entry_body)
+        ):
+            return True
+        if restart_url:
+            self._goto(page, restart_url, session)
+            page.wait_for_timeout(1500)
+            stuck_on_code = 0
+            http_error_retries = 0
+            for _ in range(10):
+                if session.cancel_event.is_set():
+                    raise LoginError("cancelled", "登录已取消")
+                if self._page_closed(page):
+                    raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
+                body = self._body_text(page)
+                if self._phone_input_visible(page) and not is_phone_suspended(body):
+                    return True
+                if is_http_error_page(body):
+                    trace_login(
+                        session,
+                        f"phone_recover_http_error retry={http_error_retries + 1}",
+                    )
+                    if http_error_retries < 2:
+                        http_error_retries += 1
+                        stuck_on_code = 0
+                        page.wait_for_timeout(2000)
+                        try:
+                            if http_error_retries == 1:
+                                page.reload(wait_until="domcontentloaded", timeout=15_000)
+                            else:
+                                self._goto(page, restart_url, session)
+                        except Exception:
+                            self._goto(page, restart_url, session)
+                        page.wait_for_timeout(1500)
+                        continue
+                    break
+                if self._retry_error_page(page):
+                    stuck_on_code = 0
+                    page.wait_for_timeout(1500)
+                    continue
+                if (
+                    "选择账户" in body
+                    or "欢迎回来" in body
+                    or "choose an account" in body.lower()
+                ):
+                    clicked = False
+                    if email:
+                        clicked = bool(
+                            page.evaluate(
+                                """(email) => {
+                                    const buttons = [...document.querySelectorAll('button, [role="button"]')];
+                                    const el = buttons.find(b => (b.textContent || '').toLowerCase().includes(email.toLowerCase()));
+                                    if (!el) return false;
+                                    el.click();
+                                    return true;
+                                }""",
+                                email,
+                            )
+                        )
+                    if not clicked:
+                        clicked = bool(
+                            page.evaluate(
+                                """() => {
+                                    const buttons = [...document.querySelectorAll('button, [role="button"]')];
+                                    const el = buttons.find(b => (b.textContent || '').includes('@'));
+                                    if (!el) return false;
+                                    el.click();
+                                    return true;
+                                }"""
+                            )
+                        )
+                    if clicked:
+                        page.wait_for_timeout(2500)
+                        continue
+                if self._click_any_text(
+                    page, ["使用手机号继续", "Continue with phone", "Sign up with phone"]
+                ):
+                    if self._wait_phone_input(page, timeout=8) and not is_phone_suspended(
+                        self._body_text(page)
+                    ):
+                        return True
+                if (
+                    "/sign-in-with-chatgpt/codex/consent" in page.url
+                    or "使用你的设备代码" in body
+                    or "Enter the code" in body
+                    or self._device_flow_done(page, submitted=False)
+                ):
+                    return False
+                if self._has_visible_phone_code_input(page):
+                    stuck_on_code += 1
+                    if stuck_on_code >= 2:
+                        if self._click_any_text(
+                            page,
+                            ["更换手机号", "更改手机号", "更改号码", "Change phone", "Change number"],
+                        ) and self._wait_phone_input(page, timeout=5):
+                            return True
+                        break
+                else:
+                    stuck_on_code = 0
+                page.wait_for_timeout(1200)
+        try:
+            page.go_back(wait_until="domcontentloaded", timeout=10_000)
+            self._wait_phone_input(page, timeout=5)
+        except Exception:
+            pass
+        final_body = self._body_text(page)
+        return bool(
+            self._phone_input_visible(page)
+            and not is_phone_suspended(final_body)
+            and not is_http_error_page(final_body)
+        )
+
+    def _handle_phone_verification(
+        self, page, session: LoginSession, *, email: str = "", restart_url: str | None = None
+    ) -> bool:
         """Handle the phone-verification step if it is on screen.
 
         Returns True when the page was a phone step (handled or already in
         progress), False when there is nothing to do.
         """
-        body = self._body_text(page)
-        self._stop_on_phone_suspension(body)
-        if not is_phone_prompt(page.url, body):
+        if not is_phone_prompt(page.url, self._body_text(page)):
             return False
+        attempts = config.sms_max_retries()
+        timeout_limit = min(attempts, self.SMS_TIMEOUT_MAX_RETRIES)
+        timeouts = 0
+        recovered_suspended = False
         if self._has_visible_phone_code_input(page):
             if session.sms_activation_id:
-                return self._finish_phone_code(page, session)
-            raise LoginError(
-                "sms_code_unexpected",
-                "页面要求输入短信验证码，但当前没有进行中的接码记录。",
-            )
+                res = self._finish_phone_code(page, session)
+                if res == "sms_timeout":
+                    timeouts += 1
+                    trace_login(session, f"sms_timeout on_entry timeouts={timeouts}")
+                    if timeouts >= timeout_limit:
+                        raise LoginError(
+                            "sms_timeout",
+                            "等待短信超时（已释放号码）。建议在「设置 → 接码」更换国家/平台后再试，或在验证窗口手动完成。",
+                        )
+                    session.progress(
+                        "waiting_for_sms",
+                        "等待短信超时，已释放旧号码，正在重新打开验证页并更换新号码",
+                    )
+                    if not self._recover_phone_input_page(
+                        page, session, email=email, restart_url=restart_url
+                    ) and not is_phone_prompt(page.url, self._body_text(page)):
+                        return True
+                elif res == "phone_suspended":
+                    recovered_suspended = True
+                    session.progress(
+                        "waiting_for_sms",
+                        "该号码已被 OpenAI 暂停使用（phone_suspended），正在重新打开验证页并更换新号码",
+                    )
+                    if not self._recover_phone_input_page(
+                        page, session, email=email, restart_url=restart_url
+                    ) and not is_phone_prompt(page.url, self._body_text(page)):
+                        return True
+                else:
+                    return bool(res)
+            else:
+                raise LoginError(
+                    "sms_code_unexpected",
+                    "页面要求输入短信验证码，但当前没有进行中的接码记录。",
+                )
         if not sms_client.enabled():
             raise LoginError(
                 "sms_not_configured",
                 "该账号需要短信验证。可在设置中配置接码平台，或在验证窗口手动完成。",
             )
+
+        if not recovered_suspended and is_phone_suspended(self._body_text(page)):
+            trace_login(session, "phone_suspended on_entry")
+            session.progress(
+                "waiting_for_sms",
+                "该号码已被 OpenAI 暂停使用（phone_suspended），正在重新打开验证页并更换新号码",
+            )
+            if not self._recover_phone_input_page(
+                page, session, email=email, restart_url=restart_url
+            ) and not is_phone_prompt(page.url, self._body_text(page)):
+                return True
+
+        if is_http_error_page(self._body_text(page)):
+            trace_login(session, "phone_http_error on_entry")
+            session.progress(
+                "waiting_for_sms",
+                "手机验证页返回临时错误（HTTP 500），正在刷新重试",
+            )
+            if not self._recover_phone_input_page(
+                page, session, email=email, restart_url=restart_url
+            ) and not is_phone_prompt(page.url, self._body_text(page)):
+                return True
 
         self._select_sms_channel(page)
         # Never buy a number until the phone form is actually on screen: the
@@ -1901,16 +2181,24 @@ class PlaywrightDriver:
                     "ui_changed",
                     "手机号验证页没有出现输入框（未取号，避免浪费号码）",
                 )
-        attempts = config.sms_max_retries()
         last_error = "未知错误"
         rejected = 0
         for attempt in range(1, attempts + 1):
             activation = None
             try:
-                if attempt > 1 and not self._wait_phone_input(page, timeout=8):
-                    last_error = "提交失败后无法回到手机号输入页"
-                    break
-                self._stop_on_phone_suspension(self._body_text(page))
+                if attempt > 1 and (
+                    is_phone_suspended(self._body_text(page))
+                    or is_http_error_page(self._body_text(page))
+                    or self._has_visible_phone_code_input(page)
+                    or not self._wait_phone_input(page, timeout=4)
+                ):
+                    if not self._recover_phone_input_page(
+                        page, session, email=email, restart_url=restart_url
+                    ):
+                        if not is_phone_prompt(page.url, self._body_text(page)):
+                            return True
+                        last_error = "提交失败后无法回到手机号输入页"
+                        break
                 activation, phone = sms_client.acquire_number()
                 session.sms_activation_id = activation
                 session.progress("waiting_for_sms")
@@ -1926,14 +2214,36 @@ class PlaywrightDriver:
                     session.sms_activation_id = None
                     session.sms_number = None
                     continue
+                previous_error = self._phone_error_text(page)
                 if not self._click_continue(page):
                     last_error = "手机号页找不到「继续」按钮"
                     sms_client.cancel(activation)
                     session.sms_activation_id = None
                     session.sms_number = None
                     continue
-                if not self._wait_phone_code_page(page, timeout=30):
-                    self._stop_on_phone_suspension(self._body_text(page))
+                if not self._wait_phone_code_page(
+                    page, timeout=30, previous_error=previous_error
+                ):
+                    body_now = self._body_text(page)
+                    trace_login(
+                        session,
+                        f"phone_before_code_retry attempt={attempt} "
+                        f"http_error={is_http_error_page(body_now)} "
+                        f"whatsapp={self._code_page_via_whatsapp(page)}",
+                    )
+                    if is_phone_suspended(body_now):
+                        last_error = "该号码已关联到被暂停使用的账户（phone_suspended）"
+                        trace_login(session, f"phone_suspended before_code attempt={attempt}")
+                        sms_client.cancel(activation)
+                        session.sms_activation_id = None
+                        session.sms_number = None
+                        if attempt < attempts:
+                            session.message = (
+                                f"该号码已被 OpenAI 暂停使用（phone_suspended），"
+                                f"正在更换新号码重试（第 {attempt + 1}/{attempts} 次）"
+                            )
+                            session.touch()
+                        continue
                     if self._code_page_via_whatsapp(page):
                         last_error = (
                             "验证码改由 WhatsApp 发送，接码平台收不到"
@@ -1957,7 +2267,32 @@ class PlaywrightDriver:
                                 "请更换接码国家/平台后再试。",
                             )
                     continue
-                return self._finish_phone_code(page, session)
+                result = self._finish_phone_code(page, session)
+                if result == "phone_suspended":
+                    last_error = "该号码已关联到被暂停使用的账户（phone_suspended）"
+                    if attempt < attempts:
+                        session.progress(
+                            "waiting_for_sms",
+                            f"该号码已被 OpenAI 暂停使用（phone_suspended），"
+                            f"正在更换新号码重试（第 {attempt + 1}/{attempts} 次）",
+                        )
+                    continue
+                if result == "sms_timeout":
+                    timeouts += 1
+                    last_error = "等待短信验证码超时"
+                    trace_login(session, f"sms_timeout attempt={attempt} timeouts={timeouts}")
+                    if timeouts >= timeout_limit or attempt >= attempts:
+                        raise LoginError(
+                            "sms_timeout",
+                            f"连续 {timeouts} 个号码均未收到短信验证码（已释放号码）。"
+                            "建议在「设置 → 接码」更换国家/平台后再试，或在验证窗口手动完成。",
+                        )
+                    session.progress(
+                        "waiting_for_sms",
+                        f"等待短信超时，已释放旧号码，正在更换新号码重试（第 {attempt + 1}/{attempts} 次）",
+                    )
+                    continue
+                return bool(result)
             except LoginError:
                 raise
             except sms_client.SmsNoNumbers as exc:
@@ -1981,8 +2316,6 @@ class PlaywrightDriver:
 
     def _retry_error_page(self, page) -> bool:
         body = self._body_text(page)
-        if is_phone_suspended(body):
-            return False
         if is_http_error_page(body):
             self._ensure_visible(page)
             page.wait_for_timeout(2000)
@@ -1992,7 +2325,7 @@ class PlaywrightDriver:
                 return False
             page.wait_for_timeout(1500)
             return True
-        if "糟糕，出错了" not in body:
+        if "糟糕，出错了" not in body or is_phone_suspended(body):
             return False
         self._ensure_visible(page)
         if not self._js_click_text(page, "重试"):
@@ -2173,7 +2506,9 @@ class PlaywrightDriver:
                 page.wait_for_timeout(1200)
                 continue
 
-            if self._handle_phone_verification(page, session):
+            if self._handle_phone_verification(
+                page, session, email=email, restart_url=start_url or "https://chatgpt.com/auth/login"
+            ):
                 continue
 
             body = self._body_text(page)
@@ -2558,7 +2893,7 @@ class PlaywrightDriver:
                 page.wait_for_timeout(1500)
                 continue
 
-            if self._handle_phone_verification(page, session):
+            if self._handle_phone_verification(page, session, email=email, restart_url=device_url):
                 continue
 
             body = self._body_text(page)

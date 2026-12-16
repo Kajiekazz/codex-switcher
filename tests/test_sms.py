@@ -442,57 +442,386 @@ class SmsProviderTest(unittest.TestCase):
         self.assertNotIn("test-key", json.dumps(payload))
 
 
-class PhoneVerificationStopTests(unittest.TestCase):
+class _FakePhonePage:
+    def __init__(
+        self,
+        *,
+        stage="phone",
+        on_code_submit=None,
+        on_phone_submit=None,
+        on_reload=None,
+        on_goto=None,
+    ):
+        self.stage = stage
+        self.url = "https://auth.openai.com/phone-verification"
+        self.on_code_submit = on_code_submit
+        self.on_phone_submit = on_phone_submit
+        self.on_reload = on_reload
+        self.on_goto = on_goto
+        self.filled_phones = []
+        self.filled_codes = []
+        self.goto_urls = []
+        self.reload_calls = 0
+        self.go_back_calls = 0
+        self.closed = False
+
+    def is_closed(self):
+        return self.closed
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def reload(self, **kwargs):
+        self.reload_calls += 1
+        if self.on_reload:
+            self.on_reload(self)
+
+    def go_back(self, **kwargs):
+        self.go_back_calls += 1
+
+    def evaluate(self, script, arg=None):
+        if "const buttons" in script and self.stage == "chooser":
+            self.stage = "phone"
+            self.url = "https://auth.openai.com/phone-verification"
+            return True
+        return False
+
+
+class PhoneSuspendedRecoveryTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        self.driver = PlaywrightDriver(root / "profile")
-        self.session = LoginSession("sms-stop", "a@example.com", root / "session")
-        self.page = mock.Mock()
-        self.page.is_closed.return_value = False
-        self.page.url = "https://example.test/phone-verification"
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.driver = PlaywrightDriver(self.root / "profile")
+        self.session = LoginSession("sms-rec", "a@example.com", self.root / "session")
 
-    def test_suspended_page_stops_without_retry_or_acquisition(self):
-        with mock.patch.object(self.driver, "_body_text", return_value="HTTP ERROR 500 phone_suspended"), \
-                mock.patch.object(sms, "acquire_number") as acquire:
-            self.assertFalse(self.driver._retry_error_page(self.page))
-            with self.assertRaises(LoginError) as error:
-                self.driver._handle_phone_verification(self.page, self.session)
-            self.assertEqual(error.exception.code, "phone_suspended")
-            self.page.reload.assert_not_called()
-            acquire.assert_not_called()
+    def _run_with_fake_page(self, page, *, max_retries=3, acquire_side_effect=None):
+        acquire_list = acquire_side_effect or [("act1", "447700900001"), ("act2", "447700900002")]
 
-    def test_suspend_during_wait_interrupts_verification(self):
-        self.session.sms_activation_id = "example"
-        def poll(*args, **kwargs):
-            kwargs["on_wait"](1, 5)
-            self.fail("A suspended verification must stop polling")
-        with mock.patch.object(self.driver, "_body_text", side_effect=["等待验证", "phone_suspended"]), \
-                mock.patch.object(sms, "wait_for_code", side_effect=poll), \
-                mock.patch.object(self.driver, "_fill_phone_code") as submit:
-            with self.assertRaises(LoginError) as error:
-                self.driver._finish_phone_code(self.page, self.session)
-            self.assertEqual(error.exception.code, "phone_suspended")
-            submit.assert_not_called()
+        def fake_body(p):
+            if p.stage == "phone":
+                return "验证你的手机号\n继续"
+            if p.stage == "code":
+                return "输入短信验证码\n继续"
+            if p.stage == "suspended":
+                return (
+                    "糟糕，出错了！\n"
+                    "此电话号码已关联到一个被暂停使用的账户。\n"
+                    "error_code: phone_suspended"
+                )
+            if p.stage == "chooser":
+                return "选择账户\na@example.com"
+            return "使用你的设备代码"
 
-    def test_manual_takeover_stops_polling(self):
-        self.session.sms_activation_id = "example"
-        self.session.manual_event.set()
-        with mock.patch.object(sms, "wait_for_code") as poll:
-            with self.assertRaises(LoginError) as error:
-                self.driver._finish_phone_code(self.page, self.session)
-            self.assertEqual(error.exception.code, "sms_manual")
-            poll.assert_not_called()
+        def fake_goto(p, url, sess=None):
+            p.goto_urls.append(url)
+            p.url = url
+            p.stage = "chooser"
 
-    def test_transient_error_page_reloads(self):
-        with mock.patch.object(self.driver, "_body_text", return_value="HTTP ERROR 500"), \
-                mock.patch.object(self.driver, "_ensure_visible"):
-            self.assertTrue(self.driver._retry_error_page(self.page))
-            self.page.reload.assert_called_once()
+        def fake_fill_phone(p, digits):
+            p.filled_phones.append(digits)
+            return True
+
+        def fake_fill_code(p, code):
+            p.filled_codes.append(code)
+            return True
+
+        def fake_click_continue(p):
+            if p.stage == "phone":
+                if p.on_phone_submit:
+                    p.on_phone_submit(p)
+                else:
+                    p.stage = "code"
+                return True
+            if p.stage == "code":
+                if p.on_code_submit:
+                    p.on_code_submit(p)
+                else:
+                    p.stage = "done"
+                    p.url = "https://auth.openai.com/deviceauth/callback"
+                return True
+            return False
+
+        with mock.patch("codex_switcher.login.sms_client.enabled", return_value=True), \
+                mock.patch("codex_switcher.login.config.sms_max_retries", return_value=max_retries), \
+                mock.patch("codex_switcher.login.sms_client.acquire_number", side_effect=acquire_list) as acquire, \
+                mock.patch("codex_switcher.login.sms_client.wait_for_code", return_value="123456"), \
+                mock.patch("codex_switcher.login.sms_client.complete") as complete, \
+                mock.patch("codex_switcher.login.sms_client.cancel") as cancel, \
+                mock.patch.object(self.driver, "_ensure_visible"), \
+                mock.patch.object(self.driver, "_goto", side_effect=fake_goto), \
+                mock.patch.object(self.driver, "_body_text", side_effect=fake_body), \
+                mock.patch.object(self.driver, "_select_sms_channel"), \
+                mock.patch.object(self.driver, "_phone_input_visible", side_effect=lambda p: p.stage == "phone"), \
+                mock.patch.object(self.driver, "_wait_phone_input", side_effect=lambda p, timeout=10: p.stage == "phone"), \
+                mock.patch.object(self.driver, "_has_visible_phone_code_input", side_effect=lambda p: p.stage == "code"), \
+                mock.patch.object(self.driver, "_wait_phone_code_page", side_effect=lambda p, timeout=30, previous_error="": p.stage == "code"), \
+                mock.patch.object(self.driver, "_fill_phone", side_effect=fake_fill_phone), \
+                mock.patch.object(self.driver, "_fill_phone_code", side_effect=fake_fill_code), \
+                mock.patch.object(self.driver, "_click_continue", side_effect=fake_click_continue):
+            res = self.driver._handle_phone_verification(
+                page,
+                self.session,
+                email=self.session.email,
+                restart_url="https://auth.openai.com/codex/device",
+            )
+            return res, acquire, complete, cancel
+
+    def test_phone_suspended_after_code_recovers_and_retries_new_number(self):
+        attempts = {"code": 0}
+        def on_code(p):
+            attempts["code"] += 1
+            if attempts["code"] == 1:
+                p.stage = "suspended"
+            else:
+                p.stage = "done"
+                p.url = "https://auth.openai.com/deviceauth/callback"
+
+        page = _FakePhonePage(stage="phone", on_code_submit=on_code)
+        res, acquire, complete, cancel = self._run_with_fake_page(page)
+        self.assertTrue(res)
+        self.assertEqual(acquire.call_count, 2)
+        self.assertEqual(page.filled_phones, ["447700900001", "447700900002"])
+        self.assertEqual(page.goto_urls, ["https://auth.openai.com/codex/device"])
+        complete.assert_has_calls([mock.call("act1"), mock.call("act2")])
+        cancel.assert_not_called()
+
+    def test_phone_suspended_before_code_cancels_number_recovers_and_retries(self):
+        attempts = {"phone": 0}
+        def on_phone(p):
+            attempts["phone"] += 1
+            p.stage = "suspended" if attempts["phone"] == 1 else "code"
+
+        page = _FakePhonePage(stage="phone", on_phone_submit=on_phone)
+        res, acquire, complete, cancel = self._run_with_fake_page(page)
+        self.assertTrue(res)
+        self.assertEqual(acquire.call_count, 2)
+        self.assertEqual(page.goto_urls, ["https://auth.openai.com/codex/device"])
+        cancel.assert_called_once_with("act1")
+        complete.assert_called_once_with("act2")
+
+    def test_phone_suspended_on_entry_recovers_before_acquiring_number(self):
+        page = _FakePhonePage(stage="suspended")
+        res, acquire, complete, cancel = self._run_with_fake_page(
+            page, acquire_side_effect=[("act1", "447700900001")]
+        )
+        self.assertTrue(res)
+        self.assertEqual(acquire.call_count, 1)
+        self.assertEqual(page.goto_urls, ["https://auth.openai.com/codex/device"])
+        complete.assert_called_once_with("act1")
+        cancel.assert_not_called()
+
+    def test_phone_suspended_exhausts_retries_cleanly(self):
+        def always_suspended(p):
+            p.stage = "suspended"
+
+        page = _FakePhonePage(stage="phone", on_code_submit=always_suspended)
+        with self.assertRaises(LoginError) as raised:
+            self._run_with_fake_page(
+                page,
+                max_retries=2,
+                acquire_side_effect=[("act1", "447700900001"), ("act2", "447700900002")],
+            )
+        self.assertEqual(raised.exception.code, "sms_failed")
+        self.assertIn("phone_suspended", raised.exception.message)
+
+
+class SmsTimeoutRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.driver = PlaywrightDriver(self.root / "profile")
+        self.session = LoginSession("sms-to", "a@example.com", self.root / "session")
+
+    def _run_with_fake_page(
+        self,
+        page,
+        *,
+        max_retries=10,
+        acquire_side_effect=None,
+        wait_side_effect=None,
+        click_resend=None,
+        cancel_side_effect=None,
+    ):
+        acquire_list = acquire_side_effect or [
+            ("act1", "447700900001"),
+            ("act2", "447700900002"),
+            ("act3", "447700900003"),
+            ("act4", "447700900004"),
+        ]
+
+        def fake_body(p):
+            if p.stage == "phone":
+                return "验证你的手机号\n继续"
+            if p.stage == "code":
+                return "查看你的手机\n输入短信验证码\n继续\n重新发送短信"
+            if p.stage == "http500":
+                return "该网页无法正常运作\nauth.openai.com 目前无法处理此请求。\nHTTP ERROR 500"
+            if p.stage == "chooser":
+                return "选择账户\na@example.com"
+            return "使用你的设备代码"
+
+        def fake_goto(p, url, sess=None):
+            p.goto_urls.append(url)
+            p.url = url
+            if p.on_goto:
+                p.on_goto(p, url)
+            else:
+                p.stage = "chooser"
+
+        def fake_fill_phone(p, digits):
+            p.filled_phones.append(digits)
+            return True
+
+        def fake_fill_code(p, code):
+            p.filled_codes.append(code)
+            return True
+
+        def fake_click_continue(p):
+            if p.stage == "phone":
+                p.stage = "code"
+                return True
+            if p.stage == "code":
+                p.stage = "done"
+                p.url = "https://auth.openai.com/deviceauth/callback"
+                return True
+            return False
+
+        resend_mock = (
+            mock.patch.object(self.driver, "_click_resend_sms", side_effect=click_resend)
+            if click_resend is not None
+            else mock.patch.object(self.driver, "_click_resend_sms", return_value=True)
+        )
+        with mock.patch("codex_switcher.login.sms_client.enabled", return_value=True), \
+                mock.patch("codex_switcher.login.config.sms_max_retries", return_value=max_retries), \
+                mock.patch("codex_switcher.login.sms_client.acquire_number", side_effect=acquire_list) as acquire, \
+                mock.patch("codex_switcher.login.sms_client.wait_for_code", side_effect=wait_side_effect) as wait_code, \
+                mock.patch("codex_switcher.login.sms_client.complete") as complete, \
+                mock.patch("codex_switcher.login.sms_client.cancel", side_effect=cancel_side_effect) as cancel, \
+                resend_mock as resend, \
+                mock.patch.object(self.driver, "_ensure_visible"), \
+                mock.patch.object(self.driver, "_goto", side_effect=fake_goto), \
+                mock.patch.object(self.driver, "_body_text", side_effect=fake_body), \
+                mock.patch.object(self.driver, "_select_sms_channel"), \
+                mock.patch.object(self.driver, "_phone_input_visible", side_effect=lambda p: p.stage == "phone"), \
+                mock.patch.object(self.driver, "_wait_phone_input", side_effect=lambda p, timeout=10: p.stage == "phone"), \
+                mock.patch.object(self.driver, "_has_visible_phone_code_input", side_effect=lambda p: p.stage == "code"), \
+                mock.patch.object(self.driver, "_wait_phone_code_page", side_effect=lambda p, timeout=30, previous_error="": p.stage == "code"), \
+                mock.patch.object(self.driver, "_fill_phone", side_effect=fake_fill_phone), \
+                mock.patch.object(self.driver, "_fill_phone_code", side_effect=fake_fill_code), \
+                mock.patch.object(self.driver, "_click_continue", side_effect=fake_click_continue):
+            res = self.driver._handle_phone_verification(
+                page,
+                self.session,
+                email=self.session.email,
+                restart_url="https://auth.openai.com/codex/device",
+            )
+            return res, acquire, wait_code, complete, cancel, resend
+
+    def test_sms_timeout_cancels_recovers_and_retries_with_new_number(self):
+        page = _FakePhonePage(stage="phone")
+        res, acquire, _, complete, cancel, _ = self._run_with_fake_page(
+            page,
+            wait_side_effect=[sms.SmsTimeout("timeout"), "654321"],
+        )
+        self.assertTrue(res)
+        self.assertEqual(acquire.call_count, 2)
+        self.assertEqual(page.filled_phones, ["447700900001", "447700900002"])
+        self.assertEqual(page.filled_codes, ["654321"])
+        self.assertEqual(page.goto_urls, ["https://auth.openai.com/codex/device"])
+        cancel.assert_called_once_with("act1")
+        complete.assert_called_once_with("act2")
+
+    def test_sms_timeout_stops_after_timeout_limit_and_raises_sms_timeout(self):
+        page = _FakePhonePage(stage="phone")
+        cancelled = []
+        with self.assertRaises(LoginError) as raised:
+            self._run_with_fake_page(
+                page,
+                max_retries=10,
+                cancel_side_effect=cancelled.append,
+                wait_side_effect=[
+                    sms.SmsTimeout("timeout 1"),
+                    sms.SmsTimeout("timeout 2"),
+                    sms.SmsTimeout("timeout 3"),
+                    "999999",
+                ],
+            )
+        self.assertEqual(raised.exception.code, "sms_timeout")
+        self.assertEqual(
+            len(page.filled_phones),
+            PlaywrightDriver.SMS_TIMEOUT_MAX_RETRIES,
+        )
+        self.assertEqual(cancelled, ["act1", "act2", "act3"])
+
+    def test_sms_resend_clicked_once_mid_wait(self):
+        page = _FakePhonePage(stage="phone")
+
+        def wait_with_callbacks(activation_id, stop_event=None, on_wait=None):
+            on_wait(46.0, 120)
+            on_wait(55.0, 120)
+            return "654321"
+
+        res, _, _, complete, cancel, resend = self._run_with_fake_page(
+            page,
+            wait_side_effect=wait_with_callbacks,
+        )
+        self.assertTrue(res)
+        resend.assert_called_once_with(page)
+        complete.assert_called_once_with("act1")
+        cancel.assert_not_called()
+
+    def test_sms_timeout_on_entry_recovers_and_retries(self):
+        page = _FakePhonePage(stage="code")
+        self.session.sms_activation_id = "act0"
+        self.session.sms_number = "447700900000"
+        res, acquire, _, complete, cancel, _ = self._run_with_fake_page(
+            page,
+            wait_side_effect=[sms.SmsTimeout("timeout 0"), "654321"],
+        )
+        self.assertTrue(res)
+        cancel.assert_called_once_with("act0")
+        self.assertEqual(acquire.call_count, 1)
+        self.assertEqual(page.goto_urls, ["https://auth.openai.com/codex/device"])
+        complete.assert_called_once_with("act1")
+
+    def test_http_500_on_phone_entry_reloads_and_recovers(self):
+        page = _FakePhonePage(stage="http500")
+        res, acquire, _, complete, cancel, _ = self._run_with_fake_page(
+            page,
+            acquire_side_effect=[("act1", "447700900001")],
+            wait_side_effect=["654321"],
+        )
+        self.assertTrue(res)
+        self.assertEqual(acquire.call_count, 1)
+        self.assertEqual(page.goto_urls, ["https://auth.openai.com/codex/device"])
+        complete.assert_called_once_with("act1")
+        cancel.assert_not_called()
+
+    def test_http_500_during_recovery_reloads_and_recovers(self):
+        def on_goto(p, url):
+            p.stage = "http500"
+            p.url = "https://auth.openai.com/phone-verification"
+
+        def on_reload(p):
+            p.stage = "phone"
+            p.url = "https://auth.openai.com/phone-verification"
+
+        page = _FakePhonePage(stage="phone", on_goto=on_goto, on_reload=on_reload)
+        res, acquire, _, complete, cancel, _ = self._run_with_fake_page(
+            page,
+            wait_side_effect=[sms.SmsTimeout("timeout"), "654321"],
+        )
+        self.assertTrue(res)
+        self.assertEqual(page.reload_calls, 1)
+        self.assertEqual(page.go_back_calls, 0)
+        self.assertEqual(acquire.call_count, 2)
+        cancel.assert_called_once_with("act1")
+        complete.assert_called_once_with("act2")
 
     def test_wait_phone_code_page_aborts_on_http_500_and_waits_past_stale_error(self):
-        page = self.page
+        page = _FakePhonePage(stage="http500")
         with mock.patch.object(
             self.driver,
             "_body_text",
