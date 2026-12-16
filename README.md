@@ -2,7 +2,7 @@
 
 Windows 版 Codex 桌面端的多账号管理工具。查看各工作区还剩多少额度、何时重置，切换账号后接着跑未完成的会话。
 
-**[下载 Windows x64](https://github.com/Kajiekazz/codex-switcher/releases/download/v0.7.8/CodexSwitcher-0.7.8-windows-x64-Setup.exe)** · **[下载 Windows ARM64](https://github.com/Kajiekazz/codex-switcher/releases/download/v0.7.8/CodexSwitcher-0.7.8-windows-arm64-Setup.exe)** · [v0.7.8 更新说明与 SHA-256](https://github.com/Kajiekazz/codex-switcher/releases/tag/v0.7.8)
+**[下载 Windows x64](https://github.com/Kajiekazz/codex-switcher/releases/download/v0.7.11/CodexSwitcher-0.7.11-windows-x64-Setup.exe)** · **[下载 Windows ARM64](https://github.com/Kajiekazz/codex-switcher/releases/download/v0.7.11/CodexSwitcher-0.7.11-windows-arm64-Setup.exe)** · [v0.7.11 更新说明与 SHA-256](https://github.com/Kajiekazz/codex-switcher/releases/tag/v0.7.11)
 
 Intel 和 AMD 电脑选 x64，Windows on Arm 设备选 ARM64。覆盖安装保留账号和设置。查看[全部版本](https://github.com/Kajiekazz/codex-switcher/releases)。
 
