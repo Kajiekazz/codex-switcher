@@ -23,6 +23,55 @@ END = "2026-11-02T10:01:00Z"
 
 
 class BoardTests(unittest.TestCase):
+    def test_failed_desktop_stop_reconciles_only_after_the_same_turn_really_ends(self):
+        pause = dict(at=START, after_turn=True, error="desktop_ipc_unavailable",
+                     goal_paused=True, turn_id="old")
+        result = {"ok": True, "continue_once": False, "execution": {
+            "state": "failed", "error_code": "usage_limit_exceeded", "turn_id": "old",
+            "started_at": STAMP, "completed_at": END}}
+        current = dict(state="ended", turn_id="old", at=END, usage_limited=True)
+        row = self.board(result, goal={"status": "paused"}, current=current, pause=pause)["items"][0]
+        self.assertEqual(row["state"], "paused")
+        self.assertEqual(row["display"]["group"], "paused")
+        self.assertTrue(row["can_resume"])
+        self.assertFalse(row["can_pause"])
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["pause"]["error"], "desktop_ipc_unavailable")
+        self.assertTrue(row["pause_reconciled"])
+        self.assertIn("resume", row["actions"])
+        for change in ({"goal_paused": False}, {"error": "queue_cancel_failed"}, {"turn_id": "other"}):
+            row = self.board(result, goal={"status": "paused"}, current=current, pause={**pause, **change})["items"][0]
+            self.assertFalse(row["can_resume"], change)
+        for extra in (dict(pending=True, owned_queue=True), dict(pending=True, owned_queue=False)):
+            row = self.board({**result, **extra}, current=current, pause=pause)["items"][0]
+            self.assertFalse(row["can_resume"])
+        row = self.board(result, goal={"status": "active"}, current=current, pause=pause)["items"][0]
+        self.assertFalse(row["can_resume"])
+
+    def test_live_replacement_and_pending_nudge_have_consistent_display_counts(self):
+        for old in ("failed", "completed", "running"):
+            board = self.board({"ok": True, "execution": {"state": old, "turn_id": "past"}},
+                               current={"state": "running", "turn_id": "new", "trigger": "user"})
+            row = board["items"][0]
+            self.assertEqual(row["display"]["group"], "running")
+            self.assertEqual(board["display_counts"]["running"], 1)
+            self.assertFalse(row["can_interrupt"])
+            self.assertFalse(row["can_remove"])
+            self.assertNotIn("resume", row["actions"])
+        board = self.board({"ok": True, "pending": True, "owned_queue": True},
+                           current={"state": "running", "turn_id": "other"})
+        self.assertEqual(board["items"][0]["display"]["group"], "running")
+        self.assertEqual(board["items"][0]["group"], "waiting")
+        self.assertIn("cancel", board["items"][0]["actions"])
+
+    def test_queued_and_live_do_not_hide_a_pending_pause_or_revive_old_failures(self):
+        pause = dict(at=START, after_turn=True, goal_paused=True, turn_id="old")
+        for turn, group, label in [("old", "running", "本轮结束后暂停"), ("new", "running", "运行中")]:
+            row = self.board({"ok": True}, pause=pause,
+                current={"state": "running", "turn_id": turn, "trigger": "user"})["items"][0]
+            self.assertEqual((row["display"]["group"], row["display"]["label"]), (group, label))
+            self.assertFalse(row["can_resume"])
+
     def test_startup_recovery_has_its_own_source_label(self):
         row = self.board({"ok": True, "pending": True, "started_via": "startup"})["items"][0]
         self.assertEqual(row["source"], "automatic")
@@ -163,6 +212,34 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(row["label"], "会话运行中 · 上次投递失败")
         self.assertNotEqual(row["group"], "running")
         self.assertFalse(row["can_retry"])
+
+    def test_current_dispatch_does_not_inherit_a_previous_cancellation_or_mode(self):
+        job = {"id": "new", "state": "running", "started_at": END, "thread_ids": ["chat"], "results": [],
+               "continue_once": True, "continuation_modes": {"chat": "continuous"}}
+        old = dict(job_id="old", thread_id="chat", cancelled=True, error="cancelled", continue_once=True)
+        history = [{"id": "old", "started_at": START, "thread_ids": ["chat"], "results": [old]}]
+        board = build_queue(history=history, latest={"chat": old}, pending={}, job=job, goals=[],
+                            items={"chat": {}}, execution={}, pauses={})
+        row = board["items"][0]
+        self.assertEqual(row["display"]["group"], "waiting")
+        self.assertEqual(row["actions"][0], "cancel")
+        self.assertFalse(row["continue_once"])
+        self.assertIsNone(row["error"])
+        self.assertEqual(row["attempts"][1]["error"], "cancelled")
+
+    def test_quota_and_capacity_recovery_have_distinct_actions(self):
+        for signal, expected, action in (("usage_limited", "waiting_quota", "wait"),
+                                         ("capacity_limited", "capacity_retry", "cancel_retry")):
+            result = {"thread_id": "chat", "execution": {"state": "failed", "turn_id": "one"}}
+            board = build_queue(history=[{"id": "last", "thread_ids": ["chat"], "results": [result]}],
+                latest={}, pending={}, job=None, goals=[], items={"chat": {}}, pauses={},
+                execution={"chat": {"state": "ended", "turn_id": "one", signal: True}},
+                auto_enabled=True, registered={"chat": "once"}, capacity={"chat": {"state": "waiting_retry"}})
+            row = board["items"][0]
+            self.assertEqual((row["display"]["group"], row["state"]), ("waiting", expected))
+            self.assertEqual(row["actions"][0], action)
+            self.assertIn("pause", row["actions"])
+            self.assertIn("model" if action == "cancel_retry" else "retry", row["actions"])
 
     def test_connection_retry_is_visible_before_any_queue_result_exists(self):
         job = {"id": "reconnecting", "state": "running", "thread_ids": ["chat"],
@@ -425,6 +502,79 @@ class PauseTests(unittest.TestCase):
         self.assertFalse(self.queue)
         self.assertNotIn(body["text"], service.workspace.path.read_text())
 
+    def test_unknown_insertion_is_bound_to_one_turn_and_never_retried(self):
+        from codex_switcher.desktop_ipc import DesktopIpcError
+        service = self.enrolled()
+        service._desktop_control.steer.side_effect = DesktopIpcError("desktop_ipc_unavailable")
+        body = dict(thread_id="ordinary", confirm=True, mode="steer", text="example",
+                    request_id="client-insertion-001", turn_id="original")
+        with self.assertRaises(TaskError):
+            service.workspace.write("message", body)
+        action = service.workspace.detail("ordinary")["actions"][0]
+        self.assertEqual(action["turn_id"], "original")
+        self.assertEqual(action["state"], "unknown")
+        self.assertTrue(action["current"])
+        for state, turn in (("ended", "original"), ("running", "different")):
+            self.states["ordinary"].update(state=state, turn_id=turn)
+            action = service.workspace.detail("ordinary")["actions"][0]
+            self.assertFalse(action["current"])
+            with self.assertRaises(TaskError):
+                service.workspace.write("message", body)
+        service._desktop_control.steer.assert_called_once()
+        self.assertFalse(self.queue)
+
+    def test_queue_turn_is_revalidated_after_starting_a_slow_session(self):
+        service = self.enrolled()
+        data = dict(thread_id="ordinary", confirm=True, text="example", mode="queue",
+                    request_id="client-queued-stale", observed_turn="original")
+        with mock.patch("codex_switcher.task_workspace.rollout_cursor",
+                        side_effect=lambda tid: self.states[tid].update(turn_id="different")):
+            with self.assertRaises(TaskError) as raised:
+                service.workspace.write("message", data)
+        self.assertEqual(raised.exception.code, "turn_changed")
+        self.assertFalse(self.queue)
+        row = service.workspace.detail("ordinary")["actions"][0]
+        self.assertFalse(row["current"])
+        self.assertEqual(row["state"], "changed")
+        self.assertEqual(row["observed_turn"], "original")
+
+    def test_uncertain_queued_input_moves_to_history_after_the_observed_turn(self):
+        service = self.enrolled()
+        data = dict(thread_id="ordinary", confirm=True, text="example", mode="queue",
+                    request_id="client-queued-doubt", observed_turn="original")
+        with mock.patch.object(service, "_queue_resume", side_effect=AppServerError("timeout")):
+            with self.assertRaises(TaskError):
+                service.workspace.write("message", data)
+        self.assertTrue(service.workspace.detail("ordinary")["actions"][0]["current"])
+        self.states["ordinary"].update(state="ended")
+        self.assertFalse(service.workspace.detail("ordinary")["actions"][0]["current"])
+        self.assertFalse(self.queue)
+
+    def test_stale_pause_and_send_never_target_a_replacement_turn(self):
+        service = self.service()
+        self.states["chat"] = {"state": "running", "turn_id": "other"}
+        with self.assertRaises(GoalResumeError):
+            service.pause(["chat"], expected_turns={"chat": "old"})
+        self.assertFalse(service.is_paused("chat"))
+        service = self.enrolled()
+        with self.assertRaises(TaskError):
+            service.workspace.write("message", dict(thread_id="ordinary", confirm=True,
+                mode="queue", text="example", request_id="client-queue-000001", observed_turn=None))
+        self.assertFalse(self.queue)
+
+    def test_remove_withdraws_manual_switcher_inputs_only(self):
+        service = self.service()
+        service.start(["chat"], dry_run=False, confirm=True)
+        self.wait(service)
+        service.workspace.write("message", dict(thread_id="chat", confirm=True,
+            mode="queue", text="example", request_id="client-queue-000002"))
+        self.queue.append({"id": "external", "thread": "chat"})
+        self.states["chat"] = {"state": "ended", "turn_id": "past"}
+        with mock.patch("codex_switcher.task_workspace.queue_row_present", return_value=True):
+            outcome = service.remove(["chat"], expected_turns={"chat": None})
+        self.assertTrue(outcome["ok"], outcome)
+        self.assertEqual(self.queue, [{"id": "external", "thread": "chat"}])
+
     def test_custom_message_waiting_blocks_automatic_nudge_and_can_be_withdrawn(self):
         service = self.enrolled()
         data = dict(thread_id="ordinary", confirm=True, request_id="client-unique-00002")
@@ -626,6 +776,40 @@ class PauseTests(unittest.TestCase):
         set_auto_resume("chat", True)
         self.states["chat"] = {"state": "running"}
         self.assertEqual(service.capture_before_switch()["skipped"][0]["reason"], "paused_by_user")
+
+    def test_stop_error_stays_in_history_after_resume_and_restart(self):
+        from codex_switcher.desktop_ipc import DesktopIpcError
+        service = self.service()
+        service.start(["chat"], dry_run=False, confirm=True, continue_once=False)
+        self.wait(service)
+        self.states["chat"] = {"state": "running", "turn_id": "turn"}
+        service._desktop_control = mock.Mock()
+        service._desktop_control.interrupt.side_effect = DesktopIpcError("desktop_ipc_unavailable")
+        outcome = service.interrupt(["chat"], expected_turns={"chat": "turn"})
+        self.assertFalse(outcome["ok"])
+        self.states["chat"].update(state="ended", usage_limited=True)
+        board = service.list()["resume_queue"]
+        self.assertEqual(board["display_counts"]["paused"], 1)
+        self.assertEqual(board["items"][0]["actions"], ["resume", "remove"])
+        self.assertFalse(board["items"][0]["recovery"]["effective"])
+        self.assertFalse(board["switch_preview"]["chat"]["eligible"])
+        # A standalone message on the paused task creates a different turn.
+        self.states["chat"].update(state="running", turn_id="manual", trigger="user")
+        service = self.service()
+        running = service.list()["resume_queue"]["items"][0]
+        self.assertEqual(running["display"]["group"], "running")
+        self.assertFalse(running["can_interrupt"])
+        self.states["chat"].update(state="ended")
+        with mock.patch.object(service, "_save_pauses") as write:
+            self.assertTrue(service.list()["resume_queue"]["items"][0]["pause_reconciled"])
+            write.assert_not_called()
+        service.start(["chat"], dry_run=False, confirm=True, continue_once=False)
+        self.wait(service)
+        board = self.service().list()["resume_queue"]
+        self.assertFalse(board["items"][0]["paused"])
+        self.assertEqual(board["control_history"][0]["error"], "desktop_ipc_unavailable")
+        self.assertEqual(board["control_history"][0]["turn_id"], "turn")
+        self.assertFalse(board["switch_history"])
 
     def test_explicit_resume_clears_pause_but_a_preview_does_not(self):
         service = self.service()

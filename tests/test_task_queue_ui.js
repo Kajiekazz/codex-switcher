@@ -41,7 +41,7 @@ class NodeEl {
   }
   set textContent(value) { this._text = value == null ? '' : String(value); this.children = []; }
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
-  appendChild(child) { this.children.push(child); return child; }
+  appendChild(child) { this.children.push(typeof child === 'string' ? new NodeEl('text', child) : child); return child; }
   append(...kids) { kids.forEach(k => this.appendChild(k)); }
   add(opt) { this.options.push(opt); this.children.push(opt); }
   querySelector(sel) {
@@ -58,9 +58,7 @@ class NodeEl {
     const out = [];
     const walk = node => {
       for (const c of node.children) {
-        if (sel === '[data-mode]' && c.dataset.mode) out.push(c);
-        else if (sel === '#tdModeSeg [data-mode]' && node.id === 'tdModeSeg' && c.dataset.mode) out.push(c);
-        else if (sel === '#tdTabs [data-tab]' && node.id === 'tdTabs' && c.dataset.tab) out.push(c);
+        if (sel === '#tdTabs [data-tab]' && node.id === 'tdTabs' && c.dataset.tab) out.push(c);
         walk(c);
       }
     };
@@ -86,6 +84,7 @@ function makeHarness(detailResponder) {
   const elements = new Map();
   const calls = [];
   const confirms = [];
+  const events = {};
   const $ = sel => {
     if (!elements.has(sel)) {
       const node = new NodeEl();
@@ -95,19 +94,10 @@ function makeHarness(detailResponder) {
     return elements.get(sel);
   };
 
-  // Pre-seed segmented buttons & mode options inside #tdModeSeg and #tdMode.
-  const seg = $('#tdModeSeg');
-  seg.id = 'tdModeSeg';
-  const btnSteer = new NodeEl('button', '插入本轮', 'td-seg-btn');
-  btnSteer.dataset.mode = 'steer';
-  const btnQueue = new NodeEl('button', '加入队列', 'td-seg-btn');
-  btnQueue.dataset.mode = 'queue';
-  seg.append(btnSteer, btnQueue);
-
   const modeSel = $('#tdMode');
   const optSteer = new NodeEl('option', '插入本轮');
   optSteer.value = 'steer';
-  const optQueue = new NodeEl('option', '加入队列');
+  const optQueue = new NodeEl('option', '下一轮');
   optQueue.value = 'queue';
   modeSel.add(optSteer);
   modeSel.add(optQueue);
@@ -123,11 +113,8 @@ function makeHarness(detailResponder) {
     document: {
       hidden: false,
       createElement: tag => new NodeEl(tag),
-      addEventListener() {},
-      querySelectorAll: sel => {
-        if (sel === '#tdModeSeg [data-mode]') return [btnSteer, btnQueue];
-        return [];
-      },
+      addEventListener(name, fn) { events[name] = fn; },
+      querySelectorAll: () => [],
     },
     el: (tag, text, cls) => new NodeEl(tag, text, cls),
     pill: (text, tone) => new NodeEl('span', text, tone),
@@ -152,15 +139,18 @@ function makeHarness(detailResponder) {
     deskScript + '\n' + paneScript + `
     globalThis.testApi = {
       desk, initTaskDesk, deskSelect, deskRender, deskRenderQueue, deskRow, deskButtons, deskStatusBadges,
+      deskTab, deskLoad, deskWrite, taskGroup, taskPresentation, taskPending,
+      setHidden(value) { document.hidden = value; },
+      muteRefresh() { refreshGoals = async () => true; },
       setGoalState(v) { goalState = v; syncAutoResume(); },
     };`,
     context,
   );
   context.testApi.initTaskDesk();
-  return { api: context.testApi, $, calls, confirms, btnSteer, btnQueue };
+  return { api: context.testApi, $, calls, confirms, events };
 }
 
-test('running chat with queued items displays dual running + queue badges and prefixed switch reason', () => {
+test('running chat shows status and queue once, with the switch reason in records', () => {
   const h = makeHarness();
   const item = {
     thread_id: 'chat-1', title: '修复 EXE', group: 'waiting', state: 'queued', label: '已排队',
@@ -183,10 +173,11 @@ test('running chat with queued items displays dual running + queue badges and pr
   h.api.deskSelect(item);
   assert.match(h.$('#tdHeader').textContent, /运行中/);
   assert.match(h.$('#tdHeader').textContent, /队列 2/);
-  assert.match(h.$('#tdHeader').textContent, /切号策略：队列已有待发/);
+  assert.match(h.$('#tdEvents').textContent, /切号预览.*队列已有待发/);
+  assert.doesNotMatch(h.$('#tdHeader').textContent, /切号策略/);
 });
 
-test('queue tray renders items with source badges, collapse/expand at 4+, bulk clear, and segmented composer', async () => {
+test('queue tray renders items with source badges, collapse/expand at 4+, bulk clear, and a single send button', async () => {
   const h = makeHarness(async (url, body) => {
     if (url.startsWith('/api/tasks/detail')) return { ok: true, thread_id: 'chat-2', execution: { state: 'running', turn_id: 'turn-2' }, queue: [], queue_total: 0, actions: [] };
     return { ok: true, state: 'cancelled' };
@@ -248,9 +239,9 @@ test('queue tray renders items with source badges, collapse/expand at 4+, bulk c
   assert.equal(h.confirms.length, 1);
   assert.ok(h.calls.some(c => c.url === '/api/tasks/withdraw' && c.body.all_owned === true));
 
-  // Segmented mode toggle updates #tdSend label; mid-draft turn end reveals #tdReviewBanner.
-  h.btnSteer.listeners.click();
-  assert.equal(h.$('#tdSend').textContent, '插入本轮');
+  // The delivery selector changes independently from the one send action.
+  h.$('#tdMode').listeners.change({target:{value:'steer'}});
+  assert.equal(h.$('#tdSend').textContent, '发送');
   h.$('#tdText').value = '临时补充';
   h.$('#tdText').listeners.input({ target: h.$('#tdText') });
   assert.equal(h.$('#tdSend').disabled, false);
@@ -267,6 +258,145 @@ test('queue tray renders items with source badges, collapse/expand at 4+, bulk c
   assert.equal(h.$('#tdSend').disabled, true);
   h.$('#tdReviewQueue').listeners.click();
   assert.equal(h.$('#tdReviewBanner').hidden, true);
-  assert.equal(h.$('#tdSend').textContent, '加入队列');
+  assert.equal(h.$('#tdSend').textContent, '发送');
+  assert.equal(h.$('#tdMode').value, 'queue');
+  assert.equal(h.$('#tdMode').options[1].textContent, '直接发送');
   assert.equal(h.$('#tdSend').disabled, false);
+});
+
+function testBoard(h, rows) {
+  h.api.muteRefresh();
+  h.api.setGoalState({
+    backendCompatible: true, enabled: true,
+    execution: Object.fromEntries(rows.map(row=>[row.thread_id, row.execution || {state:'ended'}])),
+    autoResume: {enabled:true, threadIds:rows.map(row=>row.thread_id)},
+    resumeQueue: {items:rows, switch_preview:{}, switch_history:[]},
+  });
+}
+const detail = (id, execution={state:'ended'}) => ({
+  thread_id:id, execution, messages:[], actions:[], queue:[], queue_total:0,
+});
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('one canonical state drives the badge, filter and first button, including an old stop error', () => {
+  const h = makeHarness();
+  const row = {thread_id:'ended', state:'paused',group:'recent', paused:true, continue_once:false,
+    pause:{goal_paused:true, error:'desktop_ipc_unavailable'},pause_reconciled:true,
+    actions:['resume','remove'],display:{group:'paused',label:'已暂停',reason:''}};
+  testBoard(h,[row]);
+  h.api.deskSelect(row);
+  assert.equal(h.api.taskGroup(row),'paused');
+  assert.equal(h.api.taskPresentation(row)[0],'已暂停');
+  assert.equal(h.api.deskStatusBadges(row).group,'paused');
+  assert.equal(h.$('#tdControls').children[0].textContent,'继续');
+  assert.match(h.$('#tdHeader').textContent,/自动恢复已开启.*暂停期间不执行/);
+  assert.doesNotMatch(h.$('#tdHeader').textContent,/未完成|通信失败/);
+  assert.match(h.$('#tdEvents').textContent,/桌面端通信失败.*原回合已结束/);
+  assert.equal(h.$('#tdControls').querySelector('.danger').textContent,'删除任务');
+});
+
+test('the primary action follows each actionable state', () => {
+  for (const [group,state,actions,label] of [
+    ['running','running',['pause','stop','remove'],'本轮后暂停'],
+    ['waiting','queued',['cancel','pause','remove'],'取消排队'],
+    ['waiting','waiting_quota',['wait','retry','pause','remove'],'继续等待'],
+    ['waiting','capacity_retry',['cancel_retry','model','pause'],'取消重试'],
+    ['recent','completed',['again','remove'],'再跑一轮'],
+    ['attention','failed',['model','retry','remove'],'更换模型'],
+    ['registered','registered',['unregister','pause_registration'],'取消登记'],
+  ]) {
+    const h = makeHarness(), row = {thread_id:state,group,state,actions,registration_only:state==='registered'};
+    testBoard(h,[row]);
+    h.api.deskSelect(row);
+    assert.equal(h.$('#tdControls').children[0].textContent,label);
+  }
+});
+
+test('a pending write never blocks switching chats or consumes another draft', async () => {
+  let finish;
+  const h = makeHarness((url,body)=>{
+    if (url==='/api/tasks/message') return new Promise(resolve=>{finish=resolve;});
+    return detail(url.split('=').at(-1));
+  });
+  const rows = ['one','two'].map(thread_id=>({thread_id, state:'paused',paused:true,actions:['resume','remove']}));
+  testBoard(h,rows);
+  h.api.deskSelect(rows[0]);
+  await flush();
+  const type = text => {
+    h.$('#tdText').value=text;
+    h.$('#tdText').listeners.input({target:h.$('#tdText')});
+  };
+  type('first');
+  const submit = h.$('#tdSend').listeners.click();
+  assert.equal(h.$('#tdSend').disabled,true);
+  assert.equal(h.$('#tdControls').children[0].disabled,true);
+  h.api.deskSelect(rows[1]);
+  await flush();
+  type('second');
+  assert.equal(h.$('#tdSend').disabled,false);
+  assert.equal(h.$('#tdControls').children[0].disabled,false);
+  h.api.deskTab('goal');
+  finish({state:'queued'});
+  await submit;
+  assert.equal(h.api.desk.id, 'two');
+  assert.equal(h.$('#tdText').value,'second');
+  assert.equal(h.api.desk.drafts.get('one').text,'');
+  h.api.deskSelect(rows[0]);
+  await flush();
+  h.api.deskSelect(rows[1]);
+  await flush();
+  assert.equal(h.api.desk.tab,'goal');
+  assert.equal(h.$('#tdText').value,'second');
+});
+
+test('queue drafts are preserved on turn replacement, including a change at submission', async () => {
+  let turn='a';
+  const h = makeHarness(url=>{
+    if (url === '/api/tasks/message') {
+      throw Object.assign(new Error('变更'), {data:{error:'turn_changed'}});
+    }
+    return detail('same',{state:'running',turn_id:turn});
+  });
+  const row = {thread_id:'same',state:'running',execution:{state:'running',turn_id:'a'},actions:['pause','stop']};
+  testBoard(h,[row]);
+  h.api.deskSelect(row);
+  await flush();
+  h.$('#tdMode').listeners.change({target:{value:'queue'}});
+  h.$('#tdText').value = 'next';
+  h.$('#tdText').listeners.input({target:h.$('#tdText')});
+  turn='b';
+  await h.api.deskLoad(true);
+  assert.equal(h.$('#tdSend').disabled,true);
+  assert.equal(h.$('#tdReviewBanner').hidden,false);
+  h.$('#tdReviewQueue').listeners.click();
+  await h.$('#tdSend').listeners.click();
+  await flush();
+  const requests=h.calls.filter(c=>c.url==='/api/tasks/message');
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].body.observed_turn,'b');
+  assert.equal(h.$('#tdSend').disabled,true);
+  assert.equal(h.$('#tdText').value,'next');
+});
+
+test('only the selected chat polls and a response from before hiding cannot overwrite it',async()=>{
+  let finish;
+  const h=makeHarness(url=>{
+    if (url.includes('thread_id=first')) return new Promise(resolve=>{finish=resolve;});
+    return detail('second');
+  });
+  const rows=['first','second'].map(thread_id=>({thread_id,state:'paused',actions:['resume']}));
+  testBoard(h,rows);
+  h.api.deskSelect(rows[0]);
+  h.api.setHidden(true);
+  h.events.visibilitychange();
+  h.api.deskSelect(rows[1]);
+  await h.api.deskLoad(true);
+  assert.equal(h.calls.length,1);
+  h.api.setHidden(false);
+  await h.events.visibilitychange();
+  finish(detail('first'));
+  await flush();
+  assert.equal(h.api.desk.data.thread_id,'second');
+  assert.deepEqual(h.calls.filter(c=>c.url.includes('/detail')).map(c=>c.url),
+    ['/api/tasks/detail?thread_id=first','/api/tasks/detail?thread_id=second']);
 });

@@ -241,7 +241,7 @@ test('queue disappearance does not claim that a turn started', () => {
 test('filter totals correspond to visible tasks, never to unrelated queue messages', () => {
   const h = harness({ queueWatch: { pending: 2 }, resumeQueue: { items: [{ thread_id: 'one', group: 'waiting', state: 'queued' }] } });
   h.ui.renderGoals();
-  assert.match(h.$('#resumeFilters').textContent, /管理中1.*等待中1/);
+  assert.match(h.$('#resumeFilters').textContent, /全部1.*等待中1/);
   assert.doesNotMatch(h.$('#resumeFilters').textContent, /等待中2/);
 });
 
@@ -564,13 +564,14 @@ test('receipt monitoring keeps polling after the queue and dispatch job are both
 });
 
 test('graceful pause waits for the turn to finish without requesting manual intervention', async () => {
-  const h = harness({ resumeQueue: { items: [{ thread_id: 'chat', title: 'target', group: 'running',
+  const h = harness({ execution: {chat: {state:'running', turn_id:'turn-before-click'}},
+    resumeQueue: { items: [{ thread_id: 'chat', title: 'target', group: 'running',
     state: 'running', label: '正在续跑', can_pause: true }], counts: { running: 1 } } });
   h.respond((url, body) => url === '/api/goals/pause'
     ? { results: [{ thread_id: 'chat', goal_paused: true, after_turn: true, needs_manual_stop: true }] }
     : { session_api_version: 6, enabled: true, resume_queue: { items: [], counts: {} } });
   await h.ui.pauseContinuations(['chat', 'chat']);
-  assert.deepEqual(h.calls[0], { url: '/api/goals/pause', body: { confirm: true, thread_ids: ['chat'] } });
+  assert.deepEqual(h.calls[0], { url: '/api/goals/pause', body: { confirm: true, thread_ids: ['chat'], expected_turns: {chat:'turn-before-click'} } });
   assert.match(h.$('#resumeQueueMsg').textContent, /本轮结束后暂停/);
   assert.doesNotMatch(h.$('#resumeQueueMsg').textContent, /已停止/);
   assert.equal(h.confirmations.length, 0);

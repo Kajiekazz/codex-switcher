@@ -432,7 +432,10 @@ def make_handler(
                         return send(415, {"ok": False, "error": "json_required"})
                     return send(200, workspace.write(action, _read_json(self)))
                 if action == "detail":
-                    return send(200, workspace.detail(query.get("thread_id", [""])[0]))
+                    tid = query.get("thread_id", [""])[0]
+                    if "before" in query:
+                        return send(200, workspace.detail(tid, before=query["before"][0]))
+                    return send(200, workspace.detail(tid))
                 if action == "models":
                     return send(200, workspace.models(force=query.get("force") == ["1"]))
                 return send(404, {"ok": False, "error": "not_found"})
@@ -1931,9 +1934,12 @@ def make_handler(
                         _send_json(self, 400, {"ok": False, "error": "thread_ids_required"})
                         return
                     try:
-                        outcome = goal_resume.pause(body["thread_ids"])
+                        options = {"expected_turns": body["expected_turns"]} if "expected_turns" in body else {}
+                        outcome = goal_resume.pause(body["thread_ids"], **options)
                     except (GoalResumeError, AppServerError) as exc:
-                        _send_json(self, 400, {"ok": False, "error": getattr(exc, "code", "pause_failed"), "message": str(exc)})
+                        code = getattr(exc, "code", "pause_failed")
+                        _send_json(self, 409 if code == "turn_changed" else 400,
+                                   {"ok": False, "error": code, "message": str(exc)})
                         return
                     _send_json(self, 200 if outcome.get("ok") else 207, outcome)
                     return

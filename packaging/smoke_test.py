@@ -131,6 +131,10 @@ def main():
             assert 'id="loginVerificationCode"' in dashboard
             assert 'id="goalResumeMode"' in dashboard
             assert 'id="goalPicker"' in dashboard and 'id="resumeQueueList"' in dashboard
+            assert all(f'id="{item}"' in dashboard for item in (
+                "tdSearch", "tdFeed", "tdMode", "tdSend", "tdLatest", "tdControls", "tdBack", "tdHistory"))
+            assert 'id="tdModeSeg"' not in dashboard
+            result["task_board"] = True
             assert 'id="poolFilters"' in dashboard and 'id="poolSort"' in dashboard
             assert dashboard.index('id="accounts"') < dashboard.index('id="resumeQueue"')
             assert 'id="remoteBtn"' in dashboard and 'id="remoteDialog"' in dashboard

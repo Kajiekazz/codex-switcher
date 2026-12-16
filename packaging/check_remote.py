@@ -189,8 +189,15 @@ def run(folder, output, channel, data):
         assert remote.status()["phase"] == "ready"
         other.locator('.dock [href="#resumeQueue"]').click()
         expect(other.locator("#resumeQueueList .td-select")).to_have_count(3)
+        expect(other.locator("#tdPane")).to_be_hidden()
+        other.locator("#resumeQueueList .td-select").first.click()
         expect(other.locator("#tdFeed")).to_contain_text("首页布局已调整")
+        expect(other.locator("#tdFeed strong").filter(has_text="桌面布局已通过检查")).to_be_visible()
+        expect(other.locator("#tdControls [data-action=pause]")).to_have_text("本轮后暂停")
+        expect(other.locator("#tdSend")).to_have_text("发送")
         other.screenshot(path=output/"shared-resume.png", animations="disabled")
+        other.locator("#tdBack").click()
+        expect(other.locator("#tdSearch")).to_be_visible()
         with other.expect_response(lambda r:r.url.endswith("/api/theme") and r.request.method=="POST") as changed:
             other.locator("#themeBtn").click()
         assert changed.value.ok

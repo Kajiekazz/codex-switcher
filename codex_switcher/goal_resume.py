@@ -717,16 +717,32 @@ class GoalResumeService:
                              plan["eligible"].get(tid) or reasons.get(tid) or "idle_or_unconfirmed")}
             for tid in registered
         }
-        for row in payload["resume_queue"]["registrations"]:
+        board = payload["resume_queue"]
+        self._remember_stopped_turns(board["items"])
+        for row in board["items"] + board["registrations"]:
             tid = row["thread_id"]
-            row["different_turn"] = self._different_registered_turn(tid, execution.get(tid) or {})
-            row["can_interrupt"] = bool((execution.get(tid) or {}).get("state") == "running"
-                                        and execution[tid].get("turn_id") and not row.get("archived"))
+            preview = board["switch_preview"].get(tid)
+            row["recovery"] = {
+                "enabled": tid in registered,
+                "effective": bool(tid in registered and auto["enabled"] and self.enabled()
+                                  and not row.get("paused") and not row.get("archived")
+                                  and row["display"]["group"] != "paused"),
+                "eligible": bool(preview and preview["eligible"]),
+                "reason": preview["reason"] if preview else "not_registered",
+            }
+            if row.get("registration_only"):
+                row["different_turn"] = self._different_registered_turn(tid, execution.get(tid) or {})
+                if row["different_turn"]:
+                    row["display"]["reason"] = "回合已变化，请核对当前回合"
+                    if row.get("can_interrupt") and not row["paused"]:
+                        row["actions"].insert(0, "register_turn")
         with self._lock:
-            payload["resume_queue"]["switch_history"] = [
-                dict(row) for row in reversed(self._decisions)
-                if row["thread_id"] in registered or row["thread_id"] in payload["last_resume"]
-            ]
+            listed = {row["thread_id"] for row in board["items"] + board["registrations"]}
+            board["switch_history"] = [dict(row) for row in reversed(self._decisions)
+                                       if row.get("decision") and (row["thread_id"] in registered
+                                       or row["thread_id"] in payload["last_resume"])]
+            board["control_history"] = [dict(row) for row in reversed(self._decisions)
+                                        if row.get("operation") == "pause" and row["thread_id"] in listed]
         payload["paused_threads"] = pauses
         payload["history_path"] = self.history_path()
         payload["error"] = error
@@ -951,6 +967,21 @@ class GoalResumeService:
                       or ("dispatch_failed" if not outcome.get("ok") else "not_in_snapshot"))
             rows.append({"thread_id": tid, "at": at, "decision": reason,
                          "before": eligible.get(tid), "job_id": job.get("id") if submitted else None})
+        self._append_decisions(rows)
+
+    def _archive_pause_errors(self, ids):
+        """Keep the original failure in the audit trail when replacing a pause."""
+        rows = []
+        for tid in ids:
+            pause = self._pauses.get(tid) or {}
+            if not pause.get("error") or pause.get("removed_job_id"):
+                continue
+            rows.append({"thread_id": tid, "operation": "pause", "at": pause.get("at"),
+                         "turn_id": pause.get("turn_id"), "goal_paused": bool(pause.get("goal_paused")),
+                         "error": str(pause["error"])[:300]})
+        self._append_decisions(rows)
+
+    def _append_decisions(self, rows):
         if not rows:
             return
         with self._lock:
@@ -1464,6 +1495,7 @@ class GoalResumeService:
                 self._modes.update(modes)
                 self._save_modes()
             if not dry_run and not (started_via or "").startswith(("switch", "quota_recovery:", "startup", "capacity_recovery")):
+                self._archive_pause_errors(ids)
                 for tid in ids:
                     self._pauses.pop(tid, None)
                 self._save_pauses()
@@ -1541,6 +1573,28 @@ class GoalResumeService:
         with self._lock:
             return thread_id in self._pauses
 
+    def _remember_stopped_turns(self, rows):
+        """A later standalone message must not resurrect a resolved stop error."""
+        resolved = [row for row in rows if row.get("pause_reconciled")
+                    and not row["pause"].get("reconciled_turn_id")]
+        if not resolved:
+            return
+        with self._lock:
+            changed = []
+            for row in resolved:
+                saved = self._pauses.get(row["thread_id"])
+                if saved != row["pause"]:  # A new command superseded the snapshot.
+                    continue
+                saved["reconciled_turn_id"] = saved["turn_id"]
+                changed.append(saved)
+            if changed:
+                try:
+                    self._save_pauses()
+                except GoalResumeError:
+                    # Reading the board still works on a read-only data directory.
+                    for saved in changed:
+                        saved.pop("reconciled_turn_id", None)
+
     def _save_pauses(self):
         """Persist explicit pause intent before any cancellation or RPC."""
         try:
@@ -1551,9 +1605,24 @@ class GoalResumeService:
         except OSError as exc:
             raise GoalResumeError("pause_save_failed", "无法保存暂停状态") from exc
 
-    def pause(self, thread_ids: list[str]) -> dict:
+    def pause(self, thread_ids: list[str], *, expected_turns=None) -> dict:
         with self._control_lock:
-            return self._pause(thread_ids)
+            states = None
+            if expected_turns is not None:
+                if not isinstance(expected_turns, dict) or not all(
+                        isinstance(t, str) and t and t == t.strip() for t in thread_ids):
+                    raise GoalResumeError("turn_required", "请刷新当前任务。")
+                thread_ids = list(dict.fromkeys(thread_ids))
+                if len(thread_ids) > 50:
+                    raise GoalResumeError("too_many_threads", "一次最多暂停 50 个会话")
+                states = self._execution_provider(thread_ids)
+                for tid in thread_ids:
+                    state = states.get(tid) or {}
+                    live_turn = state.get("turn_id") if state.get("state") == "running" else None
+                    if (tid not in expected_turns or live_turn != expected_turns[tid]
+                            or (state.get("state") == "running" and not live_turn)):
+                        raise GoalResumeError("turn_changed", "回合已变化，未暂停新回合。")
+            return self._pause(thread_ids, states=states)
 
     def _pause(self, thread_ids: list[str], *, states=None) -> dict:
         """Pause future work and the goal, leaving the current turn alone."""
@@ -1568,6 +1637,7 @@ class GoalResumeService:
         with self._lock:
             if self._watching.keys() & set(ids):
                 raise GoalResumeError("registration_only", "会话仅登记了自动恢复，可取消登记，不会暂停当前回合。")
+            self._archive_pause_errors(ids)
             for tid in ids:
                 current = states.get(tid) or {}
                 running = current.get("state") == "running"
@@ -1684,10 +1754,11 @@ class GoalResumeService:
             for row in paused["results"]:
                 tid = row["thread_id"]
                 outcome = {**row, "state": "failed", "removed": False, "stopped": False}
+                stage = "pause" if row.get("error") else "interrupt"
                 try:
                     state = (self._execution_provider([tid]) or {}).get(tid) or {}
-                    if state.get("state") == "running" and state.get("turn_id"):
-                        if expected_turns.get(tid) != state["turn_id"]:
+                    if state.get("state") == "running":
+                        if not state.get("turn_id") or expected_turns.get(tid) != state["turn_id"]:
                             raise DesktopIpcError("当前回合已变化，未停止新回合")
                         outcome.update(self._desktop_control.interrupt(tid, state["turn_id"]))
                         if not outcome.get("stopped") or outcome.get("turn_id") != state["turn_id"]:
@@ -1697,12 +1768,18 @@ class GoalResumeService:
                         outcome.update(stopped=True, needs_manual_stop=False, evidence="rollout")
                     elif row.get("needs_manual_stop") or row.get("after_turn"):
                         raise DesktopIpcError("无法确认当前回合，已保留任务，请刷新后重试")
+                    stage = "queue"
                     queue_state = (row.get("queue") or {}).get("state")
                     if queue_state == "failed":
                         raise DesktopIpcError("排队消息未撤回，未移除记录")
                     archived_missing = state.get("archived") and "thread not found" in str(row.get("error") or "").lower()
                     if row.get("error") and not archived_missing:
                         raise DesktopIpcError(row["error"])
+                    if remove:
+                        try:
+                            self.workspace.withdraw_task_inputs(tid)
+                        except (TaskError, AppServerError, OSError) as exc:
+                            raise DesktopIpcError("待发消息撤回未确认，已保留任务") from exc
                     previous = latest.get(tid) or {}
                     if previous.get("pending") and not previous.get("owned_queue"):
                         raise DesktopIpcError("仍有不属于 Switcher 的排队消息，请在 Codex 中核对")
@@ -1724,7 +1801,7 @@ class GoalResumeService:
                 except DesktopIpcError as exc:
                     outcome["error"] = str(exc)[:300]
                     with self._lock:
-                        self._pauses[tid]["error"] = outcome["error"]
+                        self._pauses[tid].update(error=outcome["error"], error_stage=stage)
                         self._save_pauses()
                 results.append(outcome)
             return {"ok": all(row["state"] in {"paused", "removed"} for row in results), "results": results}

@@ -825,6 +825,19 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(body["error"], expected)
 
+    def test_task_history_cursor_and_pause_validate_the_selected_chat(self):
+        with mock.patch.object(self.goal_resume.workspace, "detail", return_value={"messages": []}) as detail:
+            status, _, body = self.request("GET", "/api/tasks/detail?thread_id=chat&before=abcd.1234",
+                                          headers={"X-Switcher-Task": "dashboard"})
+        self.assertEqual(status, 200, body)
+        detail.assert_called_once_with("chat", before="abcd.1234")
+        with mock.patch.object(self.goal_resume, "_execution_provider",
+                               return_value={"chat": {"state": "running", "turn_id": "new"}}):
+            status, _, body = self.request("POST", "/api/goals/pause", {
+                "thread_ids": ["chat"], "confirm": True, "expected_turns": {"chat": "old"}})
+        self.assertEqual((status, body["error"]), (409, "turn_changed"))
+        self.assertFalse(self.goal_resume.is_paused("chat"))
+
     def test_pause_returns_partial_results_and_manual_stop_requirement(self):
         outcome = {"ok": False, "results": [{"thread_id": "chat", "goal_paused": True,
                    "needs_manual_stop": True, "state": "needs_manual_stop", "error": "fixture_partial"}]}

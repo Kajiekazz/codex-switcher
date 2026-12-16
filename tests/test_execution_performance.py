@@ -178,6 +178,53 @@ class ExecutionPerformanceTests(unittest.TestCase):
         self.append(event("task_complete", "long", error={"code": "usage_limit_reached"}))
         self.assertTrue(self.state()["usage_limited"])
 
+    def test_progress_cursor_pages_remain_stable_after_appends_and_skip_duplicates(self):
+        def pair(n):
+            return event("agent_message", message=str(n)) + event("item_completed",
+                item={"type": "AgentMessage", "content": [{"type": "text", "text": str(n)}]})
+        self.path.write_bytes(b"".join(pair(i) for i in range(81)))
+        reader = task_progress.ProgressReader()
+        with mock.patch.object(task_progress, "rollout_cursor", return_value={"path": str(self.path)}):
+            page = reader.read("fixture")
+            self.assertEqual(len(page["messages"]), 32)
+            cursor = page["before"]
+            self.assertNotIn(str(self.path), cursor)
+            for invalid in ("", "invalid", cursor+"0", "../file"):
+                with self.assertRaises(task_progress.StaleCursor):
+                    reader.read("fixture", invalid)
+            with self.assertRaises(task_progress.StaleCursor):
+                reader.read("different", cursor)
+            self.append(pair(81))
+            counts = []
+            with self.count_reads(counts):
+                live = reader.read("fixture")
+            self.assertLess(sum(counts), 1024)
+            self.assertEqual(live["messages"][-1]["text"], "81")
+            messages = page["messages"]
+            while cursor:
+                older = reader.read("fixture", cursor)
+                messages = older["messages"] + messages
+                cursor = older["before"]
+            self.assertEqual([int(x["text"]) for x in messages], list(range(81)))
+            self.assertEqual(len({x["id"] for x in messages}), 81)
+            self.path.write_bytes(b"")
+            with self.assertRaises(task_progress.StaleCursor):
+                reader.read("fixture", live["before"])
+
+    def test_sparse_history_crosses_tool_only_windows(self):
+        self.path.write_bytes(event("user_message", message="first") + output(700000) * 4
+                              + event("agent_message", message="last"))
+        reader = task_progress.ProgressReader()
+        with mock.patch.object(task_progress, "rollout_cursor", return_value={"path": str(self.path)}), \
+             mock.patch.object(task_progress, "_MAX_BYTES", 1024 * 1024):
+            page, messages = reader.read("fixture"), []
+            for _ in range(6):
+                messages = page["messages"] + messages
+                if not page["before"]:
+                    break
+                page = reader.read("fixture", page["before"])
+            self.assertEqual([x["text"] for x in messages], ["first", "last"])
+
     def test_reverse_lines_respect_block_boundary_and_limit(self):
         import io
         for padding in (0, 1, 2, 250):

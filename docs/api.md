@@ -171,7 +171,7 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 | POST | `/api/goals/register` | `{"confirm":true,"thread_id":"thread-id","turn_id":"turn-id"}` | 登记正在执行的回合，返回 `thread_ids` 和 `mode`。不修改目标或排队 |
 | POST | `/api/goals/auto-resume` | `{"thread_id":"thread-id","enabled":true}` | 修改会话的自动恢复偏好。`enabled` 必须为布尔值。取消登记只移除偏好与登记记录 |
 | POST | `/api/goals/cancel-queued` | `{"confirm":true,"thread_ids":["thread-id"]}` | 撤回 Switcher 创建的待执行消息，返回逐会话结果；不会停止正在执行的回合 |
-| POST | `/api/goals/pause` | `{"confirm":true,"thread_ids":["thread-id"]}` | 暂停后续恢复和长期目标，撤回自有排队消息，允许本轮结束 |
+| POST | `/api/goals/pause` | `{"confirm":true,"thread_ids":["thread-id"],"expected_turns":{"thread-id":"turn-id"}}` | 允许本轮结束，暂停后续恢复和长期目标，撤回续跑消息。可选 `expected_turns` 用于核对运行中的回合，空闲传 `null` |
 | POST | `/api/goals/interrupt` | `{"confirm":true,"thread_ids":["thread-id"],"expected_turns":{"thread-id":"turn-id"}}` | 立即停止指定回合，保留暂停的任务 |
 | POST | `/api/goals/remove` | `{"confirm":true,"thread_ids":["thread-id"],"expected_turns":{"thread-id":null}}` | 停止并移除任务。运行中需传对应回合 ID，空闲时传 `null`，保留 Codex 原会话 |
 | POST | `/api/goals/cancel` | `{"confirm":true,"thread_ids":["thread-id"]}` | 需确认；停止指定线程的投递，省略或传空数组时取消当前续跑任务；已排进队列的消息不会撤回 |
@@ -217,28 +217,35 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 
 自动恢复逐会话开启；设置中的总开关默认开启，已保存的关闭选择保留。切号前保存回合证据，仅恢复明确额度受限、模型容量不足或被本次重启打断的会话；主动暂停、完成和空闲会话跳过。切号期间已结束或已自行恢复的回合也会跳过。创建目标一次最多 50 个，`status` 为 `paused`（默认）或 `active`；省略目标描述时使用「直到完成任务」，描述最多 400 字。创建目标不会启动回合，部分失败返回 HTTP 207，详见 `created`、`skipped`、`errors`。
 
-登记时核对当前回合，已变化时返回 HTTP 409。目标活跃时使用持续模式，其他情况使用单次模式。登记跟随会话，单次模式只补中断的一轮。切号快照和实际投递会再次核对回合。resume_queue.switch_preview 返回每个会话的预计恢复决定，switch_history 保存最近 300 条逐会话决定。
+登记时核对当前回合，已变化时返回 HTTP 409。目标活跃时使用持续模式，其他情况使用单次模式。登记跟随会话，单次模式只补中断的一轮。切号快照和实际投递会再次核对回合。`resume_queue.switch_preview` 返回每个会话的预计恢复决定。`switch_history` 列出切换决定，`control_history` 保留重新续跑或重试前的暂停错误，两者共用最近 300 条记录。
 
 任务详情与操作要求本机同源管理页或已授权的远程设备，并携带 X-Switcher-Task 请求头，值为 dashboard。POST 请求使用 JSON，须传 confirm=true 和 thread_id。
 
 | 方法 | 路径 | 字段与用途 |
 | --- | --- | --- |
-| GET | /api/tasks/detail | thread_id 指定已管理的会话，返回最新可见消息、目标版本、模型偏好和补充消息回执 |
+| GET | `/api/tasks/detail` | `thread_id` 指定已管理的会话，返回最新 32 条可见消息、目标版本、模型偏好、待发队列和消息回执。带 `before` 时只返回更早的消息页 |
 | GET | /api/tasks/models | 获取 Codex 模型列表，可带 force=1 刷新 |
-| POST | /api/tasks/message | text、request_id、mode。steer 另需 turn_id，queue 表示排队 |
-| POST | /api/tasks/withdraw | request_id 仅撤回该会话中 Switcher 创建的补充消息 |
+| POST | `/api/tasks/message` | `text`、`request_id`、`mode`。`steer` 另需 `turn_id`。`queue` 可传 `observed_turn` 核对此时的活动回合，空闲传 `null` |
+| POST | `/api/tasks/withdraw` | 传 `request_id` 撤回指定补充消息，传 `source:"resume"` 和 `queued_id` 撤回续跑消息。`all_owned:true` 撤回本会话中 Switcher 创建的全部待发消息 |
 | POST | /api/tasks/registration | action 取 pause、unpause、unregister 或 stop。stop 另需 turn_id |
 | POST | /api/tasks/model | model 为目录中的模型 ID，空字符串恢复跟随 Codex |
 | POST | /api/tasks/goal | objective 最多 400 字，goal_revision 用于核对修改前版本。传 discard=true 撤销待应用修改 |
 | POST | /api/tasks/nudge | text 最多 2000 字，留空恢复默认续跑消息 |
 
+消息页中的 `messages[].id` 用于在同一会话中合并分页和增量更新。`before` 为下一页游标，值为 `null` 时已到最早记录。单次最多读取 8 MiB，长段工具记录可能返回空页和非空游标。游标仅适用于原会话和当前服务实例。收到 `history_changed` 后请从最新一页重新加载。
+
+消息回执中的 `request_id` 标识原消息，`turn_id` 标识插入或已匹配的执行回合。`observed_turn` 是排队时观察到的回合。`current:true` 表示仍需在当前对话中提示。原回合已结束或无法确定所属回合的旧插入回执仅供查阅，客户端不会自动重发。
+
 `resume_queue` 按会话合并，`parallel:true` 表示各会话可以并行执行。
+
+- 列表、详情和筛选使用 `display.group`、`display.label`、`display.reason` 及 `actions[]`。`display_counts` 分别统计 `running`、`waiting`、`attention`、`paused`、`registered`、`recent`。旧版的 `group` 和 `counts` 保留原投递语义。
+- `recovery.enabled` 记录会话偏好，`effective` 表示当前设置是否生效，`eligible` 和 `reason` 与切号预览一致。实际切号前会再次核对。
 
 - `items[]` 为实际续跑请求，保留全部待处理和已暂停任务，以及最近 20 个已结束会话。只读预览不入列。`counts` 按 `waiting`、`running`、`attention`、`recent` 分组，`active` 只统计等待中和运行中的会话。
 - `registrations[]` 为仅登记自动恢复的会话，不计入执行数。`registration_only:true` 表示未创建投递。`different_turn:true` 表示原登记对应另一轮，可再次调用登记接口更新。
 - 任务包含 `thread_id`、标题、项目、`source`、`group`、`state`、`label`、当前目标及最近 10 次 `attempts`。操作由 `can_cancel`、`can_pause`、`can_retry`、`can_resume`、`can_interrupt` 和 `can_remove` 决定。目标触发的后续回合可延续同一任务，手动开启的其他回合不属于原请求。
 
-暂停、中断和删除一次最多处理 50 个明确的会话 ID。逐项结果包含 `goal_paused`、`queue`、`state` 及可选 `error`，部分失败返回 HTTP 207。暂停先保存到 `resume-pauses.json`，手动继续才会解除。正在收尾时返回 `after_turn:true` 和 `state:"finishing"`。本轮结束后显示 `paused`。
+暂停、中断和删除一次最多处理 50 个明确的会话 ID。逐项结果包含 `goal_paused`、`queue`、`state` 及可选 `error`，部分失败返回 HTTP 207。暂停先保存到 `resume-pauses.json`，手动继续才会解除。正在收尾时返回 `after_turn:true` 和 `state:"finishing"`。本轮结束后显示 `paused`。若桌面端中断失败但已确认该回合结束、目标已暂停且没有待撤消息，则返回 `pause_reconciled:true`，原错误保留在 `pause.error`。
 
 立即停止和删除会核对 `expected_turns`，再向桌面端请求中断对应回合。旧的删除客户端省略此字段时，服务以第一次读取的回合为准。目标回合变化或桌面端未确认时保留任务。结果包含 `removed`、`stopped`、`turn_id`、`evidence` 等字段。只有删除才会清除该任务的自动恢复登记并保存 `removed_job_id`。原会话和投递历史不受影响。
 

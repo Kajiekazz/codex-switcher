@@ -19,7 +19,7 @@ from .goals import held_thread_ids
 from .model_access import thread_models
 from .queue_watch import queue_row_present, thread_archived, thread_queue_items
 from .resume_execution import rollout_cursor
-from .task_progress import ProgressReader, display_text
+from .task_progress import ProgressReader, StaleCursor, display_text
 
 
 def _now():
@@ -205,9 +205,17 @@ class TaskWorkspace:
             )
         return items
 
-    def detail(self, tid):
+    def detail(self, tid, *, before=None):
         self._require(tid)
+        if before is not None:
+            try:
+                page = self.progress.read(tid, before)
+            except StaleCursor as exc:
+                raise TaskError("history_changed", "会话记录已变化，请刷新后重新加载。") from exc
+            return {"ok": True, "thread_id": tid, **page}
         preference = self.preference(tid)
+        current = self._current(tid)
+        live = current.get("state") == "running"
         goal = next((g for g in self.service._goals_provider() if g.get("thread_id") == tid), {})
         with self.lock:
             actions = [dict(row) for row in reversed(self.actions) if row.get("thread_id") == tid]
@@ -217,10 +225,23 @@ class TaskWorkspace:
             state = self._action_state(row)
             if len(messages) >= 8 and state != "queued":
                 continue
+            turn = row.get("turn_id")
+            if row.get("queued_id"):
+                receipt = self.service._receipt_tracker.for_queue(row["queued_id"]) or {}
+                turn = receipt.get("turn_id") or turn
+            # A queue receipt may eventually name a different *destination*
+            # turn. Until then, show uncertainty only on the observed turn.
+            observed = turn or row.get("observed_turn")
+            same_turn = live and bool(observed) and observed == current.get("turn_id")
+            idle_send = (row.get("mode") == "queue" and "observed_turn" in row and not observed
+                         and not live and row.get("observed_idle") == current.get("turn_id"))
+            current_action = (state in {"sending", "unknown", "confirming", "unconfirmed"}
+                              and (same_turn or idle_send))
             messages.append({"request_id": row["request_id"], "queued_id": row.get("queued_id"),
-                             "at": row.get("at"), "mode": row.get("mode"),
-                             "state": state, "can_cancel": state == "queued"})
-        return {"ok": True, "thread_id": tid, **self.progress.read(tid), "execution": self._current(tid),
+                             "at": row.get("at"), "mode": row.get("mode"), "turn_id": turn,
+                             "observed_turn": row.get("observed_turn"),
+                             "current": current_action, "state": state, "can_cancel": state == "queued"})
+        return {"ok": True, "thread_id": tid, **self.progress.read(tid), "execution": current,
                 "model": preference.get("model"), "current_model": thread_models([tid]).get(tid),
                 "objective": display_text(goal.get("objective")), "goal_revision": _revision(goal),
                 "goal_status": goal.get("status"), "pending_goal": _unseal(preference.get("pending_goal")),
@@ -437,8 +458,19 @@ class TaskWorkspace:
                 return {"ok": True, "state": existing["state"], "duplicate": True}
         if mode == "steer" and not same_turn():
             raise TaskError("turn_changed", "原回合已结束或变化，消息未发送。可以排到下一轮。")
+        def queue_snapshot():
+            current = self._current(tid)
+            observed = current.get("turn_id") if current.get("state") == "running" else None
+            if "observed_turn" in data and (observed != data["observed_turn"]
+                                            or (current.get("state") == "running" and not observed)):
+                raise TaskError("turn_changed", "回合已变化，未排队。请核对发送方式。")
+            return {"observed_turn": observed, "observed_idle": None if observed else current.get("turn_id")}
+
         row = {"request_id": key, "client_message_id": str(uuid.uuid4()), "thread_id": tid,
-               "mode": mode, "state": "sending", "at": _now(), "message_digest": digest(text)}
+               "mode": mode, "state": "sending", "at": _now(), "message_digest": digest(text),
+               "turn_id": expected if mode == "steer" else None}
+        if mode == "queue":
+            row.update(queue_snapshot())
         with self.lock:
             # Preserve the ability to withdraw outstanding messages across a restart.
             if len(self.actions) >= 200:
@@ -457,6 +489,9 @@ class TaskWorkspace:
                 return {"ok": True, "state": "accepted"}
             with self._session() as session:
                 cursor = rollout_cursor(tid)
+                if "observed_turn" in data and queue_snapshot() != {
+                        key: row[key] for key in ("observed_turn", "observed_idle")}:
+                    raise TaskError("turn_changed", "会话已进入其他回合，未排队。请核对发送方式。")
                 queued = self.service._queue_resume(session, tid, row["client_message_id"], message=text)
                 if (not queued.get("id") or queued.get("clientUserMessageId") not in (None, row["client_message_id"])):
                     raise AppServerError("unconfirmed")
@@ -467,15 +502,24 @@ class TaskWorkspace:
                 if self.service._queue_watch:
                     self.service._queue_watch.track(tid, row["queued_id"], wake=wake, observed=True)
             return {"ok": True, "state": "queued"}
+        except TaskError as exc:
+            if exc.code == "turn_changed":
+                self._finish(row, state="changed")
+            raise
         except (DesktopIpcError, AppServerError, OSError) as exc:
             # A failure to refresh the tracker after a successful queue/add
             # must not erase the id required to withdraw that message.
             if row.get("queued_id"):
                 return {"ok": True, "state": "queued", "tracking_unavailable": True}
-            self._finish(row, state="unknown")
+            self._finish(row, state="changed" if str(exc) == "turn_changed" else "unknown")
             if str(exc) == "turn_changed":
                 raise TaskError("turn_changed", "原回合已变化，消息未发送。请核对后重新选择。") from exc
             raise TaskError("delivery_unknown", "未确认消息送达，未自动重发。请先查看 Codex 对话或队列。") from exc
+
+    def withdraw_task_inputs(self, tid):
+        """Deletion includes user messages sent by this Switcher, never external rows."""
+        for action in self.pending_inputs(tid):
+            self.cancel_message(tid, action["request_id"])
 
     def cancel_message(self, tid, key):
         with self.lock:

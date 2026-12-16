@@ -119,6 +119,10 @@ def fixtures():
         receipt = receipts[thread['thread_id']]
         rows.append(dict(thread_id=thread['thread_id'], title=thread['title'], cwd=thread['cwd'],
             project_name=thread['project_name'], group=group, state=state, label=label, source=source,
+            display=dict(group='paused' if state == 'paused' else group,
+                         label='运行中' if state == 'running' else label, reason=''),
+            actions={'running': ['pause', 'stop', 'remove'], 'queued': ['cancel', 'pause', 'remove'],
+                     'paused': ['resume', 'remove']}[state],
             continue_once=once, requested_at=receipt['requested_at'],
             started_at=receipt['execution'].get('started_at'), objective=thread['goal_objective'],
             goal_status=thread['goal_status'], can_cancel=state == 'queued', can_pause=group != 'recent',
@@ -162,9 +166,16 @@ def fixtures():
         '/api/goals': goals,
         '/api/tasks/detail': dict(ok=True, thread_id=threads[0]['thread_id'], actions=[],
             execution=threads[0]['execution'], objective=threads[0]['goal_objective'], goal_revision='demo',
-            messages=[dict(role='user', text='请核对首页和移动端的布局，完成后跑一次测试。', at=ago(7)),
-                      dict(role='assistant', phase='commentary', at=ago(1),
-                           text='首页布局已调整，正在检查窄屏下的导航和列表。')]),
+            current_model='示例模型',
+            messages=[dict(id='msg-1', role='user', text='请核对首页和移动端的布局，完成后跑一次测试。', at=ago(7)),
+                      dict(id='msg-2', role='assistant', phase='commentary', at=ago(4),
+                           text='首页布局已调整，正在检查窄屏下的导航和列表。'),
+                      dict(id='msg-3', role='assistant', phase='final_answer', at=ago(2),
+                           text='**桌面布局已通过检查**，还有两个小屏问题需要处理。\n\n'
+                                '- 长标题会挤压右侧的状态标签。\n- 返回任务列表时需要保留滚动位置。'),
+                      dict(id='msg-4', role='user', text='也看一下手机横屏，保留现在的暗色风格。', at=ago(1)),
+                      dict(id='msg-5', role='assistant', phase='commentary', at=ago(),
+                           text='正在补充横屏测试，覆盖会话切换和草稿保留。')]),
         '/api/tasks/models': dict(ok=True, models=[dict(id='demo', label='示例模型')]),
         '/api/login/status': dict(ok=True, login_enabled=True, sessions=[], queue=[], history=[]),
         '/api/setup/status': dict(ok=True, show_guide=False, accounts=dict(total=len(accounts), ready=len(accounts)),
@@ -290,7 +301,10 @@ def main():
             expect(page.locator('#switchBtn')).to_be_disabled()
             page.keyboard.press('Escape')
             page.locator('#taskPreview .task-preview').first.click()
-            expect(page.locator('#tdControls .resume-queue-detail')).to_be_visible()
+            expect(page.locator('#tdControls [data-action="pause"]')).to_have_text('本轮后暂停')
+            page.locator('#tdControls summary').click()
+            expect(page.locator('#tdControls [data-action="stop"]')).to_be_visible()
+            page.keyboard.press('Escape')
 
             visit('extension', 660)
             page.locator('#extBrowser').select_option('Chrome')
