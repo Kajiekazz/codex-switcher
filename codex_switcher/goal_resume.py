@@ -569,10 +569,16 @@ class GoalResumeService:
                 ).timestamp()
             except (TypeError, ValueError):
                 continue
+            try:
+                nudge = self.workspace.resume_text(thread_id, RESUME_MESSAGE) if result.get("message_digest") else RESUME_MESSAGE
+            except TaskError:
+                continue
+            if result.get("message_digest") and result["message_digest"] != digest(nudge):
+                continue
             rows = resume_rows(
                 config.queue_db_path(),
                 thread_id,
-                message=RESUME_MESSAGE,
+                message=nudge,
                 since_ms=int(finished - self.ORPHAN_WINDOW_SECONDS) * 1000,
                 until_ms=int(finished + self.ORPHAN_WINDOW_SECONDS) * 1000,
             )
@@ -737,13 +743,14 @@ class GoalResumeService:
             if enabled and self._pauses.get(thread_id, {}).get("removed_job_id"):
                 raise GoalResumeError("removed", "任务已移除，请通过添加会话重新加入。")
             set_auto_resume(thread_id, enabled)
+            if not enabled and (self._pauses.get(thread_id) or {}).get("registration"):
+                with self._lock:
+                    self._pauses.pop(thread_id, None)
+                    self._save_pauses()
             if not enabled and thread_id in self._watching:
                 with self._lock:
                     registration = self._watching.pop(thread_id)
                     previous = registration.get("previous_job_id")
-                    if not previous and (self._pauses.get(thread_id) or {}).get("registration"):
-                        self._pauses.pop(thread_id)
-                        self._save_pauses()
                     if previous:
                         # Do not resurrect an old dispatch after unmarking.
                         self._pauses[thread_id] = {"at": _now_iso(), "removed_job_id": previous}
@@ -814,6 +821,8 @@ class GoalResumeService:
             elif (current.get("archived") or (goals.get(tid) or {}).get("archived") or
                   (not preview and thread_archived(config.state_db_path(), tid))):
                 reason = "archived"
+            elif self.workspace.pending_inputs(tid):
+                reason = "already_queued"
             elif self._different_registered_turn(tid, current):
                 reason = "registration_turn_changed"
             elif (status in {"complete", "budget_limited"}
@@ -1091,7 +1100,7 @@ class GoalResumeService:
                 reason = "paused_in_switcher"
             elif goal.get("archived") or state.get("archived") or thread_archived(config.state_db_path(), tid):
                 reason = "archived"
-            elif tid in pending:
+            elif tid in pending or self.workspace.pending_inputs(tid):
                 reason = "already_queued"
             elif self._different_registered_turn(tid, state):
                 reason = "registration_turn_changed"
@@ -1238,6 +1247,8 @@ class GoalResumeService:
                 confirm=True,
                 started_via=started_via or (("switch:" + target) if target else "switch"),
                 continuation_modes={tid: (context.get("continuation_modes") or {}).get(tid, self.continuation_mode(tid)) for tid in pending},
+                recovery_turns={tid: (context.get("captured_turns") or {}).get(tid)
+                                or (context.get("running_turns") or {}).get(tid) for tid in pending},
             )
         except Exception as exc:  # noqa: BLE001 - switch already succeeded
             return {
@@ -1372,6 +1383,7 @@ class GoalResumeService:
         continuation_modes: dict | None = None,
         skip_running: bool = False,
         startup_paused_goals: dict | None = None,
+        recovery_turns: dict | None = None,
     ) -> dict:
         if not self.enabled():
             raise GoalResumeError(
@@ -1462,6 +1474,7 @@ class GoalResumeService:
                 "current_thread": None,
                 "started_via": started_via,
                 "startup_paused_goals": dict(startup_paused_goals or {}),
+                "recovery_turns": dict(recovery_turns or {}),
                 "events": [],
                 "results": [],
                 "error": None,
@@ -2161,6 +2174,16 @@ class GoalResumeService:
         if check_running and not dry_run and (self._execution_provider([thread_id]).get(thread_id) or {}).get("state") == "running":
             result.update(skipped_by_user=True, already_running=True, error=None, message="会话正在运行，未重复投递")
             return result
+        expected = (job.get("recovery_turns") or {}).get(thread_id)
+        def superseded():
+            if not expected or dry_run:
+                return False
+            current = self._execution_provider([thread_id]).get(thread_id) or {}
+            return bool(current.get("turn_id") and current["turn_id"] != expected)
+        if superseded() or (automatic and self.workspace.pending_inputs(thread_id)):
+            result.update(skipped_by_user=True, error="state_changed_before_dispatch",
+                          message="回合已变化或已有补充消息，未重复发送。")
+            return result
         capacity_retry = started_via == "capacity_recovery" and not dry_run
         if capacity_retry:
             current = self._execution_provider([thread_id]).get(thread_id) or {}
@@ -2215,7 +2238,8 @@ class GoalResumeService:
                 planned.append("thread/goal/set status=active origin=automatic")
             elif pause_goal:
                 planned.append("thread/goal/set status=paused origin=automatic（单次结束不推进下一轮）")
-            planned.append(f'thread/queue/add "{RESUME_MESSAGE}"（交给桌面端执行）')
+            label = RESUME_MESSAGE if nudge == RESUME_MESSAGE else "自定义续跑消息"
+            planned.append(f'thread/queue/add "{label}"（交给桌面端执行）')
             planned.append(
                 "codex://threads/wake/<session>（让已在运行的桌面端加载该会话）"
             )
@@ -2294,6 +2318,10 @@ class GoalResumeService:
                     session.request("thread/goal/set", {"threadId": thread_id, "status": "paused"}, timeout=15)
                     result["status_after"] = "paused"
                 result.update(skipped_by_user=True, error="paused_by_user")
+                return result
+            if superseded():
+                result.update(skipped_by_user=True, error="state_changed_before_dispatch",
+                              message="已有新回合，未重复发送。")
                 return result
             client_id = str(uuid.uuid4())
             receipt_cursor = rollout_cursor(thread_id)

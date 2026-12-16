@@ -20,6 +20,9 @@ class FakePipe:
         if message["type"] == "client-discovery-response":
             return
         result = {"initialize": {"clientId": "switcher"}, "thread-owner-discovery": {"supportsUntrustedAppInput": True},
+                  "thread-follower-steer-turn": self.interrupt_result,
+                  "thread-follower-read-model-settings": {"settings": {"model": "local-model"}},
+                  "thread-follower-update-thread-settings": {"applied": True},
                   "thread-follower-interrupt-turn": self.interrupt_result}[message["method"]]
         reply = {"type": "response", "requestId": message["requestId"], "resultType": "success",
                  "handledByClientId": "actual-owner", "result": result}
@@ -70,6 +73,35 @@ class DesktopControlTests(unittest.TestCase):
                 with self.assertRaisesRegex(DesktopIpcError, "desktop_stop_not_confirmed"):
                     DesktopControl(lambda: pipe).interrupt("chat", "turn")
                 self.assertTrue(pipe.closed)
+
+    def test_steer_only_the_confirmed_turn_and_never_fall_back_to_queue(self):
+        for match in (True, False):
+            pipe = FakePipe(interrupt={"result": {"turnId": "turn" if match else "other"}})
+            control = DesktopControl(lambda: pipe)
+            if match:
+                self.assertEqual(control.steer("chat", "turn", "hello", "client", check_turn=lambda: True)["turn_id"], "turn")
+            else:
+                with self.assertRaises(DesktopIpcError):
+                    control.steer("chat", "turn", "hello", "client", check_turn=lambda: True)
+            request = [row for row in pipe.messages if row["type"] == "request"][-1]
+            self.assertEqual(request["method"], "thread-follower-steer-turn")
+            self.assertEqual(request["params"]["expectedTurnId"], "turn")
+            self.assertEqual(request["params"]["input"][0]["text"], "hello")
+            self.assertEqual(request["targetClientId"], "actual-owner")
+            self.assertTrue(pipe.closed)
+        pipe = FakePipe()
+        with self.assertRaisesRegex(DesktopIpcError, "turn_changed"):
+            DesktopControl(lambda: pipe).steer("chat", "turn", "hello", "client", check_turn=lambda: False)
+        self.assertFalse(any(row.get("method") == "thread-follower-steer-turn" for row in pipe.messages))
+
+    def test_update_changes_only_next_turn_model(self):
+        pipe = FakePipe()
+        control = DesktopControl(lambda: pipe)
+        self.assertEqual(control.read_model("chat"), "local-model")
+        control.update_model("chat", "next-model")
+        request = next(r for r in pipe.messages if r.get("method") == "thread-follower-update-thread-settings")
+        self.assertEqual(request["params"], {"conversationId": "chat", "threadSettings": {"model": "next-model"}})
+        self.assertEqual(request["version"], 2)
 
     def test_missing_turn_does_not_connect(self):
         def forbidden():

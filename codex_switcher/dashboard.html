@@ -1033,7 +1033,18 @@
   #tdRefresh { margin-left:auto; }
   #tdProgress { display:grid; gap:9px; }
   #tdFeed,#tdHistory,#tdReceipts { overflow:auto; overflow-wrap:anywhere; scrollbar-width:thin; }
-  #tdFeed,#tdHistory { height:clamp(210px,32dvh,460px); padding-right:8px; }
+  #tdFeed,#tdHistory { height:clamp(148px,calc(100dvh - 686px),440px); padding-right:8px; }
+  #tdPane #tdText { min-height:44px; height:54px; padding:6px; font-family:inherit; }
+  #tdPane .td-compose { padding:6px 9px; }
+  #tdModelHint { font-size:11px; }
+  #tdPane .td-bar select { height:30px; }
+  #tdPane .td-compose .btn { min-height:30px; }
+  #tdPane:has(#tdReceipts:not(:empty)) #tdFeed { height:clamp(135px,calc(100dvh - 750px),380px); }
+  #tdGrid.split .td-side .resume-queue-row { display:flex; flex-direction:column; align-items:stretch; padding:12px; }
+  #tdGrid.split .td-side .resume-queue-row .row-actions { min-width:0; }
+  #tdGrid.split .td-side .resume-queue-row .task-title { max-width:100%; }
+  #tdGrid.split .td-side .resume-queue-row .task-status { margin:6px 0; }
+  #tdGrid.split .td-side .resume-queue-row .task-caption { word-break:break-word; }
   .td-msg { white-space:pre-wrap; line-height:1.65; font-size:13px; padding:8px 10px; margin:0 0 8px; border-radius:10px; }
   .td-msg.user { background:var(--surface); margin-left:9%; }
   .td-msg small { color:var(--muted-fg); display:block; margin-bottom:4px; }
@@ -1057,6 +1068,12 @@
   #tdPlan .td-bar { margin-top:8px; padding:8px 12px; background:var(--surface-strong); border-radius:10px; overflow-wrap:anywhere; }
   @media (max-width:880px) {
     #tdGrid.split { grid-template-columns:minmax(0,1fr); gap:10px; }
+    #tdFeed,#tdHistory { height:clamp(170px,27dvh,295px); }
+    .task-board:has(#tdGrid.split) #resumeFilters { flex-wrap:nowrap; overflow-x:auto; max-width:100%; scrollbar-width:none; }
+    .task-board:has(#tdGrid.split) #resumeFilters button { flex:none; }
+    .task-board:has(#tdGrid.split) .task-tools { gap:3px; }
+    #tdPane #tdText { min-height:44px; height:50px; }
+    #tdGrid.split .td-side .resume-queue-row { min-width:200px; }
     #tdGrid.split .td-side { max-height:220px; }
     #tdGrid.split #resumeQueueList { display:flex; overflow:auto; scrollbar-width:thin; }
     .td-select { min-width:225px; max-width:285px; padding:10px; }
@@ -4533,7 +4550,7 @@
     if (item.registration_only) {
       if (item.archived) return ["会话已归档", "不会自动恢复"];
       if (item.paused) return ["已暂停", "不会自动恢复"];
-      if (item.different_turn) return ["原回合已结束", isRunning ? "当前回合还未登记" : "登记仅适用于原回合"];
+      if (item.different_turn) return ["原回合已结束", isRunning ? "当前回合还未登记" : "无法核对新回合时间"];
       if (isRunning) return ["Codex 运行中", "只登记，不追加消息"];
       if (current.usage_limited) return ["额度已耗尽", "已登记自动恢复"];
       if (current.capacity_limited) return ["模型繁忙", "已登记自动恢复"];
@@ -5385,6 +5402,7 @@
         renderResumeQueue.signature = null;
         renderGoals();
         const target = Array.from($("#resumeQueueList").children).find(node => node.dataset.thread === id);
+        if (target?.classList.contains("td-select")) target.click();
         if (target) target.scrollIntoView({ block: "center" });
       });
       actions.appendChild(locate);
@@ -6892,8 +6910,10 @@
   async function deskLoadModels(force=false) {
     if (desk.modelRead || !desk.id || activePage !== "resumeQueue" || document.hidden) return;
     if (!force && desk.modelLoaded > Date.now()-90000) return;
+    desk.modelLoaded=Date.now();
     const read = deskApi("models"+(force ? "?force=1" : ""));
     desk.modelRead = read;
+    deskButtons();
     try {
       const result=await read;
       desk.models=result.models || [];
@@ -6908,7 +6928,8 @@
     const steer = $("#tdMode").value === "steer";
     const canSteer = desk.data?.execution?.state === "running" && desk.data.execution.turn_id &&
       desk.draft?.turn === desk.data.execution.turn_id;
-    $("#tdSend").disabled = !ready || !$("#tdText").value.trim() || (steer && !canSteer);
+    $("#tdSend").disabled = !ready || !$("#tdText").value.trim() || (steer && !canSteer) ||
+      !["queue","steer"].includes($("#tdMode").value);
     $("#tdMode").disabled = !ready;
     $("#tdModel").disabled = !ready || !!desk.modelRead;
     $("#tdSaveGoal").disabled = !ready || !$("#tdObjective").value.trim();
@@ -6961,8 +6982,19 @@
       draft.turn = active ? current.turn_id : null;
     }
     if (draft.mode==="steer" && (!active || draft.turn !== current.turn_id)) {
-      if (draft.text) deskFeedback("原回合已变化。请重新选择发送方式，草稿已保留。",true);
+      if (draft.text) {
+        if (!mode.querySelector('[value="review"]')) mode.add(new Option("请选择发送方式","review"));
+        mode.querySelector('[value="review"]').disabled=true;
+        draft.mode="review";
+        deskFeedback("原回合已变化。请重新选择发送方式，草稿已保留。",true);
+      }
       else { draft.mode = active ? "steer" : "queue"; draft.turn=current.turn_id; }
+    }
+    if (draft.mode!=="review") mode.querySelector('[value="review"]')?.remove();
+    else if (!mode.querySelector('[value="review"]')) {
+      const option = new Option("请选择发送方式","review");
+      option.disabled=true;
+      mode.add(option);
     }
     mode.value=draft.mode;
     if (first || draft.objective == null) {
@@ -6993,7 +7025,7 @@
       if (seq!==desk.request || id!==desk.id || data.thread_id!==id) return;
       deskRender(data);
       if (desk.readError) { deskFeedback(""); desk.readError=false; }
-      if (!desk.modelLoaded || force) deskLoadModels(force);
+      if (force || Date.now() - desk.modelLoaded > 90000) deskLoadModels(force);
     } catch (err) {
       if (seq!==desk.request) return;
       desk.readError=true;
@@ -7018,7 +7050,7 @@
     try {
       const result=await deskApi(action,body);
       if (id!==desk.id) return;
-      if (action==="message" && !result.duplicate) {
+      if (action==="message") {
         desk.draft.text=$("#tdText").value="";
         desk.draft.modeChosen=false;
         desk.draft.requestId=null;
@@ -7122,11 +7154,17 @@
       line.append(el("span",titles.get(id)||shortId(id)),el("span",decisionText(decision.reason),"td-why"+(decision.eligible ? " good" : "")));
       container.appendChild(line);
     }
-    const candidates=[...matches,...recent].filter(row=>!row.temporary);
+    const candidates=[...matches,...(resumeFilter==="all" ? recent : [])].filter(row=>!row.temporary);
     const selected=candidates.find(item=>item.thread_id===desk.id) || candidates[0];
     $("#tdGrid").classList.toggle("split",!!selected);
     $("#tdPane").hidden=!selected;
-    if (!selected) { stopDeskPoll(); desk.id=null; desk.data=null; return; }
+    if (!selected) {
+      stopDeskPoll();
+      desk.id=null;
+      desk.data=null;
+      $("#tdFeed").textContent=$("#tdControls").textContent=$("#tdHeader").textContent="";
+      return;
+    }
     deskSelect(selected);
     if (!desk.timer && !desk.waiting) deskLoad();
   }
@@ -7154,7 +7192,7 @@
     $("#tdSend").addEventListener("click",()=>{
       if ($("#tdSend").disabled) return;
       const draft=desk.draft;
-      draft.requestId ||= crypto.randomUUID();
+      draft.requestId ||= crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
       deskWrite("message",{text:draft.text,mode:draft.mode,turn_id:draft.turn,request_id:draft.requestId},
         draft.mode==="steer" ? "已插入当前回合。" : "消息已排队，等待 Codex 开始下一轮。");
     });
@@ -7240,7 +7278,11 @@
     $(".page").scrollTop = 0;
     if (id) {
       const row = Array.from($("#resumeQueueList").children).find(node => node.dataset.thread === id);
-      row?.scrollIntoView({ block: "center" });
+      if (row?.classList.contains("td-select")) {
+        row.click();
+        row.focus({ preventScroll: true });
+      }
+      row?.scrollIntoView({ block: "center", inline: "nearest" });
       row?.querySelector(".task-title")?.focus({ preventScroll: true });
     }
   }

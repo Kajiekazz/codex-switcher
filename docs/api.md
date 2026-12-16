@@ -215,7 +215,20 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 
 自动恢复逐会话开启；设置中的总开关默认开启，已保存的关闭选择保留。切号前保存回合证据，仅恢复明确额度受限、模型容量不足或被本次重启打断的会话；主动暂停、完成和空闲会话跳过。切号期间已结束或已自行恢复的回合也会跳过。创建目标一次最多 50 个，`status` 为 `paused`（默认）或 `active`；省略目标描述时使用「直到完成任务」，描述最多 400 字。创建目标不会启动回合，部分失败返回 HTTP 207，详见 `created`、`skipped`、`errors`。
 
-登记前会重新读取正在运行的回合。目标处于 `active` 时采用 `continuous`，其他情况采用 `once`，只恢复登记的这一轮。回合已变化时返回 HTTP 409 和 `turn_changed`。仅登记的会话可用 `/api/goals/auto-resume` 传 `enabled:false` 取消，不能用暂停、中断或删除接口操作。
+登记时核对当前回合，已变化时返回 HTTP 409。目标活跃时使用持续模式，其他情况使用单次模式。登记跟随会话，单次模式只补中断的一轮。切号快照和实际投递会再次核对回合。resume_queue.switch_preview 返回每个会话的预计恢复决定，switch_history 保存最近 300 条逐会话决定。
+
+任务详情与操作要求本机同源管理页或已授权的远程设备，并携带 X-Switcher-Task 请求头，值为 dashboard。POST 请求使用 JSON，须传 confirm=true 和 thread_id。
+
+| 方法 | 路径 | 字段与用途 |
+| --- | --- | --- |
+| GET | /api/tasks/detail | thread_id 指定已管理的会话，返回最新可见消息、目标版本、模型偏好和补充消息回执 |
+| GET | /api/tasks/models | 获取 Codex 模型列表，可带 force=1 刷新 |
+| POST | /api/tasks/message | text、request_id、mode。steer 另需 turn_id，queue 表示排队 |
+| POST | /api/tasks/withdraw | request_id 仅撤回该会话中 Switcher 创建的补充消息 |
+| POST | /api/tasks/registration | action 取 pause、unpause、unregister 或 stop。stop 另需 turn_id |
+| POST | /api/tasks/model | model 为目录中的模型 ID，空字符串恢复跟随 Codex |
+| POST | /api/tasks/goal | objective 最多 400 字，goal_revision 用于核对修改前版本。传 discard=true 撤销待应用修改 |
+| POST | /api/tasks/nudge | text 最多 2000 字，留空恢复默认续跑消息 |
 
 `resume_queue` 按会话合并，`parallel:true` 表示各会话可以并行执行。
 

@@ -140,7 +140,9 @@ def fixtures():
         auto_resume=dict(enabled=True, thread_ids=[threads[0]['thread_id']]),
         last_resume=receipts, pending_resume={threads[1]['thread_id']: receipts[threads[1]['thread_id']]},
         execution={t['thread_id']: t['execution'] for t in [threads[0], *ordinary]},
-        resume_queue=dict(items=rows, counts=dict(running=1, waiting=1, attention=0, recent=1), active=2, parallel=True),
+        resume_queue=dict(items=rows, counts=dict(running=1, waiting=1, attention=0, recent=1), active=2, parallel=True,
+            switch_preview={threads[0]['thread_id']: dict(eligible=True, reason='running_before_switch')},
+            switch_history=[dict(thread_id=threads[0]['thread_id'], decision='dispatched', at=ago(4))]),
         queue_watch=dict(pending=1), execution_watch=dict(active=1))
     return {
         '/api/health': dict(ok=True, service='codex-switcher', session_api_version=6),
@@ -158,6 +160,12 @@ def fixtures():
             prediction=dict(primary=dict(available=True, rate_per_hour=16),
                             soonest_window='primary', soonest_eta_seconds=4 * 3600)),
         '/api/goals': goals,
+        '/api/tasks/detail': dict(ok=True, thread_id=threads[0]['thread_id'], actions=[],
+            execution=threads[0]['execution'], objective=threads[0]['goal_objective'], goal_revision='demo',
+            messages=[dict(role='user', text='请核对首页和移动端的布局，完成后跑一次测试。', at=ago(7)),
+                      dict(role='assistant', phase='commentary', at=ago(1),
+                           text='首页布局已调整，正在检查窄屏下的导航和列表。')]),
+        '/api/tasks/models': dict(ok=True, models=[dict(id='demo', label='示例模型')]),
         '/api/login/status': dict(ok=True, login_enabled=True, sessions=[], queue=[], history=[]),
         '/api/setup/status': dict(ok=True, show_guide=False, accounts=dict(total=len(accounts), ready=len(accounts)),
                                  local_account=dict(available=False)),
@@ -246,10 +254,11 @@ def main():
                 expect(page.locator('#' + view)).to_be_visible()
                 expect(page.locator('#accounts')).to_be_hidden()
 
-            visit('resumeQueue', 590)
-            expect(page.locator('#resumeQueueList .resume-queue-row')).to_have_count(3)
+            visit('resumeQueue', 934)
+            expect(page.locator('#resumeQueueList .td-select')).to_have_count(3)
+            expect(page.locator('#tdFeed')).to_contain_text('首页布局已调整')
             expect(page.locator('#resumeQueue')).to_contain_text('持续到完成')
-            expect(page.locator('#resumeQueue')).to_contain_text('只跑一轮')
+            expect(page.locator('#tdMode')).to_have_value('steer')
             page.screenshot(path=str(output / 'resume-queue.png'), animations='disabled')
             visit('overview', 860)
             page.locator('#trendChart path.line-5h').wait_for(state='attached')
@@ -281,7 +290,7 @@ def main():
             expect(page.locator('#switchBtn')).to_be_disabled()
             page.keyboard.press('Escape')
             page.locator('#taskPreview .task-preview').first.click()
-            expect(page.locator('#resumeQueueList .resume-queue-detail').first).to_be_visible()
+            expect(page.locator('#tdControls .resume-queue-detail')).to_be_visible()
 
             visit('extension', 660)
             page.locator('#extBrowser').select_option('Chrome')
