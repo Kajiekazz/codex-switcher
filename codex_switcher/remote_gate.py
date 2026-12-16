@@ -18,7 +18,7 @@ from pathlib import Path
 COOKIE = "__Host-switcher"
 WAIT_SECONDS = 120
 MAX_DEVICES = 8
-# Controller, credential export, SMS codes and machine configuration stay local.
+# Controller, credential export, manual codes, SMS codes and machine configuration stay local.
 # New APIs require review before they are remotely reachable.
 GET_ROUTES = frozenset({
     "/", "/api/status", "/api/health", "/api/quota", "/api/quota/history",
@@ -31,6 +31,7 @@ POST_ROUTES = frozenset({
     "/api/theme", "/api/switch", "/api/desktop/restart", "/api/settings",
     "/api/switching/toggle", "/api/quota/reset", "/api/profiles/update", "/api/profiles/delete",
     "/api/accounts/update", "/api/accounts/reorder", "/api/accounts/delete",
+    "/api/accounts/import", "/api/accounts/add", "/api/accounts/login", "/api/login/cancel",
     "/api/accounts/trash/restore", "/api/accounts/trash/purge",
     "/api/goals/resume", "/api/goals/register", "/api/goals/pause", "/api/goals/interrupt",
     "/api/goals/remove", "/api/goals/cancel-queued", "/api/goals/cancel", "/api/goals/auto-resume",
@@ -56,6 +57,16 @@ def check_write(path, data):
                 and all(isinstance(key, str) and key in REMOTE_SETTINGS for key in [*values, *clear]))
     if path == "/api/accounts/update":
         return set(data) <= {"email", "identity_type", "tags", "note", "priority", "disabled"}
+    if path == "/api/accounts/import":
+        return set(data) <= {"text", "identity_type", "profile_id", "workspace_id"}
+    if path == "/api/accounts/add":
+        return set(data) <= {"email", "password", "totp", "identity_type", "profile_id", "workspace_id",
+                             "tags", "note", "priority", "disabled"}
+    if path == "/api/accounts/login":
+        return (set(data) <= {"email", "identity_type", "profile_id", "workspace_id", "system_browser"}
+                and not data.get("system_browser"))
+    if path == "/api/login/cancel":
+        return set(data) <= {"session_id"}
     return True
 
 

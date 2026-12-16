@@ -132,25 +132,123 @@ def thread_archived(
         return None
 
 
-def _payload_is_resume(payload_json: str, message: str) -> bool:
+def _extract_payload(payload_json: str) -> tuple[str, str]:
+    """Return ``(text, client_id)`` from a serialized Codex queue item."""
     try:
         payload = json.loads(payload_json or "")
     except ValueError:
-        return False
+        return "", ""
     if not isinstance(payload, dict):
-        return False
-    # ``{"UserInput": {"content": [{"type": "text", "text": "继续"}]}}``
+        return "", ""
+    # ``{"UserInput": {"content": [{"type": "text", "text": "继续"}], "client_id": "..."}}``
     body = payload.get("UserInput") if "UserInput" in payload else payload
     if not isinstance(body, dict):
-        return False
+        return "", ""
+    client_id = str(
+        body.get("client_id")
+        or body.get("clientUserMessageId")
+        or payload.get("client_id")
+        or ""
+    )
+    parts: list[str] = []
     for item in body.get("content") or []:
         if (
             isinstance(item, dict)
-            and item.get("type") == "text"
-            and (item.get("text") or "").strip() == message
+            and item.get("type") in ("text", "input_text", "Text")
+            and isinstance(item.get("text"), str)
         ):
-            return True
-    return (body.get("text") or "").strip() == message
+            parts.append(item["text"])
+    text = "\n".join(parts) if parts else str(body.get("text") or "")
+    return text.strip(), client_id
+
+
+def _payload_is_resume(payload_json: str, message: str) -> bool:
+    text, _ = _extract_payload(payload_json)
+    return bool(text) and text == message
+
+
+def thread_queue_items(
+    queue_db: Path | str | None, thread_id: str, *, limit: int = 20
+) -> list[dict]:
+    """Read-only view of queued messages for a thread in FIFO order."""
+    if queue_db is None or not thread_id:
+        return []
+    path = Path(queue_db)
+    if not path.exists():
+        return []
+    try:
+        connection = sqlite3.connect(
+            f"file:{path.as_posix()}?mode=ro", uri=True, timeout=1.0
+        )
+    except sqlite3.Error:
+        return []
+    try:
+        rows = connection.execute(
+            "SELECT id, payload_json, queue_order, created_at_ms "
+            "FROM queued_items WHERE thread_id = ? "
+            "ORDER BY queue_order ASC, created_at_ms ASC LIMIT ?",
+            (thread_id, max(1, int(limit))),
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        connection.close()
+    items: list[dict] = []
+    for queued_id, payload_json, queue_order, created_at_ms in rows:
+        text, client_id = _extract_payload(payload_json)
+        try:
+            created = int(created_at_ms) if created_at_ms is not None else 0
+        except (TypeError, ValueError):
+            created = 0
+        try:
+            order = int(queue_order) if queue_order is not None else 0
+        except (TypeError, ValueError):
+            order = 0
+        items.append(
+            {
+                "queued_id": str(queued_id),
+                "queue_order": order,
+                "created_at": _iso(created / 1000.0) if created > 0 else None,
+                "client_message_id": client_id or None,
+                "text": text,
+            }
+        )
+    return items
+
+
+def queue_counts(
+    queue_db: Path | str | None, thread_ids
+) -> dict[str, int]:
+    """Read-only queued item counts grouped by ``thread_id``."""
+    targets = list(dict.fromkeys(str(t).strip() for t in (thread_ids or []) if isinstance(t, str) and t.strip()))
+    if queue_db is None or not targets:
+        return {}
+    path = Path(queue_db)
+    if not path.exists():
+        return {}
+    try:
+        connection = sqlite3.connect(
+            f"file:{path.as_posix()}?mode=ro", uri=True, timeout=1.0
+        )
+    except sqlite3.Error:
+        return {}
+    try:
+        counts: dict[str, int] = {}
+        for offset in range(0, len(targets), 200):
+            batch = targets[offset : offset + 200]
+            placeholders = ",".join("?" for _ in batch)
+            rows = connection.execute(
+                f"SELECT thread_id, COUNT(*) FROM queued_items "
+                f"WHERE thread_id IN ({placeholders}) GROUP BY thread_id",
+                batch,
+            ).fetchall()
+            for tid, count in rows:
+                counts[str(tid)] = int(count or 0)
+        return counts
+    except sqlite3.Error:
+        return {}
+    finally:
+        connection.close()
 
 
 def resume_rows(
@@ -236,15 +334,8 @@ def first_resume_row(
     for queued_id, payload_json in rows:
         if not _payload_is_resume(payload_json, message):
             continue
-        client_id = None
-        try:
-            payload = json.loads(payload_json or "")
-            body = payload.get("UserInput") if "UserInput" in payload else payload
-            if isinstance(body, dict):
-                client_id = body.get("client_id")
-        except (ValueError, AttributeError):
-            pass
-        return {"id": str(queued_id), "client_message_id": client_id}
+        _, client_id = _extract_payload(payload_json)
+        return {"id": str(queued_id), "client_message_id": client_id or None}
     return None
 
 

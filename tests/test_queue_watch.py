@@ -24,7 +24,12 @@ from pathlib import Path
 
 from codex_switcher import config
 from codex_switcher.goal_resume import GoalResumeService
-from codex_switcher.queue_watch import QueueWatchdog, queue_row_present
+from codex_switcher.queue_watch import (
+    QueueWatchdog,
+    queue_counts,
+    queue_row_present,
+    thread_queue_items,
+)
 
 from test_goal_resume import FakeSession
 
@@ -624,6 +629,71 @@ class ServiceQueueWatchTests(unittest.TestCase):
         last = service.list()["last_resume"][THREAD]
         self.assertTrue(last["delivered"])
         self.assertFalse(last["pending"])
+
+
+class QueueReadHelpersTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db = Path(tmp.name) / "queue.sqlite"
+
+    def test_thread_queue_items_orders_fifo_and_extracts_payload(self):
+        build_queue_db(self.db)
+        conn = sqlite3.connect(self.db)
+        try:
+            conn.execute(
+                "INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    "q-second",
+                    THREAD,
+                    json.dumps({"UserInput": {"content": [{"type": "text", "text": "第二条"}], "client_id": "c2"}}),
+                    1,
+                    1797387480987,
+                    1797387480987,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    "q-first",
+                    THREAD,
+                    json.dumps({"UserInput": {"content": [{"type": "text", "text": "第一条"}], "client_id": "c1"}}),
+                    0,
+                    1797387425951,
+                    1797387425951,
+                ),
+            )
+            conn.execute(
+                "INSERT INTO queued_items VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    "q-other",
+                    "other-thread",
+                    json.dumps({"UserInput": {"content": [{"type": "text", "text": "其他会话"}]}}),
+                    0,
+                    1797387490000,
+                    1797387490000,
+                ),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        items = thread_queue_items(self.db, THREAD)
+        self.assertEqual([i["queued_id"] for i in items], ["q-first", "q-second"])
+        self.assertEqual([i["text"] for i in items], ["第一条", "第二条"])
+        self.assertEqual([i["client_message_id"] for i in items], ["c1", "c2"])
+        self.assertTrue(items[0]["created_at"].endswith("+00:00"))
+
+        counts = queue_counts(self.db, [THREAD, "other-thread", "empty-thread"])
+        self.assertEqual(counts, {THREAD: 2, "other-thread": 1})
+
+    def test_missing_or_corrupt_queue_db_returns_empty_without_raising(self):
+        missing = self.db.parent / "missing.sqlite"
+        self.assertEqual(thread_queue_items(missing, THREAD), [])
+        self.assertEqual(queue_counts(missing, [THREAD]), {})
+        self.db.write_text("not sqlite", encoding="utf-8")
+        self.assertEqual(thread_queue_items(self.db, THREAD), [])
+        self.assertEqual(queue_counts(self.db, [THREAD]), {})
 
 
 if __name__ == "__main__":

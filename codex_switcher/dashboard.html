@@ -1019,6 +1019,40 @@
   .td-select:hover,.td-select[aria-current=true] { background:var(--surface-strong); }
   .td-select[aria-current=true] { border-color:var(--border); }
   .td-select .task-state { font-size:11px; gap:5px; }
+  .td-badges { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  #tdGrid .td-select .td-badges { justify-self:end; }
+  .td-qbadge { display:inline-flex; align-items:center; padding:1px 7px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(245,158,11,.14); color:var(--warning); border:1px solid rgba(245,158,11,.28); font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .td-queue-tray { border:1px solid var(--border); border-radius:14px; background:var(--surface); padding:10px 12px; display:grid; gap:8px; }
+  .td-queue-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .td-queue-title { display:flex; align-items:center; gap:7px; flex-wrap:wrap; font-size:12px; }
+  .td-queue-actions { display:flex; align-items:center; gap:10px; }
+  .td-queue-list { list-style:none; margin:0; padding:0; display:grid; gap:6px; max-height:175px; overflow:auto; scrollbar-width:thin; }
+  .td-qitem { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:start; gap:8px; padding:8px 10px; border-radius:10px; background:var(--surface-strong); border:1px solid var(--border); font-size:12px; }
+  .td-qitem.next { border-color:rgba(245,158,11,.42); }
+  .td-qpos { display:inline-flex; align-items:center; justify-content:center; min-width:24px; height:20px; padding:0 6px; border-radius:6px; font-size:11px; font-weight:650; font-variant-numeric:tabular-nums; background:var(--surface); color:var(--muted-fg); }
+  .td-qitem.next .td-qpos { background:rgba(245,158,11,.16); color:var(--warning); }
+  .td-qbody { min-width:0; display:grid; gap:4px; }
+  .td-qmeta { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11px; color:var(--muted-fg); }
+  .td-qsrc { padding:1px 6px; border-radius:999px; font-size:10px; font-weight:600; }
+  .td-qsrc.workspace { background:rgba(41,104,186,.15); color:var(--info); }
+  .td-qsrc.resume { background:rgba(245,158,11,.16); color:var(--warning); }
+  .td-qsrc.external { background:var(--surface); color:var(--muted-fg); border:1px solid var(--border); }
+  .td-qnext { font-size:10px; font-weight:600; color:var(--warning); }
+  .td-qtext { text-align:left; color:var(--fg); line-height:1.45; overflow-wrap:anywhere; white-space:pre-wrap; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .td-qtext.expanded { display:block; -webkit-line-clamp:unset; overflow:visible; }
+  .td-qside { display:flex; flex-direction:column; align-items:flex-end; gap:4px; }
+  .td-qtime { font-size:10px; color:var(--muted-fg); font-variant-numeric:tabular-nums; }
+  .td-receipt-fold { font-size:12px; color:var(--muted-fg); }
+  .td-receipt-fold summary { cursor:pointer; width:fit-content; font-size:11px; padding:2px 0; }
+  #tdReceiptHistoryList { margin-top:6px; display:grid; gap:4px; max-height:140px; overflow:auto; scrollbar-width:thin; font-size:11px; }
+  .td-review-banner { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; margin-bottom:6px; border-radius:9px; background:rgba(245,158,11,.13); color:var(--warning); font-size:12px; flex-wrap:wrap; }
+  .td-compose-foot { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .td-mode-seg { display:inline-flex; padding:2px; border-radius:9px; background:var(--surface-strong); border:1px solid var(--border); gap:2px; }
+  .td-seg-btn { padding:4px 10px; border-radius:7px; font-size:12px; font-weight:500; color:var(--muted-fg); transition:background .12s ease,color .12s ease; }
+  .td-seg-btn[aria-checked="true"] { background:var(--primary); color:var(--primary-fg); font-weight:600; }
+  .td-seg-btn:disabled { opacity:.45; cursor:not-allowed; }
+  .td-compose-right { display:flex; align-items:center; gap:8px; margin-left:auto; min-width:0; }
+  .td-model-chip { display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--muted-fg); min-width:0; }
   #tdPane { background:var(--surface-strong); border-radius:16px; padding:18px; min-height:0; }
   #tdHeader { display:grid; gap:8px; }
   #tdTitle { font-size:15px; margin:0 auto 0 0; }
@@ -1040,6 +1074,7 @@
   #tdPane .td-bar select { height:30px; }
   #tdPane .td-compose .btn { min-height:30px; }
   #tdPane:has(#tdReceipts:not(:empty)) #tdFeed { height:clamp(135px,calc(100dvh - 750px),380px); }
+  #tdPane:has(#tdQueueTray:not([hidden])) #tdFeed { height:clamp(120px,calc(100dvh - 780px),320px); }
   #tdGrid.split .td-side .resume-queue-row { display:flex; flex-direction:column; align-items:stretch; padding:12px; }
   #tdGrid.split .td-side .resume-queue-row .row-actions { min-width:0; }
   #tdGrid.split .td-side .resume-queue-row .task-title { max-width:100%; }
@@ -1080,15 +1115,20 @@
     #tdPane { padding:12px; }
     .td-bar { gap:5px; }
     #tdTabs { gap:12px; }
-    #tdModel { max-width:115px; }
+    #tdModel { max-width:155px; }
     #tdPane textarea { font-size:16px; }
+    .td-queue-list { max-height:190px; }
+    .td-compose-foot { flex-direction:column; align-items:stretch; }
+    .td-mode-seg { display:grid; grid-template-columns:1fr 1fr; }
+    .td-seg-btn { text-align:center; padding:6px 8px; }
+    .td-compose-right { margin-left:0; width:100%; justify-content:space-between; }
   }
   @media(max-width:440px) {
     .task-board:has(#tdGrid.split) { padding:10px; }
     #tdTabs { gap:9px; }
     #tdTabs [data-tab] {font-size:11px}
     #tdRefresh {padding:4px 6px}
-    #tdModel { max-width:98px; }
+    #tdModel { max-width:140px; }
   }
 </style>
 </head>
@@ -1327,15 +1367,43 @@
           </div>
           <div id="tdProgress">
             <div id="tdFeed" tabindex="0" aria-label="最近对话"></div>
-            <div id="tdReceipts"></div>
+            <section id="tdQueueTray" class="td-queue-tray" aria-label="待发送队列" hidden>
+              <div class="td-queue-head">
+                <div class="td-queue-title">
+                  <strong>待发送队列</strong>
+                  <span id="tdQueueBadge" class="td-qbadge">0</span>
+                  <span id="tdQueueHint" class="hint"></span>
+                </div>
+                <div class="td-queue-actions">
+                  <button type="button" id="tdQueueToggle" class="text-link" hidden></button>
+                  <button type="button" id="tdQueueClear" class="btn small ghost" hidden>清空待发</button>
+                </div>
+              </div>
+              <ol id="tdQueueList" class="td-queue-list"></ol>
+            </section>
+            <div id="tdReceipts" aria-live="polite"></div>
             <div class="td-compose">
-              <textarea id="tdText" rows="2" maxlength="16000" placeholder="补充要求或发送下一轮消息…" aria-label="补充消息"></textarea>
-              <div class="td-bar">
-                <label>模型 <select id="tdModel" aria-label="下一轮模型"><option value="">跟随 Codex</option></select></label>
-                <select id="tdMode" aria-label="发送方式"><option value="steer">插入当前回合</option><option value="queue">排到下一轮</option></select>
-                <button id="tdSend" type="button" class="btn primary small">发送</button>
+              <div id="tdReviewBanner" class="td-review-banner" hidden>
+                <span>原回合已结束，草稿已保留</span>
+                <button type="button" id="tdReviewQueue" class="btn small primary">改为加入队列</button>
+              </div>
+              <textarea id="tdText" rows="2" maxlength="16000" placeholder="排入下一轮（当前回合结束后按顺序发出）…" aria-label="补充消息"></textarea>
+              <div class="td-compose-foot">
+                <div class="td-mode-seg" id="tdModeSeg" role="radiogroup" aria-label="发送方式">
+                  <button type="button" class="td-seg-btn" data-mode="steer" role="radio" aria-checked="false">插入本轮</button>
+                  <button type="button" class="td-seg-btn" data-mode="queue" role="radio" aria-checked="true">加入队列</button>
+                </div>
+                <select id="tdMode" aria-label="发送方式" hidden><option value="steer">插入本轮</option><option value="queue">加入队列</option></select>
+                <div class="td-compose-right">
+                  <label class="td-model-chip">模型 <select id="tdModel" aria-label="下一轮模型"><option value="">跟随 Codex</option></select></label>
+                  <button id="tdSend" type="button" class="btn primary small">加入队列</button>
+                </div>
               </div>
             </div>
+            <details id="tdReceiptHistory" class="td-receipt-fold" hidden>
+              <summary id="tdReceiptHistoryTitle">发送记录</summary>
+              <div id="tdReceiptHistoryList"></div>
+            </details>
             <div class="hint" id="tdModelHint"></div>
           </div>
           <div id="tdGoal" hidden>
@@ -6849,7 +6917,8 @@
   // One URL per view. Old bookmarks still open their original control.
   // One selected task, with per-chat drafts kept only for the lifetime of this page.
   const desk = {id:null, data:null, tab:"progress", request:0, timer:null, busy:false, drafts:new Map(),
-    models:[], modelRead:null, modelLoaded:0, previews:new Map(), draft:null, waiting:false};
+    models:[], modelRead:null, modelLoaded:0, previews:new Map(), draft:null, waiting:false,
+    queueExpanded:new Set(), expandedItems:new Set(), queueSig:null};
   const decisionLabels = {
     running_before_switch:"切号中断后恢复", usage_limited:"额度耗尽，切号后恢复", capacity_limited:"模型繁忙，等待重试",
     dispatched:"已提交续跑", paused_by_user:"在 Switcher 中暂停", archived:"会话已归档", paused:"目标已暂停",
@@ -6857,7 +6926,7 @@
     finished_or_already_recovered:"已结束或已恢复", not_interrupted_by_switch:"本轮没有因切号中断", job_running:"上一批投递尚未结束",
     complete:"目标已完成", blocked:"目标受阻", budget_limited:"目标预算用尽", auto_resume_disabled:"全局恢复已关闭",
     goal_resume_disabled:"续跑已关闭", desktop_restart_failed:"未确认桌面端重启", snapshot_failed:"切换前状态读取失败",
-    dispatch_failed:"提交失败", no_armable_goal:"没有待恢复的回合", already_queued:"已排队", not_in_snapshot:"未在切换前登记",
+    dispatch_failed:"提交失败", no_armable_goal:"没有待恢复的回合", already_queued:"队列已有待发", not_in_snapshot:"未在切换前登记",
     goals_unavailable:"未能读取目标", no_marked_goal:"没有登记会话", state_changed_before_dispatch:"投递前状态已变化"
   };
   const decisionText = key => decisionLabels[key] || "状态待核对";
@@ -6923,11 +6992,48 @@
       $("#tdModelHint").textContent="模型列表暂时不可用，点刷新重试。";
     } finally { desk.modelRead=null; deskButtons(); }
   }
+  function deskQueueCount(item) {
+    if (!item) return 0;
+    if (desk.id === item.thread_id && desk.data && Number.isFinite(desk.data.queue_total)) {
+      return desk.data.queue_total;
+    }
+    if (Number.isFinite(item.queue_count)) return item.queue_count;
+    return item.result?.pending ? 1 : 0;
+  }
+  function deskStatusBadges(item) {
+    const current = executionOf(item.thread_id);
+    const live = current.state === "running";
+    const queueCount = deskQueueCount(item);
+    let [label] = taskPresentation(item);
+    let group = taskGroup(item);
+    if (live && item.state !== "finishing" && item.state !== "paused") {
+      label = "运行中";
+      group = "running";
+    }
+    return { label, group, queueCount };
+  }
+  function deskSyncMode(active) {
+    const modeEl = $("#tdMode"), modeVal = modeEl.value;
+    const steerAllowed = !!active && !!(desk.data?.execution?.turn_id);
+    const seg = $("#tdModeSeg");
+    if (seg && typeof seg.querySelectorAll === "function") {
+      for (const btn of seg.querySelectorAll("[data-mode]")) {
+        const m = btn.dataset.mode;
+        btn.setAttribute("aria-checked", String(modeVal === m));
+        btn.disabled = (m === "steer" && !steerAllowed) || modeEl.disabled;
+      }
+    }
+    $("#tdReviewBanner").hidden = modeVal !== "review";
+    $("#tdText").placeholder = modeVal === "steer"
+      ? "补充要求（直接发入当前正在运行的回合）…"
+      : "排入下一轮（当前回合结束后按顺序发出）…";
+    $("#tdSend").textContent = modeVal === "steer" ? "插入本轮" : "加入队列";
+  }
   function deskButtons() {
     const ready = desk.data && !desk.busy && !desk.data.execution?.archived && goalState.enabled;
     const steer = $("#tdMode").value === "steer";
-    const canSteer = desk.data?.execution?.state === "running" && desk.data.execution.turn_id &&
-      desk.draft?.turn === desk.data.execution.turn_id;
+    const active = desk.data?.execution?.state === "running" && !!desk.data.execution.turn_id;
+    const canSteer = active && desk.draft?.turn === desk.data.execution.turn_id;
     $("#tdSend").disabled = !ready || !$("#tdText").value.trim() || (steer && !canSteer) ||
       !["queue","steer"].includes($("#tdMode").value);
     $("#tdMode").disabled = !ready;
@@ -6936,6 +7042,74 @@
     $("#tdDiscard").disabled = $("#tdSaveNudge").disabled = !ready;
     for (const name of ["#tdObjective","#tdNudge","#tdText"]) $(name).disabled = !ready;
     $("#tdRefresh").disabled = desk.busy;
+    $("#tdQueueClear").disabled = !ready;
+    $("#tdReviewQueue").disabled = !ready;
+    deskSyncMode(active);
+  }
+  function deskRenderQueue(data) {
+    const queue = data?.queue || [];
+    const tray = $("#tdQueueTray"), list = $("#tdQueueList");
+    tray.hidden = !queue.length;
+    if (!queue.length) {
+      list.textContent = "";
+      desk.queueSig = "";
+      return;
+    }
+    const ownedCount = queue.filter(q => q.can_withdraw).length;
+    const active = data.execution?.state === "running" && !!data.execution?.turn_id;
+    const task = taskFor(desk.id);
+    $("#tdQueueBadge").textContent = String(queue.length);
+    $("#tdQueueHint").textContent = active ? "本轮结束后按顺序发出" : task?.paused ? "任务已暂停，暂不自动续跑" : "等待 Codex 桌面端取走";
+    $("#tdQueueClear").hidden = ownedCount < 2;
+    const expandedAll = desk.queueExpanded.has(desk.id);
+    const collapsed = queue.length >= 4 && !expandedAll;
+    const toggle = $("#tdQueueToggle");
+    toggle.hidden = queue.length < 4;
+    if (queue.length >= 4) {
+      toggle.textContent = collapsed ? ("展开其余 " + (queue.length - 2) + " 条") : "收起部分";
+    }
+    const visible = collapsed ? queue.slice(0, 2) : queue;
+    const sig = JSON.stringify([visible, expandedAll, Array.from(desk.expandedItems), desk.busy]);
+    if (desk.queueSig === sig) return;
+    desk.queueSig = sig;
+    list.textContent = "";
+    for (const q of visible) {
+      const li = el("li", undefined, "td-qitem" + (q.position === 1 ? " next" : ""));
+      const pos = el("span", "#" + q.position, "td-qpos");
+      const body = el("div", undefined, "td-qbody");
+      const meta = el("div", undefined, "td-qmeta");
+      meta.appendChild(el("span", q.source_label || "排队消息", "td-qsrc " + (q.source || "external")));
+      if (q.position === 1) meta.appendChild(el("span", "下一条", "td-qnext"));
+      const fullText = q.text || q.preview || "（空消息）";
+      const isExpanded = desk.expandedItems.has(q.queued_id);
+      const txtBtn = el("button", fullText + (isExpanded && q.truncated ? "…" : ""), "td-qtext" + (isExpanded ? " expanded" : ""));
+      txtBtn.type = "button";
+      txtBtn.title = isExpanded ? "点击收起" : "点击展开完整消息";
+      txtBtn.addEventListener("click", () => {
+        if (desk.expandedItems.has(q.queued_id)) desk.expandedItems.delete(q.queued_id);
+        else desk.expandedItems.add(q.queued_id);
+        desk.queueSig = null;
+        deskRenderQueue(desk.data);
+      });
+      body.append(meta, txtBtn);
+      const side = el("div", undefined, "td-qside");
+      if (q.created_at) {
+        const t = new Date(q.created_at).toLocaleTimeString("zh-CN", {hour:"2-digit", minute:"2-digit", hour12:false});
+        side.appendChild(el("span", t, "td-qtime"));
+      }
+      if (q.can_withdraw) {
+        const btn = resumeButton("撤回", () => {
+          const payload = q.source === "workspace" ? {request_id: q.request_id} : {queued_id: q.queued_id, source: "resume"};
+          deskWrite("withdraw", payload, "消息已撤回");
+        });
+        btn.disabled ||= desk.busy;
+        side.appendChild(btn);
+      } else {
+        side.appendChild(el("small", "桌面端", "hint"));
+      }
+      li.append(pos, body, side);
+      list.appendChild(li);
+    }
   }
   function deskRender(data) {
     const current = data.execution || {}, active = current.state === "running" && !!current.turn_id;
@@ -6962,18 +7136,38 @@
         if (line) line.textContent=desk.previews.get(desk.id);
       }
     }
-    const receipts = $("#tdReceipts");
+    deskRenderQueue(data);
+    const liveHeaderItem = taskFor(desk.id);
+    if (liveHeaderItem && (first || old?.queue_total !== data.queue_total || old?.execution?.state !== current.state)) {
+      const headerTop = $("#tdHeader").children?.[0];
+      const oldBadges = headerTop?.querySelector?.(".td-badges");
+      if (headerTop && oldBadges) {
+        const { label, group, queueCount } = deskStatusBadges(liveHeaderItem);
+        oldBadges.textContent = "";
+        oldBadges.appendChild(el("span", label, "task-state " + group));
+        if (queueCount > 0) oldBadges.appendChild(el("span", "队列 " + queueCount, "td-qbadge"));
+      }
+    }
+    const receipts = $("#tdReceipts"), histBox = $("#tdReceiptHistory"), histList = $("#tdReceiptHistoryList");
     const states = {queued:"已排队",accepted:"已插入当轮",cancelled:"已撤回",unknown:"送达待核对",sending:"发送中",
       started:"已启动",running:"运行中",completed:"已完成",interrupted:"已中断",failed:"执行失败",confirming:"等待启动确认",unconfirmed:"未确认启动"};
-    if (first || JSON.stringify(old.actions)!==JSON.stringify(data.actions)) {
+    const liveQids = new Set((data.queue || []).map(q => q.queued_id).filter(Boolean));
+    const filteredActions = (data.actions || []).filter(entry => !(entry.state === "queued" && entry.queued_id && liveQids.has(entry.queued_id)));
+    if (first || JSON.stringify(old?.actions)!==JSON.stringify(data.actions) || old?.queue_total !== data.queue_total) {
       receipts.textContent="";
-      for (const entry of data.actions || []) {
+      histList.textContent="";
+      const warnStates = new Set(["sending","unknown","failed","confirming","unconfirmed","queued"]);
+      let histCount = 0;
+      for (const entry of filteredActions) {
         const row = el("div",undefined,"td-bar");
         row.appendChild(el("span",new Date(entry.at).toLocaleTimeString() + " · " +
-          (entry.mode==="queue" ? "下一轮" : "补充") + " · " + (states[entry.state] || "待核对")));
+          (entry.mode==="queue" ? "加入队列" : "插入本轮") + " · " + (states[entry.state] || "待核对")));
         if (entry.can_cancel) row.appendChild(resumeButton("撤回",()=>deskWrite("withdraw",{request_id:entry.request_id},"消息已撤回")));
-        receipts.appendChild(row);
+        if (warnStates.has(entry.state)) receipts.appendChild(row);
+        else { histList.appendChild(row); histCount++; }
       }
+      histBox.hidden = !histCount;
+      $("#tdReceiptHistoryTitle").textContent = "发送记录 (" + histCount + ")";
     }
     const mode = $("#tdMode");
     mode.options[0].disabled = !active;
@@ -7086,12 +7280,15 @@
       stopDeskPoll();
       desk.id=id;
       desk.data=null;
+      desk.queueSig=null;
       desk.draft=desk.drafts.get(id) || {text:"",mode:"queue"};
       desk.drafts.set(id,desk.draft);
       $("#tdText").value=desk.draft.text;
       $("#tdObjective").value=$("#tdNudge").value="";
       $("#tdModel").value="";
-      $("#tdReceipts").textContent=$("#tdModelHint").textContent=$("#tdGoalHint").textContent="";
+      $("#tdReceipts").textContent=$("#tdReceiptHistoryList").textContent=$("#tdQueueList").textContent=$("#tdModelHint").textContent=$("#tdGoalHint").textContent="";
+      $("#tdQueueTray").hidden=true;
+      $("#tdReceiptHistory").hidden=true;
       $("#tdFeed").textContent="正在读取对话进展…";
       $("#tdDiscard").hidden=true;
       deskFeedback("");
@@ -7111,14 +7308,17 @@
     link.className="";
     link.title="在 Codex 中打开 · "+link.textContent;
     title.appendChild(link);
-    const [label]=taskPresentation(item);
-    top.append(title,el("span",label,"task-state "+taskGroup(item)));
+    const { label, group, queueCount } = deskStatusBadges(item);
+    const badges=el("span",undefined,"td-badges");
+    badges.appendChild(el("span",label,"task-state "+group));
+    if (queueCount > 0) badges.appendChild(el("span","队列 "+queueCount,"td-qbadge"));
+    top.append(title,badges);
     const caption=[item.project_name || baseName(item.cwd),shortId(id),item.continue_once===false ? "持续到完成" : "中断后只补一轮"].filter(Boolean).join(" · ");
     const options=el("div",undefined,"td-bar"), rendered=queueRow(item);
     const auto=rendered.querySelector(".task-auto");
     if (auto) options.appendChild(auto);
     else options.appendChild(el("span",item.paused ? "自动恢复已暂停" : "已登记自动恢复"));
-    options.appendChild(el("span",preview ? decisionText(preview.reason) : "未登记自动恢复","td-why"+(preview?.eligible ? " good" : "")));
+    options.appendChild(el("span","切号策略："+(preview ? decisionText(preview.reason) : "未登记自动恢复"),"td-why"+(preview?.eligible ? " good" : "")));
     header.append(top,el("div",caption,"task-caption"),options);
     for (const node of Array.from(rendered.children)) {
       if (node.matches(".row-actions,.resume-queue-detail,.msg")) controls.appendChild(node);
@@ -7131,8 +7331,12 @@
     row.type="button";
     row.dataset.thread=id;
     row.dataset.state=item.state || taskGroup(item);
-    const [label,desc]=taskPresentation(item);
-    row.append(el("b",item.title || shortId(id)),el("span",label,"task-state "+taskGroup(item)),
+    const [,desc]=taskPresentation(item);
+    const { label, group, queueCount } = deskStatusBadges(item);
+    const badges=el("span",undefined,"td-badges");
+    badges.appendChild(el("span",label,"task-state "+group));
+    if (queueCount > 0) badges.appendChild(el("span","队列 "+queueCount,"td-qbadge"));
+    row.append(el("b",item.title || shortId(id)),badges,
       el("small",desk.previews.get(id) || desc || item.objective || "查看进展","td-line"),
       el("small",(item.continue_once===false ? "持续" : "单次")+" · "+(item.paused ? "已暂停" : autoResumeControl(id).label)),
       el("small",taskAge(item.activity_at || item.requested_at)));
@@ -7184,6 +7388,45 @@
       desk.draft.requestId=null;
       deskButtons();
     });
+    const modeSeg = $("#tdModeSeg");
+    if (modeSeg && typeof modeSeg.querySelectorAll === "function") {
+      for (const segBtn of modeSeg.querySelectorAll("[data-mode]")) {
+        segBtn.addEventListener("click", () => {
+          if (segBtn.disabled || !desk.draft) return;
+          const next = segBtn.dataset.mode;
+          $("#tdMode").value = next;
+          desk.draft.mode = next;
+          desk.draft.modeChosen = true;
+          desk.draft.turn = desk.data?.execution?.turn_id;
+          desk.draft.requestId = null;
+          deskButtons();
+        });
+      }
+    }
+    $("#tdReviewQueue").addEventListener("click", () => {
+      if (!desk.draft || $("#tdReviewQueue").disabled) return;
+      $("#tdMode").value = "queue";
+      desk.draft.mode = "queue";
+      desk.draft.modeChosen = true;
+      desk.draft.turn = null;
+      desk.draft.requestId = null;
+      deskFeedback("");
+      deskButtons();
+    });
+    $("#tdQueueToggle").addEventListener("click", () => {
+      if (!desk.id || !desk.data) return;
+      if (desk.queueExpanded.has(desk.id)) desk.queueExpanded.delete(desk.id);
+      else desk.queueExpanded.add(desk.id);
+      desk.queueSig = null;
+      deskRenderQueue(desk.data);
+    });
+    $("#tdQueueClear").addEventListener("click", () => {
+      if (!desk.id || !desk.data || $("#tdQueueClear").disabled) return;
+      const ownedCount = (desk.data.queue || []).filter(q => q.can_withdraw).length;
+      if (ownedCount < 2) return;
+      if (!window.confirm("撤回当前会话中 " + ownedCount + " 条由 Switcher 排队的待发消息？不会影响你在 Codex 桌面端排队的其他消息。")) return;
+      deskWrite("withdraw", {all_owned: true}, "已清空待发队列。");
+    });
     $("#tdText").addEventListener("input",event=>{
       desk.draft.text=event.target.value;
       desk.draft.requestId=null;
@@ -7194,7 +7437,7 @@
       const draft=desk.draft;
       draft.requestId ||= crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
       deskWrite("message",{text:draft.text,mode:draft.mode,turn_id:draft.turn,request_id:draft.requestId},
-        draft.mode==="steer" ? "已插入当前回合。" : "消息已排队，等待 Codex 开始下一轮。");
+        draft.mode==="steer" ? "已插入当前回合。" : "消息已加入队列，等待当前回合结束后发出。");
     });
     $("#tdObjective").addEventListener("input",event=>{desk.draft.objective=event.target.value;deskButtons();});
     $("#tdNudge").addEventListener("input",event=>{desk.draft.nudge=event.target.value;});

@@ -1,6 +1,7 @@
 """Managed queue lifecycle and durable pause intent, with no live app access."""
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -696,3 +697,84 @@ class PauseTests(unittest.TestCase):
         row = service.list()["resume_queue"]["items"][0]
         self.assertIn("fixture refused", row["error"])
         self.assertTrue(row["can_remove"])
+
+    def test_detail_merges_live_queue_with_redaction_and_unified_withdraw(self):
+        import sqlite3
+        service = self.enrolled()
+        # Trigger one Switcher resume dispatch and one workspace queued message.
+        self.states["ordinary"] = {"state": "ended", "turn_id": "original", "usage_limited": True}
+        service.start(["ordinary"], dry_run=False, confirm=True, continue_once=False)
+        self.wait(service)
+        resume_qid = self.queue[0]["id"]
+
+        data = dict(thread_id="ordinary", confirm=True, request_id="client-unique-queue-1")
+        service.workspace.write("message", dict(data, mode="queue", text="secret token api_key=abcd12345 接下来修测试"))
+        ws_row = service.workspace.actions[-1]
+        ws_qid = ws_row["queued_id"]
+        ws_cid = ws_row["client_message_id"]
+
+        # Seed matching SQLite queue DB plus one external Codex desktop item.
+        qdb = self.root / "queue.sqlite"
+        conn = sqlite3.connect(qdb)
+        try:
+            conn.executescript(
+                "CREATE TABLE queued_items ("
+                "id TEXT PRIMARY KEY NOT NULL, thread_id TEXT NOT NULL, payload_json TEXT NOT NULL, "
+                "queue_order INTEGER NOT NULL, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL);"
+            )
+            conn.execute(
+                "INSERT INTO queued_items VALUES (?, ?, ?, 0, 1797387425951, 1797387425951)",
+                (resume_qid, "ordinary", json.dumps({"UserInput": {"content": [{"type": "text", "text": "继续"}]}})),
+            )
+            conn.execute(
+                "INSERT INTO queued_items VALUES (?, ?, ?, 1, 1797387480987, 1797387480987)",
+                (ws_qid, "ordinary", json.dumps({"UserInput": {"content": [{"type": "text", "text": "secret api_key=abcd12345\n接下来修测试"}], "client_id": ws_cid}})),
+            )
+            conn.execute(
+                "INSERT INTO queued_items VALUES (?, ?, ?, 2, 1797387490000, 1797387490000)",
+                ("ext-1", "ordinary", json.dumps({"UserInput": {"content": [{"type": "text", "text": "桌面端自发消息"}]}})),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # FakeSession uses queue/delete so keep queue synced on delete.
+        self.queue.append({"id": "ext-1", "thread": "ordinary"})
+
+        detail = service.workspace.detail("ordinary")
+        self.assertEqual(detail["queue_total"], 3)
+        self.assertEqual(detail["owned_queue_count"], 2)
+        q = detail["queue"]
+        self.assertEqual([item["position"] for item in q], [1, 2, 3])
+        self.assertEqual([item["source"] for item in q], ["resume", "workspace", "external"])
+        self.assertEqual([item["can_withdraw"] for item in q], [True, True, False])
+        self.assertEqual(q[0]["source_label"], "续跑消息")
+        self.assertEqual(q[1]["source_label"], "我的消息")
+        self.assertEqual(q[2]["source_label"], "Codex 桌面端")
+        self.assertNotIn("abcd12345", q[1]["preview"])
+        self.assertIn("已隐藏敏感内容", q[1]["preview"])
+        # Plaintext messages must never be written to task-workspace.json.
+        self.assertNotIn("接下来修测试", service.workspace.path.read_text(encoding="utf-8"))
+
+        # Resume item appears in list queue_count too.
+        board = service.list()["resume_queue"]
+        self.assertEqual(board["items"][0]["queue_count"], 3)
+
+        # Withdraw resume item by queued_id + source='resume' without cancelling external or workspace.
+        res = service.workspace.write("withdraw", {
+            "thread_id": "ordinary", "confirm": True, "queued_id": resume_qid, "source": "resume",
+        })
+        self.assertTrue(res["ok"])
+        self.assertFalse(any(row["id"] == resume_qid for row in self.queue))
+        self.assertTrue(any(row["id"] == ws_qid for row in self.queue))
+        self.assertTrue(any(row["id"] == "ext-1" for row in self.queue))
+
+        # Re-seed resume_qid and test all_owned clear leaves external item untouched.
+        self.queue.insert(0, {"id": resume_qid, "thread": "ordinary"})
+        with mock.patch.object(service.workspace, "_resume_queued_ids", return_value={resume_qid}):
+            cleared = service.workspace.write("withdraw", {
+                "thread_id": "ordinary", "confirm": True, "all_owned": True,
+            })
+        self.assertTrue(cleared["ok"])
+        self.assertGreaterEqual(cleared["removed"], 1)
+        self.assertEqual([row["id"] for row in self.queue], ["ext-1"])

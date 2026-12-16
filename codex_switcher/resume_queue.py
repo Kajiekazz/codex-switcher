@@ -130,7 +130,8 @@ def _classify(result, goal, current, pause, dispatching):
 
 
 def build_queue(*, history, latest, pending, job, goals, items, execution, pauses,
-                registered=None, watching=None, capacity=None, auto_enabled=False):
+                registered=None, watching=None, capacity=None, auto_enabled=False,
+                queue_counts=None):
     # Registration is an opt-in, never a fabricated dispatch or receipt.
     registered = registered or {}
     watching = watching or {}
@@ -221,6 +222,7 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
                               and not current.get("archived") and state == "failed" and not pause),
             "can_resume": bool(group == "recent" and current.get("state") != "running" and not current.get("archived")),
             "can_remove": current.get("state") != "running" or state in {"running", "finishing", "pause_failed"},
+            "queue_count": int((queue_counts or {}).get(tid, 0)),
             "error": (pause or {}).get("error") or result.get("error") or receipt.get("error_code"),
             "attempts": records[:10], "result": result,
         })
@@ -245,7 +247,8 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
             "different_turn": bool(mode == "once" and tid in watching and current.get("turn_id")
                                    and current["turn_id"] != watching[tid]),
             "archived": bool(current.get("archived") or info.get("archived") or goal.get("archived")),
-            "paused": bool(pauses.get(tid)), "activity_at": current.get("at"),
+            "paused": bool(pauses.get(tid)), "queue_count": int((queue_counts or {}).get(tid, 0)),
+            "activity_at": current.get("at"),
         })
     return {"items": active + recent, "registrations": registrations, "counts": counts,
             "active": counts["waiting"] + counts["running"], "parallel": True}

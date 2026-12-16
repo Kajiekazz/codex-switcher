@@ -17,7 +17,7 @@ from .appserver import AppServerError
 from .desktop_ipc import DesktopIpcError
 from .goals import held_thread_ids
 from .model_access import thread_models
-from .queue_watch import queue_row_present, thread_archived
+from .queue_watch import queue_row_present, thread_archived, thread_queue_items
 from .resume_execution import rollout_cursor
 from .task_progress import ProgressReader, display_text
 
@@ -138,24 +138,95 @@ class TaskWorkspace:
         finally:
             session.close()
 
+    def _resume_queued_ids(self, tid: str) -> set[str]:
+        qids: set[str] = set()
+        pending_fn = getattr(self.service, "_pending_by_thread", None)
+        if callable(pending_fn):
+            entry = (pending_fn() or {}).get(tid) or {}
+            if entry.get("owned_queue", True) is not False and entry.get("queued_id"):
+                qids.add(str(entry["queued_id"]))
+        watch = getattr(self.service, "_queue_watch", None)
+        if watch is not None and hasattr(watch, "snapshot"):
+            for item in (watch.snapshot() or {}).get("entries") or []:
+                if (
+                    item.get("thread_id") == tid
+                    and item.get("pending")
+                    and item.get("queued_id")
+                ):
+                    qids.add(str(item["queued_id"]))
+        return qids
+
+    def _live_queue(self, tid: str, actions: list[dict]) -> list[dict]:
+        ws_by_qid: dict[str, dict] = {}
+        ws_by_cid: dict[str, dict] = {}
+        for row in actions:
+            if row.get("mode") != "queue" or row.get("state") != "queued":
+                continue
+            if row.get("queued_id"):
+                ws_by_qid.setdefault(str(row["queued_id"]), row)
+            if row.get("client_message_id"):
+                ws_by_cid.setdefault(str(row["client_message_id"]), row)
+        raw_items = thread_queue_items(config.queue_db_path(), tid, limit=25)
+        resume_qids = self._resume_queued_ids(tid)
+        items: list[dict] = []
+        for index, item in enumerate(raw_items):
+            qid = str(item.get("queued_id") or "")
+            cid = str(item.get("client_message_id") or "")
+            matched_ws = ws_by_qid.get(qid) or (ws_by_cid.get(cid) if cid else None)
+            if matched_ws is not None:
+                source, source_label = "workspace", "我的消息"
+                can_withdraw = True
+                request_id = matched_ws.get("request_id")
+            elif qid in resume_qids:
+                source, source_label = "resume", "续跑消息"
+                can_withdraw = True
+                request_id = None
+            else:
+                source, source_label = "external", "Codex 桌面端"
+                can_withdraw = False
+                request_id = None
+            safe_full = display_text((item.get("text") or "")[:4000])
+            one_line = re.sub(r"\s+", " ", safe_full).strip()
+            preview = one_line[:160] + ("…" if len(one_line) > 160 else "")
+            text = safe_full[:2000]
+            items.append(
+                {
+                    "position": index + 1,
+                    "queued_id": qid,
+                    "created_at": item.get("created_at"),
+                    "source": source,
+                    "source_label": source_label,
+                    "preview": preview,
+                    "text": text,
+                    "truncated": len(safe_full) > 2000,
+                    "can_withdraw": can_withdraw,
+                    "request_id": request_id,
+                }
+            )
+        return items
+
     def detail(self, tid):
         self._require(tid)
         preference = self.preference(tid)
         goal = next((g for g in self.service._goals_provider() if g.get("thread_id") == tid), {})
         with self.lock:
             actions = [dict(row) for row in reversed(self.actions) if row.get("thread_id") == tid]
+        live_queue = self._live_queue(tid, actions)
         messages = []
         for row in actions:
             state = self._action_state(row)
             if len(messages) >= 8 and state != "queued":
                 continue
-            messages.append({"request_id": row["request_id"], "at": row.get("at"),
-                             "mode": row.get("mode"), "state": state, "can_cancel": state == "queued"})
+            messages.append({"request_id": row["request_id"], "queued_id": row.get("queued_id"),
+                             "at": row.get("at"), "mode": row.get("mode"),
+                             "state": state, "can_cancel": state == "queued"})
         return {"ok": True, "thread_id": tid, **self.progress.read(tid), "execution": self._current(tid),
                 "model": preference.get("model"), "current_model": thread_models([tid]).get(tid),
                 "objective": display_text(goal.get("objective")), "goal_revision": _revision(goal),
                 "goal_status": goal.get("status"), "pending_goal": _unseal(preference.get("pending_goal")),
-                "nudge": _unseal(preference.get("nudge")), "actions": messages}
+                "nudge": _unseal(preference.get("nudge")), "actions": messages,
+                "queue": live_queue, "queue_total": len(live_queue),
+                "owned_queue_count": sum(1 for item in live_queue if item.get("can_withdraw"))}
 
     def models(self, *, force=False):
         with self.catalog_lock:
@@ -415,6 +486,50 @@ class TaskWorkspace:
         self._finish(row, state="cancelled")
         return {"ok": True, "state": "cancelled"}
 
+    def cancel_resume_message(self, tid: str, queued_id: str) -> dict:
+        qid = str(queued_id or "").strip()
+        if not qid or qid not in self._resume_queued_ids(tid):
+            raise TaskError("not_queued", "未找到可撤回的续跑排队消息。")
+        pending_fn = getattr(self.service, "_pending_by_thread", None)
+        pending_row = (pending_fn() or {}).get(tid) or {} if callable(pending_fn) else {}
+        if str(pending_row.get("queued_id") or "") == qid:
+            outcome = self.service.cancel_queued([tid])
+            first = (outcome.get("results") or [{}])[0]
+            if first.get("state") != "cancelled":
+                raise TaskError("already_removed", "消息已不在队列，请核对本轮进展。")
+            return {"ok": True, "state": "cancelled"}
+        with self._session() as session:
+            deleted = self.service._delete_queued(session, tid, qid)
+        if not deleted:
+            raise TaskError("already_removed", "消息已不在队列，请核对本轮进展。")
+        update_history = getattr(self.service, "_update_history_result", None)
+        if callable(update_history):
+            update_history(tid, qid, {
+                "cancelled": True, "error": "cancelled", "pending": False, "delivered": False,
+            })
+        return {"ok": True, "state": "cancelled"}
+
+    def clear_owned_queue(self, tid: str) -> dict:
+        with self.lock:
+            actions = [dict(row) for row in reversed(self.actions) if row.get("thread_id") == tid]
+        owned = [item for item in self._live_queue(tid, actions) if item.get("can_withdraw")]
+        if not owned:
+            raise TaskError("not_queued", "当前没有可撤回的 Switcher 排队消息。")
+        removed = 0
+        failed = 0
+        for item in owned:
+            try:
+                if item.get("source") == "workspace" and item.get("request_id"):
+                    self.cancel_message(tid, item["request_id"])
+                else:
+                    self.cancel_resume_message(tid, item["queued_id"])
+                removed += 1
+            except TaskError:
+                failed += 1
+        if removed == 0:
+            raise TaskError("already_removed", "排队消息已不在队列，请刷新核对。")
+        return {"ok": True, "state": "cancelled", "removed": removed, "failed": failed}
+
     def write(self, action, data):
         if data.get("confirm") is not True:
             raise TaskError("confirmation_required", "请确认本次操作。")
@@ -429,6 +544,10 @@ class TaskWorkspace:
                     raise TaskError("job_running", "续跑正在投递，请稍后再追加排队消息。")
                 return self.message(tid, data)
             if action == "withdraw":
+                if data.get("all_owned") is True:
+                    return self.clear_owned_queue(tid)
+                if data.get("source") == "resume" and data.get("queued_id"):
+                    return self.cancel_resume_message(tid, str(data["queued_id"]))
                 return self.cancel_message(tid, data.get("request_id"))
             if action == "nudge":
                 value = _text(data.get("text"), 2000, allow_empty=True)

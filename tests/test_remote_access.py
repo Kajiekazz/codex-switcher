@@ -101,6 +101,18 @@ class GateTests(unittest.TestCase):
         self.assertFalse(check_write("/api/settings", {"clear": ["codex_exe"]}))
         self.assertFalse(check_write("/api/accounts/update", {"password": "private"}))
         self.assertTrue(check_write("/api/accounts/update", {"email": "a@example.test", "note": "test"}))
+        self.assertTrue(check_write("/api/accounts/import", {"text": "a@example.test|pw", "identity_type": "personal"}))
+        self.assertFalse(check_write("/api/accounts/import", {"text": "a@example.test|pw", "import_local": True}))
+        self.assertTrue(check_write("/api/accounts/add", {
+            "email": "a@example.test", "password": "pw", "totp": "JBSWY3DPEHPK3PXP",
+            "identity_type": "personal", "tags": "t", "note": "n", "priority": 100, "disabled": False,
+        }))
+        self.assertFalse(check_write("/api/accounts/add", {"email": "a@example.test", "unexpected": True}))
+        self.assertTrue(check_write("/api/accounts/login", {"email": "a@example.test", "identity_type": "personal"}))
+        self.assertTrue(check_write("/api/accounts/login", {"email": "a@example.test", "system_browser": False}))
+        self.assertFalse(check_write("/api/accounts/login", {"email": "a@example.test", "system_browser": True}))
+        self.assertTrue(check_write("/api/login/cancel", {"session_id": "s1"}))
+        self.assertFalse(check_write("/api/login/cancel", {"session_id": "s1", "extra": 1}))
 
 
 class FakeWorker:
@@ -365,13 +377,130 @@ class RemoteApiTests(unittest.TestCase):
         for path in ["/api/remote/details", "/api/remote/status", "/api/sms/status", "/api/config"]:
             self.assertEqual(self.call(path)[0], 403)
         for path in ["/api/accounts/credentials", "/api/app/exit", "/api/remote/approve",
-                     "/api/remote/start", "/api/accounts/totp/import", "/api/login/code"]:
+                     "/api/remote/start", "/api/setup/import", "/api/accounts/totp/import",
+                     "/api/accounts/totp/setup", "/api/login/code", "/api/login/manual"]:
             self.assertEqual(self.call(path, {"confirm": True})[0], 403)
         self.assertEqual(self.call("/api/settings", {"values": {"usage_url": "private"}, "confirm": True})[0], 400)
         self.assertEqual(self.call("/api/accounts", headers={"Host":"other.invalid"})[0], 403)
         self.assertEqual(self.call("/api/theme", {"theme": "light"}, headers={"Origin":"null"})[0], 403)
         self.assertEqual(self.call("/_switcher/leave", {})[0], 200)
         self.assertEqual(self.call("/api/goals")[0], 401)
+
+    def test_remote_account_import_add_and_login_control_keep_secrets_local(self):
+        self.open()
+        for path, body in (
+            ("/api/accounts/import", {"text": "alice@example.test|pw-secret-1"}),
+            ("/api/accounts/add", {"email": "carol@example.test", "password": "pw"}),
+            ("/api/accounts/login", {"email": "alice@example.test"}),
+            ("/api/login/cancel", {"session_id": "sess-1"}),
+        ):
+            self.assertEqual(self.call(path, body)[0], 401)
+
+        self.pair()
+        status, imported = self.call("/api/accounts/import", {
+            "text": "alice@example.test|pw-secret-1|JBSWY3DPEHPK3PXP\nbob@example.test|pw-secret-2",
+            "identity_type": "personal",
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual((imported["inserted"], imported["updated"], imported["errors"]), (2, 0, []))
+        for secret in ("pw-secret-1", "pw-secret-2", "JBSWY3DPEHPK3PXP"):
+            self.assertNotIn(secret, str(imported))
+        alice = self.store.get("alice@example.test")
+        self.assertIsNotNone(alice)
+        self.assertTrue(alice["has_password"])
+        self.assertTrue(alice["has_totp"])
+        self.assertIsNotNone(self.store.get("bob@example.test"))
+
+        self.assertEqual(self.call("/api/accounts/import", {"text": "c@example.test|pw", "import_local": True})[0], 400)
+
+        status, added = self.call("/api/accounts/add", {
+            "email": "carol@example.test",
+            "password": "pw-secret-3",
+            "totp": "JBSWY3DPEHPK3PXP",
+            "identity_type": "personal",
+            "tags": "work",
+            "note": "phone",
+            "priority": 120,
+            "disabled": False,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(added["result"], "inserted")
+        self.assertEqual(added["account"]["email"], "carol@example.test")
+        self.assertTrue(added["account"]["has_password"])
+        self.assertTrue(added["account"]["has_totp"])
+        for secret in ("pw-secret-3", "JBSWY3DPEHPK3PXP"):
+            self.assertNotIn(secret, str(added))
+
+        # Test auto-login on import, /api/accounts/login, and /api/login/cancel with secret stripping.
+        mock_login = Mock()
+        mock_login.concurrency.return_value = 2
+        mock_login.list.return_value = []
+        mock_login.queue_info.return_value = []
+        mock_login.active_map.return_value = {}
+        mock_login.cancel.return_value = True
+        mock_login.enqueue.side_effect = lambda email, **kw: {
+            "state": "active",
+            "email": email,
+            "session": {
+                "id": "sess-1",
+                "email": email,
+                "status": "waiting_for_input",
+                "device_code": "SECRET-CODE",
+                "verification_url": "https://secret.invalid/device",
+                "challenge": {"id": "c1", "kind": "totp"},
+                "codex_home": "C:\\secret\\home",
+                "attempt_errors": [{"phase": "signing_in", "detail": "secret-detail"}],
+            },
+        }
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        login_store = AccountStore(Path(temp.name) / "store.sqlite3")
+        self.addCleanup(login_store.close)
+        server = create_server(login_store, Path(temp.name) / "none", "127.0.0.1", 0,
+                               login_manager=mock_login, desktop_client=_FakeDesktop(), goal_resume=self.goals)
+        self.addCleanup(server.server_close)
+        self.proc = FakeWorker()
+        server.remote_access._launch = Mock(return_value=self.proc)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .04}, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        self.server = server
+        self.remote = server.remote_access
+        self.cookie = ""
+        self.open()
+        self.pair()
+
+        with patch("codex_switcher.config.auto_login_on_import", return_value=True):
+            status, res = self.call("/api/accounts/import", {
+                "text": "dave@example.test|pw-secret-4|JBSWY3DPEHPK3PXP",
+                "identity_type": "personal",
+            })
+        self.assertEqual(status, 200)
+        self.assertEqual(res["login_queued"], ["dave@example.test"])
+        for secret in ("pw-secret-4", "JBSWY3DPEHPK3PXP", "SECRET-CODE", "https://secret.invalid",
+                       "secret\\home", "secret-detail"):
+            self.assertNotIn(secret, str(res))
+        self.assertNotIn("challenge", str(res["login_tasks"]))
+        self.assertNotIn("attempt_errors", str(res["login_tasks"]))
+
+        mock_login.enqueue.reset_mock()
+        self.assertEqual(self.call("/api/accounts/login", {
+            "email": "dave@example.test", "system_browser": True,
+        })[0], 400)
+        mock_login.enqueue.assert_not_called()
+
+        status, login_res = self.call("/api/accounts/login", {
+            "email": "dave@example.test", "identity_type": "personal",
+        })
+        self.assertEqual(status, 200)
+        mock_login.enqueue.assert_called_once()
+        for secret in ("SECRET-CODE", "https://secret.invalid", "secret\\home", "secret-detail"):
+            self.assertNotIn(secret, str(login_res))
+        self.assertNotIn("challenge", str(login_res["login"]))
+
+        status, cancel_res = self.call("/api/login/cancel", {"session_id": "sess-1"})
+        self.assertEqual(status, 200)
+        self.assertTrue(cancel_res["cancelled"])
+        mock_login.cancel.assert_called_once_with("sess-1")
 
     def test_server_close_terminates_share(self):
         self.open()

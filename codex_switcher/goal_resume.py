@@ -56,6 +56,7 @@ from .goals import list_goals, list_sessions
 from .queue_watch import (
     QueueWatchdog,
     first_resume_row,
+    queue_counts,
     resume_rows,
     thread_archived,
 )
@@ -691,11 +692,19 @@ class GoalResumeService:
             registered = {tid: self._modes.get(tid) or (
                 "once" if payload["last_resume"].get(tid, {}).get("continue_once") else "continuous"
             ) for tid in payload["auto_resume"]["thread_ids"]}
+        target_ids = (
+            set(registered)
+            | set(items)
+            | set(payload["last_resume"])
+            | set(payload["pending_resume"])
+            | set(pauses)
+        )
         payload["resume_queue"] = build_queue(
             history=self.history(), latest=payload["last_resume"], pending=payload["pending_resume"],
             job=payload["job"], goals=goals, items=items, execution=execution, pauses=pauses,
             registered=registered, watching=watching, auto_enabled=payload["auto_resume"]["enabled"],
             capacity=(payload["capacity_recovery"] or {}).get("entries"),
+            queue_counts=queue_counts(config.queue_db_path(), target_ids),
         )
         auto = payload["auto_resume"]
         plan = self._switch_plan(list(registered), {g["thread_id"]: g for g in goals}, execution,
