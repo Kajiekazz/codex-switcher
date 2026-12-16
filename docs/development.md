@@ -37,9 +37,9 @@ node --test remote/server.test.mjs
 python packaging/check_remote.py
 ```
 
-`remote_access.py` 按需启停连接，`remote_gate.py` 负责设备确认和请求授权。通过确认后，请求交给原有的 `api.py` 和 `dashboard.html`。添加接口时同步检查其权限和敏感字段。
+`remote_access.py` 管理启停、恢复和重试，`remote_state.py` 保存永久连接配置，`remote_gate.py` 负责设备确认和请求授权。通过确认后，请求交给原有的 `api.py` 和 `dashboard.html`。添加接口时同步检查其权限和敏感字段。
 
-浏览器联测需要已安装 Chrome。脚本拦截网络请求，使用临时目录、示例账号和本机回环服务验证二维码、授权、数据同步、撤销及断开，不会开通真实公网链接。
+浏览器联测需要已安装 Chrome。脚本拦截网络请求，使用临时目录、示例账号和本机回环服务验证二维码、授权、数据同步、应用与浏览器重启、撤销及断开，不会开通真实公网链接。
 
 ## 测试
 

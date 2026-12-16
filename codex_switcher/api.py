@@ -53,6 +53,7 @@ from .goal_resume import GoalResumeError, GoalResumeService
 from .login import LoginError, LoginManager
 from .onboarding import Onboarding
 from .remote_access import RemoteAccess
+from .remote_state import ShareStorageError
 from .remote_gate import LOCAL_ONLY, check_write, remote_json
 from .quota import QuotaService
 from .identity import is_team_plan, profile_ref
@@ -464,11 +465,13 @@ def make_handler(
                 if body.get("confirm") is not True or not set(body) <= {"confirm", "minutes", "device_id"}:
                     return send(400, ok=False, error="invalid_request", message="请在电脑上确认本次操作。")
                 if action == "start":
-                    state = remote.start(body.get("minutes", 480))
+                    state = remote.start(body.get("minutes", 0))
                 elif action == "stop":
                     state = remote.stop()
                 else:
                     state = remote.decide(body.get("device_id"), allow=action == "approve")
+            except ShareStorageError:
+                return send(503, ok=False, error="remote_save_failed", message="设备授权未能保存，请检查数据目录后重试。")
             except ValueError:
                 return send(400, ok=False, error="invalid_request", message="请求已失效或参数不正确，请刷新后重试。")
             return send(200, ok=True, **state)
@@ -2443,6 +2446,7 @@ def _run_service(app_runtime=None) -> None:
         auto_switch.start()
     server.goal_resume.capacity_recovery.start()
     try:
+        server.remote_access.restore()
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping...")

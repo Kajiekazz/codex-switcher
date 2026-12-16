@@ -34,7 +34,7 @@ async function main() {
   const store = OpenTunnelStorage.xdg({ env: { XDG_DATA_HOME: process.env.SWITCHER_REMOTE_DATA } })
   const client = create({ api: "https://opentunnel.xyz", store })
   session = connect({
-    client, port: init.port,
+    client, port: init.port, resumeUrl: init.resumeUrl,
     notify(event) {
       if (!stopped) process.stdout.write(JSON.stringify(event) + "\n")
     },

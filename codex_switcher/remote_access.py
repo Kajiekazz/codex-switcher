@@ -1,4 +1,4 @@
-"""Launch OpenTunnel only for the lifetime of an explicitly enabled share."""
+"""Manage temporary links and restore explicitly enabled permanent shares."""
 from __future__ import annotations
 
 import json
@@ -12,9 +12,10 @@ from pathlib import Path
 
 from . import config
 from .remote_gate import AccessGate, RemoteServer
+from .remote_state import PUBLIC_URL, ShareStorageError, ShareStore
 
-DURATIONS = (10, 60, 480, 1440, 0)  # 0 keeps this share open until stopped.
-PUBLIC_URL = re.compile(r"https://[0-9a-f]{32}\.[a-z0-9-]{1,63}\.opentunnel\.xyz/#[A-Za-z0-9_-]{43}")
+DURATIONS = (0, 10, 60, 480, 1440)
+RETRY_DELAYS = (5, 15, 30, 60, 120)
 
 
 def _launch():
@@ -50,9 +51,14 @@ def _valid_ready(event):
             and all(isinstance(row, str) and len(row) == len(qr) and re.fullmatch("[01]+", row) for row in qr))
 
 
+class _AddressChanged(Exception):
+    pass
+
+
 class _Share:
-    def __init__(self, minutes):
+    def __init__(self, minutes, saved=None):
         self.minutes = minutes
+        self.saved = saved
         self.gate = AccessGate()
         self.server = None
         self.proc = None
@@ -61,18 +67,24 @@ class _Share:
 
 
 class RemoteAccess:
-    def __init__(self, handler, *, launch=_launch):
+    def __init__(self, handler, *, launch=_launch, state_path=None):
         self._handler = handler
         self._launch = launch
         self._lock = threading.RLock()
         self._active = None
         self._phase = "idle"
         self._closed = False
+        self._store = ShareStore(state_path or config.data_dir() / "remote" / "share.dpapi")
+        self._saved = False
+        self._retry = None
+        self._failures = 0
 
     def status(self, *, details=False):
         with self._lock:
             run = self._active
             data = {"phase": self._phase}
+            if self._saved and not self._closed:
+                data.update(persistent=True, minutes=0, expires=None)
             if run:
                 devices = run.gate.list()
                 data.update(minutes=run.minutes, expires=run.ready.get("expires"),
@@ -82,18 +94,56 @@ class RemoteAccess:
                     data["devices"] = devices
             return data
 
-    def start(self, minutes):
+    def restore(self):
+        """Called once after the local server is set up. No saved opt-in means no network."""
+        with self._lock:
+            if self._closed or self._active or self._retry:
+                return
+            self._begin(0, restore_only=True)
+
+    def start(self, minutes=0):
         if type(minutes) is not int or minutes not in DURATIONS:
             raise ValueError("请选择有效时长。")
         with self._lock:
             if self._closed:
                 raise ValueError("服务正在退出。")
-            if self._active is None:
-                run = self._active = _Share(minutes)
-                self._phase = "connecting"
-                self._schedule(run, 135, "timeout")
-                threading.Thread(target=self._run, args=(run,), name="remote-access", daemon=True).start()
+            if self._active is None and self._retry is None:
+                self._begin(minutes)
             return self.status(details=True)
+
+    def _begin(self, minutes, *, restore_only=False):
+        try:
+            saved = self._store.load()
+        except ShareStorageError:
+            self._saved = True
+            self._phase = "storage_error"
+            return
+        self._saved = bool(saved)
+        if restore_only and not saved:
+            self._phase = "idle"
+            return
+        if saved and minutes:
+            raise ValueError("请先关闭永久访问。")
+        run = self._active = _Share(minutes, saved)
+        self._phase = "connecting"
+        self._schedule(run, 135, "timeout")
+        threading.Thread(target=self._run, args=(run,), name="remote-access", daemon=True).start()
+
+    def _retry_later(self):
+        delay = RETRY_DELAYS[min(self._failures, len(RETRY_DELAYS) - 1)]
+        self._failures += 1
+        self._phase = "retrying"
+
+        def reconnect():
+            with self._lock:
+                if self._closed or self._retry is not timer:
+                    return
+                self._retry = None
+                self._begin(0, restore_only=True)
+
+        timer = self._retry = threading.Timer(delay, reconnect)
+        timer.daemon = True
+        timer.start()
 
     def decide(self, device_id, *, allow):
         with self._lock:
@@ -129,6 +179,8 @@ class RemoteAccess:
                     return
                 run.proc = proc
                 init = {"port": server.server_port, "proof": run.gate.proof}
+                if run.saved:
+                    init["resumeUrl"] = run.saved["url"]
             proc.stdin.write((json.dumps(init) + "\n").encode("ascii"))
             proc.stdin.flush()
             while line := proc.stdout.readline(16385):
@@ -138,7 +190,7 @@ class RemoteAccess:
                 if not isinstance(event, dict):
                     break
                 kind = event.get("type")
-                if kind in {"failed", "timeout", "stopped"}:
+                if kind in {"failed", "timeout", "stopped", "address_changed"}:
                     self._finish(run, kind)
                     return
                 with self._lock:
@@ -149,13 +201,29 @@ class RemoteAccess:
                             break
                         seconds = run.minutes * 60 if run.minutes else None
                         expires = time.time() + seconds if seconds is not None else None
-                        run.gate.activate(event["url"], expires)
-                        run.ready = {"url": event["url"], "qr": event["qr"],
+                        url = event["url"]
+                        if run.saved and run.saved["url"] != url:
+                            raise _AddressChanged()
+                        if run.minutes == 0:
+                            if not run.saved:
+                                self._store.save(url, {})
+                            self._saved = True
+                            run.gate.activate(url, None, approved=(run.saved or {}).get("devices"),
+                                              save=lambda devices: self._store.save(url, devices))
+                            run.saved = None
+                        else:
+                            run.gate.activate(url, expires)
+                        self._failures = 0
+                        run.ready = {"url": url, "qr": event["qr"],
                                      "expires": int(expires * 1000) if expires is not None else None}
                         self._phase = "ready"
                         self._schedule(run, seconds, "expired")
                     elif kind in {"connected", "reconnecting"} and run.ready:
                         self._phase = "ready" if kind == "connected" else "reconnecting"
+        except _AddressChanged:
+            self._finish(run, "address_changed")
+        except ShareStorageError:
+            self._finish(run, "storage_error")
         except (FileNotFoundError, ImportError):
             self._finish(run, "missing")
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
@@ -181,16 +249,18 @@ class RemoteAccess:
         except OSError:
             pass
 
-    def _finish(self, run, phase):
-        with self._lock:
-            if self._active is not run or (phase == "timeout" and run.ready):
-                return
-            run.gate.close()
-            self._active = None
-            self._phase = phase
-            run.ready = {}
-            if run.timer:
-                run.timer.cancel()
+    def _detach(self, run, phase):
+        # Close the gate before removing persisted state. A concurrent approval
+        # or device logout must finish its write before the link is forgotten.
+        run.gate.close()
+        self._active = None
+        self._phase = phase
+        run.ready = {}
+        run.saved = None
+        if run.timer:
+            run.timer.cancel()
+
+    def _cleanup(self, run):
         # Keep the port reserved until this share's worker has gone away.
         if run.proc and run.proc.poll() is None:
             self._terminate(run.proc)
@@ -198,14 +268,39 @@ class RemoteAccess:
             run.server.shutdown()
             run.server.server_close()
 
-    def stop(self):
+    def _finish(self, run, phase):
         with self._lock:
+            if self._active is not run or (phase == "timeout" and run.ready):
+                return
+            self._detach(run, phase)
+            if self._saved and not self._closed and phase in {"timeout", "failed", "stopped"}:
+                self._retry_later()
+        self._cleanup(run)
+
+    def _shutdown(self, *, forget):
+        with self._lock:
+            if not forget:
+                self._closed = True
+            if self._retry:
+                self._retry.cancel()
+                self._retry = None
             run = self._active
+            if run:
+                self._detach(run, "stopped")
+            self._phase = "stopped"
+            self._failures = 0
+            if forget and self._saved:
+                try:
+                    self._store.clear()
+                    self._saved = False
+                except ShareStorageError:
+                    self._phase = "reset_failed"
         if run:
-            self._finish(run, "stopped")
+            self._cleanup(run)
         return self.status()
 
+    def stop(self):
+        return self._shutdown(forget=True)
+
     def close(self):
-        with self._lock:
-            self._closed = True
-        self.stop()
+        self._shutdown(forget=False)

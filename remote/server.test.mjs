@@ -60,3 +60,30 @@ test("reject unexpected addresses and never serialize SDK errors", async () => {
     assert.equal(client.disposed, 1)
   }
 })
+
+test("a saved full URL and QR survive a worker restart and local port change", async () => {
+  async function launch(port, resumeUrl) {
+    const client = fakeClient(), events = []
+    const session = connect({ client, port, resumeUrl, notify: e => events.push(e) })
+    await new Promise(resolve => setImmediate(resolve))
+    await session.stop()
+    assert.equal(client.target, "127.0.0.1:" + port)
+    assert.equal(events[0].type, "ready")
+    return events[0]
+  }
+  const initial = await launch(12345)
+  assert.deepEqual(await launch(12346, initial.url), initial)
+  assert.notEqual((await launch(12347)).url, initial.url)
+})
+
+test("a replacement tunnel does not inherit a saved link", async () => {
+  const client = fakeClient(), events = []
+  const resumeUrl = "https://" + "a".repeat(32) + ".changed.opentunnel.xyz/#" + "b".repeat(43)
+  const session = connect({ client, port: 12345, resumeUrl, notify: e => events.push(e) })
+  assert.equal(await session.done, "address_changed")
+  assert.deepEqual(events, [{ type: "address_changed" }])
+  assert.equal(client.closeCount, 1)
+  for (const value of [null, "", "https://other.invalid/", resumeUrl + "?extra", resumeUrl.slice(0, -1)]) {
+    assert.throws(() => connect({ client, port: 12345, resumeUrl: value, notify() {} }))
+  }
+})

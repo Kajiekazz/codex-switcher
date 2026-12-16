@@ -14,10 +14,12 @@ from http.cookies import SimpleCookie, CookieError
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
+from .remote_state import MAX_DEVICES, ShareStorageError
+
 
 COOKIE = "__Host-switcher"
 WAIT_SECONDS = 120
-MAX_DEVICES = 8
+DEVICE_COOKIE_SECONDS = 400 * 24 * 60 * 60
 # Controller, credential export, manual codes, SMS codes and machine configuration stay local.
 # New APIs require review before they are remotely reachable.
 GET_ROUTES = frozenset({
@@ -125,14 +127,17 @@ class AccessGate:
         self._lock = threading.RLock()
         self._clock = clock
         self._devices = {}
+        self._save = None
         self._host = ""
         self._invite = ""
         self._expires = 0
         self.proof = secrets.token_hex(32)
 
-    def activate(self, url, expires):
+    def activate(self, url, expires, *, approved=None, save=None):
         host, invite = url.removeprefix("https://").split("/#")
         with self._lock:
+            self._devices = {key: dict(item) for key, item in (approved or {}).items()}
+            self._save = save
             self._host = host
             self._invite = _fingerprint(invite)
             self._expires = expires
@@ -141,6 +146,18 @@ class AccessGate:
         with self._lock:
             self._host = self._invite = ""
             self._devices.clear()
+            self._save = None
+
+    def permanent(self):
+        with self._lock:
+            return bool(self._host and self._expires is None and self._save is not None)
+
+    def _commit_devices(self, devices):
+        # Called under the gate lock. Persist before acknowledging grants or
+        # revocations so a failed write is visible and can be retried.
+        if self._save:
+            self._save({k: v for k, v in devices.items() if v["state"] == "allowed"})
+        self._devices = devices
 
     def _prune(self):
         now = self._clock()
@@ -169,7 +186,7 @@ class AccessGate:
             if len(self._devices) >= MAX_DEVICES:
                 return None
             token = secrets.token_urlsafe(32)
-            codes = {d["code"] for d in self._devices.values()}
+            codes = {d["code"] for d in self._devices.values() if d["state"] == "pending"}
             code = f"{secrets.randbelow(1000000):06d}"
             while code in codes:
                 code = f"{secrets.randbelow(1000000):06d}"
@@ -202,19 +219,25 @@ class AccessGate:
             for key, item in self._devices.items():
                 if item["id"] != device_id:
                     continue
+                devices = self._devices.copy()
                 if allow:
                     if item["state"] != "pending":
                         return False
-                    item["state"] = "allowed"
-                    item["last"] = int(self._clock())
+                    devices[key] = {**item, "state": "allowed", "last": int(self._clock())}
+                    devices[key].pop("code", None)
                 else:
-                    del self._devices[key]
+                    del devices[key]
+                self._commit_devices(devices)
                 return True
             return False
 
     def leave(self, token):
         with self._lock:
-            self._devices.pop(_fingerprint(token), None)
+            key = _fingerprint(token)
+            if key in self._devices:
+                devices = self._devices.copy()
+                del devices[key]
+                self._commit_devices(devices)
 
 
 class _RemoteHandler:
@@ -225,6 +248,12 @@ class _RemoteHandler:
         pass
 
     def end_headers(self):
+        # Refresh the browser lifetime on an approved dashboard visit, not on
+        # every polling request. Cleared or revoked cookies cannot be renewed.
+        if getattr(self, "_remember", None):
+            self.send_header("Set-Cookie", f"{COOKIE}={self._remember}; Path=/; Secure; HttpOnly; "
+                             f"SameSite=Strict; Max-Age={DEVICE_COOKIE_SECONDS}")
+            self._remember = None
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -249,6 +278,7 @@ class _RemoteHandler:
         self._reply(status, {"ok": False, "error": "remote_denied", "message": message})
 
     def _authorize(self, write=False):
+        self._remember = None
         gate = self.server.gate
         path = self.path.split("?", 1)[0]
         host = self.headers.get("Host", "")
@@ -276,11 +306,16 @@ class _RemoteHandler:
         state = gate.check(token)
         if write and path in {"/_switcher/pair", "/_switcher/check", "/_switcher/leave"}:
             if path == "/_switcher/leave":
-                gate.leave(token)
+                try:
+                    gate.leave(token)
+                except ShareStorageError:
+                    return self._deny(503, "未能保存退出状态，请重试或在电脑上撤销此设备。")
                 return self._reply(200, {"state": "invalid"}, "")
             if state == "pending":
                 return self._reply(200, {"state": state, "code": gate.pending_code(token)})
             if path == "/_switcher/check" or state == "allowed":
+                if state == "allowed" and gate.permanent():
+                    self._remember = token
                 return self._reply(200, {"state": state})
             try:
                 size = int(self.headers["Content-Length"])
@@ -298,6 +333,8 @@ class _RemoteHandler:
             if not write and path == "/":
                 return self._reply(200, Path(__file__).with_name("remote_pair.html").read_bytes())
             return self._deny(401, "远程访问未授权或已断开。")
+        if not write and path == "/" and gate.permanent():
+            self._remember = token
         if not write and re.fullmatch(r"/api/login/session/[a-zA-Z0-9_-]{1,80}", path):
             return True
         if path not in (POST_ROUTES if write else GET_ROUTES):

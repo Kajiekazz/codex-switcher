@@ -30,7 +30,7 @@ import { connect, verifyListener } from "./transport.mjs"
 const input = createInterface({input:process.stdin})
 const init = JSON.parse((await input[Symbol.asyncIterator]().next()).value)
 await verifyListener(init)
-const session = connect({client:fakeClient(), port:init.port,
+const session = connect({client:fakeClient(), port:init.port, resumeUrl:init.resumeUrl,
   notify: event => process.stdout.write(JSON.stringify(event) + "\\n")})
 input.on("close",()=>session.stop())
 await session.done
@@ -113,23 +113,44 @@ def run(folder, output, channel, data):
         finally:
             conn.close()
 
-    def check(browser):
-        nonlocal origin
-        ctx = browser.new_context(viewport={"width": 1330, "height": 840}, locale="zh-CN",
-                                  timezone_id="Asia/Shanghai", service_workers="block")
+    def new_context(pw):
+        ctx = pw.chromium.launch_persistent_context(
+            user_data_dir=folder / "offline-browser", channel=channel, headless=True,
+            args=["--disable-background-networking", "--no-proxy-server"],
+            viewport={"width": 1330, "height": 840}, locale="zh-CN",
+            timezone_id="Asia/Shanghai", service_workers="block",
+        )
         ctx.route("**/*", intercept)
+        return ctx
+
+    def restart():
+        nonlocal server, remote, thread, base
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+        server = fixture_server(folder, data)
+        remote = server.remote_access
+        remote._launch = launch
+        remote.restore()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = "http://127.0.0.1:" + str(server.server_port)
+
+    def check(pw):
+        nonlocal origin
+        ctx = new_context(pw)
         page = ctx.new_page()
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(base)
         page.locator("#remoteBtn").click()
         expect(page.locator("#remoteState")).to_have_text("尚未开启")
         assert not calls
-        assert page.locator("#remoteMinutes").input_value() == "480"
-        page.locator("#remoteMinutes").select_option("0")
+        assert page.locator("#remoteMinutes").input_value() == "0"
+        expect(page.locator("#remoteDurationHint")).to_contain_text("更新后自动恢复")
         page.locator("#remoteStart").click()
         expect(page.locator("#remoteState")).to_have_text("远程访问已开启", timeout=15000)
         assert calls == [1]
-        expect(page.locator("#remoteExpires")).to_have_text("不限时")
+        expect(page.locator("#remoteExpires")).to_have_text("永久")
         assert remote.status()["minutes"] == 0 and remote.status()["expires"] is None
         page.evaluate("""Object.defineProperty(navigator.clipboard,"writeText",
                         {value: async text=>{window.copied=text}})""")
@@ -182,22 +203,39 @@ def run(folder, output, channel, data):
                 other.locator('.dock [href="#'+view+'"]').click()
                 expect(other.locator("#"+view)).to_be_visible()
                 assert other.locator("#app").evaluate("e => e.scrollWidth <= e.clientWidth")
+        # Simulate a clean application update and a completely closed browser.
+        ctx.close()
+        restart()
+        ctx = new_context(pw)
         page = ctx.new_page()
         page.goto(base)
         expect(page.locator("html")).to_have_attribute("data-theme", "light")
         page.locator("#remoteBtn").click()
         expect(page.locator("#remoteUrl")).to_have_text(url)
-        expect(page.locator("#remoteExpires")).to_have_text("不限时")
+        expect(page.locator("#remoteExpires")).to_have_text("永久")
+        assert calls == [1, 1]
+        other = ctx.new_page()
+        other.goto(origin + "/")
+        expect(other.locator("#accountsWrap .account-row")).to_have_count(5, timeout=13000)
+        assert remote.status()["waiting"] == 0
         page.locator(".remote-device").get_by_role("button", name="撤销").click()
         expect(page.locator(".remote-device")).to_have_count(0)
-        other.reload()
+        # A polling 401 can already have redirected the open tab. Open the
+        # bookmarked address afresh in the same browser to check revocation.
+        other.close()
+        other = ctx.new_page()
+        other.goto(origin + "/")
         expect(other.locator("#title")).to_have_text("无法连接")
         other.close()
+        page.once("dialog", lambda prompt: prompt.dismiss())
+        page.locator("#remoteStop").click()
+        expect(page.locator("#remoteUrl")).to_have_text(url)
+        page.once("dialog", lambda prompt: prompt.accept())
         page.locator("#remoteStop").click()
         expect(page.locator("#remoteState")).to_have_text("已断开")
         expect(page.locator("#remoteUrl")).to_have_text("")
         assert "url" not in remote.status(details=True)
-        assert calls == [1]
+        assert calls == [1, 1]
         # A fresh timed share must regain its deadline, with a new invitation.
         page.locator("#remoteMinutes").select_option("10")
         page.locator("#remoteStart").click()
@@ -205,19 +243,14 @@ def run(folder, output, channel, data):
         expect(page.locator("#remoteExpires")).to_contain_text("到期")
         assert remote.status()["minutes"] == 10 and remote.status()["expires"] > 0
         assert page.locator("#remoteUrl").text_content() not in ("", url)
-        assert calls == [1, 1]
+        assert calls == [1, 1, 1]
         page.locator("#remoteStop").click()
         expect(page.locator("#remoteState")).to_have_text("已断开")
         ctx.close()
 
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(channel=channel, headless=True,
-                                         args=["--disable-background-networking", "--no-proxy-server"])
-            try:
-                check(browser)
-            finally:
-                browser.close()
+            check(pw)
     finally:
         server.shutdown()
         server.server_close()
@@ -225,7 +258,7 @@ def run(folder, output, channel, data):
         thread.join(2)
     assert not errors, errors
     assert not blocked, blocked
-    print("PASS unlimited and timed access, QR, copy, pairing, shared dashboard, sync, refresh, revoke and stop; loopback only")
+    print("PASS permanent and timed access, QR, copy, pairing, shared dashboard, service and browser restart, revoke and stop (loopback only)")
 
 
 if __name__ == "__main__":

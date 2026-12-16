@@ -1526,9 +1526,9 @@
   </div>
   <label id="remoteDuration" hidden>开放时长
     <select id="remoteMinutes">
+      <option value="0" selected>永久（重启后恢复）</option>
       <option value="10">10 分钟</option><option value="60">1 小时</option>
-      <option value="480" selected>8 小时</option><option value="1440">24 小时</option>
-      <option value="0">不限时（手动断开）</option>
+      <option value="480">8 小时</option><option value="1440">24 小时</option>
     </select>
   </label>
   <div id="remoteDevices" aria-live="polite"></div>
@@ -1537,7 +1537,7 @@
     <div class="remote-line"><b>完整外网链接</b><span id="remoteViewed"></span></div>
     <a id="remoteUrl" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"></a>
   </div>
-  <p>通过 OpenTunnel 连接，请只允许自己的设备。关闭网页后仍可访问。不限时连接会在手动断开或退出 Switcher 后失效。</p>
+  <p id="remoteDurationHint">通过 OpenTunnel 开放公网访问，仅允许可信设备。永久模式在重启或更新后沿用原链接和已配对设备。</p>
   <div class="modal-actions">
     <span id="remoteResult" role="status"></span>
     <div class="row-actions">
@@ -8168,9 +8168,14 @@
       button.querySelector("span").textContent = "退出远程";
       button.onclick = async () => {
         if (!window.confirm("断开当前设备与 Switcher 的连接？")) return;
-        await fetch("/_switcher/leave", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: "{}", cache: "no-store" }).catch(() => {});
-        location.replace("/");
+        try {
+          const response = await fetch("/_switcher/leave", { method: "POST", headers: { "Content-Type": "application/json" },
+            body: "{}", cache: "no-store", signal: AbortSignal.timeout(8000) });
+          if (!response.ok) throw new Error();
+          location.replace("/");
+        } catch {
+          window.alert("退出未确认，请重试或在电脑的远程访问窗口撤销此设备。");
+        }
       };
       return;
     }
@@ -8181,13 +8186,24 @@
       connecting: ["正在建立连接", "首次申请证书可能需要一点时间。成功后会显示二维码和完整链接。"],
       ready: ["远程访问已开启", "扫码或在另一台设备打开完整链接。请核对两端显示的数字，再允许访问。"],
       reconnecting: ["正在重连", "网络中断后将自动重连，原链接和开放时长不变。"],
+      retrying: ["正在恢复原链接", "暂时无法连接 OpenTunnel，将自动重试。配对记录已保留。"],
+      address_changed: ["原地址不可用", "隧道地址已变化。为保护已授权设备，连接已停止。清除后可重新开启并配对。"],
+      storage_error: ["无法读取或保存远程设置", "远程访问未开启。请检查 Windows 用户和数据目录。清除记录后需要重新配对。"],
+      reset_failed: ["清除未完成", "当前连接已断开，但保存的记录未删除。请检查数据目录后重试，以免重启后恢复访问。"],
       stopped: ["已断开", "原链接已失效。重新开启将生成新的二维码和链接。"],
       expired: ["已到期", "远程访问已自动断开，原链接失效。"],
       timeout: ["连接超时", "请检查网络后重新开启。"],
       failed: ["连接失败", "请检查网络、系统时间和 OpenTunnel 服务后重试。"],
       missing: ["缺少远程组件", "请安装包含远程访问的版本。源码运行时请先构建 remote 组件。"]
     };
-    let timer, revision = 0, busy = false, lastDevices = "", expiryTimer;
+    const minutes = $("#remoteMinutes");
+    let timer, revision = 0, busy = false, lastDevices = "", expiryTimer, saved = false;
+    function showDurationHint(permanent) {
+      $("#remoteDurationHint").textContent = permanent
+        ? "通过 OpenTunnel 开放公网访问，仅允许可信设备。退出程序后暂时离线，重启或更新后自动恢复原链接和已配对设备。"
+        : "通过 OpenTunnel 开放公网访问，仅允许可信设备。限时连接会在到期、断开或退出程序后失效。";
+    }
+    minutes.onchange = () => showDurationHint(minutes.value === "0");
     function clearLink() {
       clearTimeout(expiryTimer);
       $("#remoteShare").hidden = copy.hidden = true;
@@ -8222,7 +8238,7 @@
         const pending = device.state === "pending";
         const row = el("div", undefined, "remote-device");
         const info = el("div", device.name + " · ");
-        info.append(pending ? el("b", device.code) : el("small", "已允许 · " + new Date(device.created * 1000).toLocaleTimeString("zh-CN", {hour12:false})));
+        info.append(pending ? el("b", device.code) : el("small", "已允许 · " + new Date(device.created * 1000).toLocaleString("zh-CN", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit",hour12:false})));
         const actions = el("div", undefined, "row-actions");
         const control = (label, action, style) => {
           const btn = el("button", label, "btn small " + style);
@@ -8238,7 +8254,8 @@
     }
     function paint(data) {
       const phase = data.phase;
-      const active = ["connecting", "ready", "reconnecting"].includes(phase);
+      const active = ["connecting", "ready", "reconnecting", "retrying"].includes(phase);
+      saved = data.persistent === true;
       button.classList.toggle("active", active);
       button.title = active ? "远程访问 · " + labels[phase][0] : "远程访问";
       button.classList.toggle("pending", !!data.waiting);
@@ -8247,14 +8264,15 @@
       if (!dialog.open) return;
       const [label, hint] = labels[phase] || labels.failed;
       $("#remoteState").textContent = label;
-      $("#remoteState").dataset.tone = phase === "ready" ? "good" : ["failed","timeout","reconnecting","missing"].includes(phase) ? "warn" : "";
-      $("#remoteInfo").textContent = hint;
+      $("#remoteState").dataset.tone = phase === "ready" ? "good" : ["idle","stopped","connecting","expired"].includes(phase) ? "" : "warn";
+      $("#remoteInfo").textContent = phase === "connecting" && saved ? "正在恢复上次的远程链接和设备授权。" : hint;
       const unlimited = data.minutes === 0 && data.expires === null;
-      $("#remoteExpires").textContent = unlimited ? "不限时" : data.expires ? new Date(data.expires).toLocaleString("zh-CN", {
+      showDurationHint(active || saved ? unlimited : minutes.value === "0");
+      $("#remoteExpires").textContent = unlimited ? "永久" : data.expires ? new Date(data.expires).toLocaleString("zh-CN", {
         month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit", hour12:false }) + " 到期" : "";
-      start.hidden = $("#remoteDuration").hidden = active || phase === "missing";
-      stop.hidden = !active;
-      stop.textContent = phase === "connecting" ? "取消连接" : "断开连接";
+      start.hidden = $("#remoteDuration").hidden = active || saved || phase === "missing";
+      stop.hidden = !active && !saved;
+      stop.textContent = saved ? "断开并清除" : phase === "connecting" ? "取消连接" : "断开连接";
       const expired = !unlimited && (!Number.isFinite(data.expires) || data.expires <= Date.now());
       if (!active || !data.url || !data.qr || expired) {
         clearLink();
@@ -8297,11 +8315,14 @@
         if (rev !== revision) return;
         paint(data);
         if (data.phase === "connecting") interval = 1200;
-        else if (["ready", "reconnecting"].includes(data.phase)) interval = open ? 1600 : 5000;
+        else if (["ready", "reconnecting", "retrying"].includes(data.phase)) interval = open ? 1600 : 5000;
         else if (open) interval = 10000;
-      } catch (_) {
+      } catch (error) {
         if (rev !== revision) return;
-        if (dialog.open) {
+        if (dialog.open && (action === "approve" || action === "revoke")) {
+          result.textContent = error.message || "操作未确认，请重试。";
+          interval = 2500;
+        } else if (dialog.open) {
           clearLink();
           start.hidden = stop.hidden = $("#remoteDuration").hidden = true;
           $("#remoteState").textContent = "暂时无法读取状态";
@@ -8334,7 +8355,10 @@
       if (!document.hidden) update();
     });
     start.onclick = () => update("start");
-    stop.onclick = () => update("stop");
+    stop.onclick = () => {
+      if (saved && !window.confirm("断开并清除永久访问？原链接和所有设备授权都会失效，重新开启后需要再次配对。")) return;
+      update("stop");
+    };
     copy.onclick = async () => {
       const url = link.textContent;
       if (!url) return;

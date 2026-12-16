@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 from codex_switcher import settings
 from codex_switcher.api import create_server
 from codex_switcher.remote_access import RemoteAccess
+from codex_switcher.remote_state import ShareStorageError
 from codex_switcher.remote_gate import AccessGate, MAX_DEVICES, WAIT_SECONDS, check_write, remote_json
 from codex_switcher.store import AccountStore
 from test_api import _FakeDesktop
@@ -158,8 +159,26 @@ class LifecycleTests(unittest.TestCase):
     def setUp(self):
         self.proc = FakeWorker()
         self.launch = Mock(return_value=self.proc)
-        self.remote = RemoteAccess(http.server.BaseHTTPRequestHandler, launch=self.launch)
-        self.addCleanup(self.remote.close)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state_path = Path(folder.name) / "remote" / "share.dpapi"
+        self.remote = self.instance(self.launch)
+
+    def instance(self, launch):
+        remote = RemoteAccess(http.server.BaseHTTPRequestHandler, launch=launch, state_path=self.state_path)
+        self.addCleanup(remote.close)
+        return remote
+
+    def restart(self, *, ready=True):
+        self.remote.close()
+        self.proc = FakeWorker()
+        self.launch = Mock(return_value=self.proc)
+        self.remote = self.instance(self.launch)
+        self.remote.restore()
+        if ready:
+            self.proc.ready()
+            wait_for(lambda: self.remote.status()["phase"] == "ready")
+        return self.remote
 
     def test_single_start_reconnect_stop_and_close(self):
         self.assertEqual(self.remote.status(), {"phase": "idle"})
@@ -208,6 +227,135 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(self.proc.stopped.is_set())
         self.assertFalse(run.gate.matches(HOST))
         self.assertEqual(self.remote.status(details=True), {"phase": "stopped"})
+
+    def test_upgrade_restores_url_and_only_allowed_devices_until_stop(self):
+        self.remote.restore()
+        self.launch.assert_not_called()
+        self.assertFalse(self.state_path.exists())
+        self.remote.start()
+        self.proc.ready()
+        wait_for(lambda: self.remote.status()["phase"] == "ready")
+        original = self.remote._active.gate
+        accepted, _ = original.request(INVITE, "iPhone")
+        pending, _ = original.request(INVITE, "Android")
+        trusted, _ = original.list()
+        self.remote.decide(trusted["id"], allow=True)
+        before = self.remote._store.load()
+        self.assertNotIn(accepted, str(before))
+        self.assertEqual(len(before["devices"]), 1)
+        self.assertNotIn("code", next(iter(before["devices"].values())))
+        self.assertNotIn(INVITE.encode(), self.state_path.read_bytes())
+        self.assertNotIn(accepted.encode(), self.state_path.read_bytes())
+        self.assertNotIn("url", self.remote.status())
+        current = self.restart()
+        init = json.loads(self.proc.stdin.getvalue())
+        self.assertEqual(init["resumeUrl"], URL)
+        self.assertNotIn(accepted, str(init))
+        self.assertNotEqual(original.proof, init["proof"])
+        self.assertEqual(current.status(details=True)["url"], URL)
+        self.assertEqual(current.status()["waiting"], 0)
+        gate = current._active.gate
+        self.assertEqual(gate.check(accepted), "allowed")
+        self.assertEqual(gate.check(pending), "invalid")
+        self.assertEqual(len(gate.list()), 1)
+        self.assertIsNotNone(gate.request(INVITE, "Browser"))
+        current.decide(trusted["id"], allow=False)
+        self.assertEqual(self.restart()._active.gate.check(accepted), "invalid")
+        self.remote.stop()
+        self.assertFalse(self.state_path.exists())
+        self.restart(ready=False)
+        self.launch.assert_not_called()
+        self.assertEqual(self.remote.status(), {"phase": "idle"})
+
+    def test_timed_share_never_restores_after_update(self):
+        self.remote.start(480)
+        self.proc.ready()
+        wait_for(lambda: self.remote.status()["phase"] == "ready")
+        gate = self.remote._active.gate
+        gate.request(INVITE, "Windows")
+        self.remote.decide(gate.list()[0]["id"], allow=True)
+        self.assertFalse(self.state_path.exists())
+        self.restart(ready=False)
+        self.launch.assert_not_called()
+
+    def test_leave_is_durable_and_does_not_remove_other_devices(self):
+        self.remote.start()
+        self.proc.ready()
+        wait_for(lambda: self.remote.status()["phase"] == "ready")
+        gate = self.remote._active.gate
+        first, _ = gate.request(INVITE, "Android")
+        other, _ = gate.request(INVITE, "iPhone")
+        for item in gate.list():
+            self.remote.decide(item["id"], allow=True)
+        gate.leave(first)
+        restored = self.restart()._active.gate
+        self.assertEqual(restored.check(first), "invalid")
+        self.assertEqual(restored.check(other), "allowed")
+
+    def test_corrupt_state_never_opens_a_fresh_link_or_inherits_approval(self):
+        self.state_path.parent.mkdir(parents=True)
+        self.state_path.write_bytes(b"not a valid saved share")
+        self.remote.restore()
+        self.assertEqual(self.remote.status()["phase"], "storage_error")
+        self.launch.assert_not_called()
+        self.assertNotIn("url", self.remote.status(details=True))
+        self.remote.stop()
+        self.assertFalse(self.state_path.exists())
+
+    def test_changed_tunnel_stays_off_until_explicit_clear(self):
+        self.remote._store.save(URL, {})
+        self.remote.restore()
+        self.proc.emit("ready", url=URL.replace(".fixture.", ".other."), qr=["0"*37]*37)
+        wait_for(lambda: self.remote.status()["phase"] == "address_changed")
+        self.assertIsNone(self.remote._active)
+        self.assertIsNone(self.remote._retry)
+        self.assertNotIn("url", self.remote.status(details=True))
+        self.assertEqual(self.remote._store.load()["url"], URL)
+        self.remote.stop()
+        self.assertFalse(self.state_path.exists())
+
+    def test_permanent_worker_failure_retries_with_same_link_and_stop_cancels_retry(self):
+        self.remote._store.save(URL, {})
+        self.remote.restore()
+        self.proc.emit("timeout")
+        wait_for(lambda: self.remote.status()["phase"] == "retrying")
+        retry = self.remote._retry
+        retry.cancel()
+        self.proc = FakeWorker()
+        self.launch.return_value = self.proc
+        retry.function()
+        self.proc.ready()
+        wait_for(lambda: self.remote.status()["phase"] == "ready")
+        self.assertEqual(json.loads(self.proc.stdin.getvalue())["resumeUrl"], URL)
+        self.proc.emit("failed")
+        wait_for(lambda: self.remote.status()["phase"] == "retrying")
+        retry = self.remote._retry
+        self.remote.stop()
+        retry.function()
+        self.assertEqual(self.launch.call_count, 2)
+        self.assertFalse(self.state_path.exists())
+
+    def test_persistence_error_never_grants_access_or_silently_forgets_revoke(self):
+        self.remote.start()
+        self.proc.ready()
+        wait_for(lambda: self.remote.status()["phase"] == "ready")
+        gate = self.remote._active.gate
+        token, _ = gate.request(INVITE, "iPhone")
+        device = gate.list()[0]["id"]
+        with patch.object(self.remote._store, "save", side_effect=ShareStorageError()):
+            with self.assertRaises(ShareStorageError):
+                self.remote.decide(device, allow=True)
+            self.assertEqual(gate.check(token), "pending")
+        self.remote.decide(device, allow=True)
+        with patch.object(self.remote._store, "save", side_effect=ShareStorageError()):
+            with self.assertRaises(ShareStorageError):
+                self.remote.decide(device, allow=False)
+            self.assertEqual(gate.check(token), "allowed")
+        with patch.object(self.remote._store, "clear", side_effect=ShareStorageError()):
+            self.assertEqual(self.remote.stop()["phase"], "reset_failed")
+            self.assertEqual(gate.check(token), "invalid")
+        self.assertEqual(self.remote.stop()["phase"], "stopped")
+        self.assertFalse(self.state_path.exists())
 
     def test_reject_invalid_duration_or_url(self):
         for minutes in (None, False, True, -1, 3, "0", "60", 0.0, 1.1):
@@ -292,6 +440,7 @@ class RemoteApiTests(unittest.TestCase):
                 for flag in ("Secure", "HttpOnly", "SameSite=Strict"):
                     self.assertIn(flag, cookie)
                 self.cookie = cookie.split(";")[0]
+                self.cookie_lifetime = "Max-Age=34560000" in cookie
             return response.status, content
         finally:
             connection.close()
@@ -334,7 +483,7 @@ class RemoteApiTests(unittest.TestCase):
             self.assertEqual(self.call("/api/remote/start", body, local=True)[0], 400)
         self.launch.assert_not_called()
 
-    def test_unlimited_requires_explicit_zero_and_device_approval(self):
+    def test_default_is_permanent_but_requires_approval_and_typed_duration(self):
         for value in [None, False, "0", 0.0]:
             self.assertEqual(self.control("start", minutes=value)[0], 400)
         self.open(minutes=0)
@@ -352,12 +501,17 @@ class RemoteApiTests(unittest.TestCase):
 
     def test_same_html_and_real_handler_after_approval(self):
         self.open()
-        self.assertEqual(self.remote.status()["minutes"], 480)
+        self.assertEqual(self.remote.status()["minutes"], 0)
+        self.assertTrue(self.remote.status()["persistent"])
         self.assertNotIn(b'api/accounts/quotas', self.call("/")[1])
         self.assertEqual(self.call("/api/goals")[0], 401)
         self.assertEqual(self.call("/_switcher/pair", {"invite": "wrong"})[0], 403)
         device = self.pair()
+        self.assertTrue(self.cookie_lifetime)
+        self.cookie_lifetime = False
         self.assertEqual(self.call("/"), self.call("/", local=True))
+        self.assertTrue(self.cookie_lifetime)
+        self.cookie_lifetime = False
         for route in ["/api/accounts", "/api/goals", "/api/theme"]:
             self.assertEqual(self.call(route), self.call(route, local=True))
         self.assertEqual(self.call("/api/goals/pause", {"thread_ids": ["fixture-id"]})[0], 400)
@@ -367,8 +521,10 @@ class RemoteApiTests(unittest.TestCase):
         self.goals.pause.assert_called_once_with(["fixture-id"])
         self.assertEqual(self.call("/api/theme", {"theme": "light"})[0], 200)
         self.assertEqual(self.call("/api/theme", local=True)[1]["theme"], "light")
+        self.assertFalse(self.cookie_lifetime)
         self.control("revoke", device_id=device)
         self.assertEqual(self.call("/api/accounts")[0], 401)
+        self.assertFalse(self.cookie_lifetime)
         self.assertEqual(self.call("/api/accounts", local=True)[0], 200)
 
     def test_local_secrets_and_control_plane_remain_local(self):
@@ -431,6 +587,8 @@ class RemoteApiTests(unittest.TestCase):
         for secret in ("pw-secret-3", "JBSWY3DPEHPK3PXP"):
             self.assertNotIn(secret, str(added))
 
+        # The next fixture is a fresh installation with an independent account store.
+        self.assertEqual(self.control("stop")[0], 200)
         # Test auto-login on import, /api/accounts/login, and /api/login/cancel with secret stripping.
         mock_login = Mock()
         mock_login.concurrency.return_value = 2
@@ -501,6 +659,12 @@ class RemoteApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(cancel_res["cancelled"])
         mock_login.cancel.assert_called_once_with("sess-1")
+
+    def test_timed_share_does_not_issue_persistent_cookies(self):
+        self.open(minutes=60)
+        self.pair()
+        self.assertFalse(self.cookie_lifetime)
+        self.assertFalse(self.remote._store.path.exists())
 
     def test_server_close_terminates_share(self):
         self.open()

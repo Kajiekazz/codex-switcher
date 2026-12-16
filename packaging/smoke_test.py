@@ -138,7 +138,7 @@ def main():
             with urllib.request.urlopen(req, timeout=5) as response:
                 assert json.load(response) == {"ok": True, "phase": "idle"}
             result["remote_default_off"] = True
-            assert 'id="remoteMinutes"' in dashboard and '<option value="0">不限时' in dashboard
+            assert 'id="remoteMinutes"' in dashboard and '<option value="0" selected>永久' in dashboard
             result["remote_unlimited_option"] = True
             result["account_pool_and_managed_tasks"] = True
             result["verification_input_and_resume_modes"] = True

@@ -34,8 +34,11 @@ export function verifyListener({ port, proof }) {
   })
 }
 
-export function connect({ client, port, notify, timeout = 120000 }) {
-  const route = randomBytes(16).toString("hex")
+export function connect({ client, port, notify, resumeUrl, timeout = 120000 }) {
+  const saved = typeof resumeUrl === "string" &&
+    /^https:\/\/([0-9a-f]{32})\.[a-z0-9-]{1,63}\.opentunnel\.xyz\/#([A-Za-z0-9_-]{43})$/.exec(resumeUrl)
+  if (resumeUrl !== undefined && !saved) throw new Error("Invalid saved Switcher link")
+  const route = saved ? saved[1] : randomBytes(16).toString("hex")
   const abort = new AbortController()
   let link, stopped = false, finish
   const done = new Promise(resolve => { finish = resolve })
@@ -70,7 +73,9 @@ export function connect({ client, port, notify, timeout = 120000 }) {
     const host = link.tunnel.hostname
     const base = link.urls[route]
     if (!/^[a-z0-9-]+\.opentunnel\.xyz$/.test(host) || base !== "https://" + route + "." + host) return fail()
-    const url = base + "/#" + randomBytes(32).toString("base64url")
+    // A replaced tunnel identity must never inherit the old device approvals.
+    const url = base + "/#" + (saved ? saved[2] : randomBytes(32).toString("base64url"))
+    if (saved && url !== resumeUrl) return void stop("address_changed")
     const qr = qrMatrix(url)
     clearTimeout(timer)
     notify({ type: "ready", url, qr })
