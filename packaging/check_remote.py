@@ -49,6 +49,8 @@ def fixture_server(folder, data):
     quota.current.return_value = data["/api/quota"]["quota"]
     quota.for_email.side_effect = lambda pid, **_: data["/api/accounts/quotas"]["quotas"][pid]
     goals.list.return_value = data["/api/goals"]
+    goals.workspace.detail.side_effect = lambda tid: {**data["/api/tasks/detail"], "thread_id":tid}
+    goals.workspace.models.return_value = data["/api/tasks/models"]
     desktop.status.return_value = data["/api/desktop/status"]["desktop"]
     onboarding.status.return_value = data["/api/setup/status"]
     onboarding.startup.status.return_value = {"enabled": False}
@@ -97,7 +99,7 @@ def run(folder, output, channel, data):
         # The test browser receives a secure origin without any DNS or outbound requests.
         target = remote._active.server.server_port
         headers = {k: v for k, v in request.all_headers().items()
-                   if k in ("origin", "content-type", "cookie", "user-agent", "sec-fetch-site")}
+                   if k in ("origin", "content-type", "cookie", "user-agent", "sec-fetch-site", "x-switcher-task")}
         headers["Host"] = parsed.netloc
         conn = http.client.HTTPConnection("127.0.0.1", target, timeout=8)
         try:
@@ -165,14 +167,15 @@ def run(folder, output, channel, data):
         page.close()
         assert remote.status()["phase"] == "ready"
         other.locator('.dock [href="#resumeQueue"]').click()
-        expect(other.locator("#resumeQueueList .resume-queue-row")).to_have_count(3)
+        expect(other.locator("#resumeQueueList .td-select")).to_have_count(3)
+        expect(other.locator("#tdFeed")).to_contain_text("首页布局已调整")
         other.screenshot(path=output/"shared-resume.png", animations="disabled")
         with other.expect_response(lambda r:r.url.endswith("/api/theme") and r.request.method=="POST") as changed:
             other.locator("#themeBtn").click()
         assert changed.value.ok
         expect(other.locator("html")).to_have_attribute("data-theme", "light")
         other.reload()
-        expect(other.locator("#resumeQueueList .resume-queue-row")).to_have_count(3)
+        expect(other.locator("#resumeQueueList .td-select")).to_have_count(3)
         for width in [320,390,780,1366]:
             other.set_viewport_size({"width":width,"height":844})
             for view in ["accounts", "resumeQueue", "overview"]:

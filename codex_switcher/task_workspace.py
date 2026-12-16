@@ -314,6 +314,13 @@ class TaskWorkspace:
                 raise TaskError("stop_unconfirmed", "已暂停自动恢复，未确认本轮停止。请在 Codex 中核对。") from exc
         return {"ok": True, "state": action}
 
+    def pending_inputs(self, tid):
+        """Explicit input must take precedence over a generated recovery nudge."""
+        with self.lock:
+            rows = [dict(row) for row in self.actions
+                    if row.get("thread_id") == tid and row.get("state") == "queued"]
+        return [row for row in rows if self._action_state(row) == "queued"]
+
     def _action_state(self, row):
         if row.get("state") != "queued":
             return row.get("state")
@@ -369,7 +376,9 @@ class TaskWorkspace:
             self._save()
         try:
             if mode == "steer":
-                self.service._desktop_control.steer(tid, expected, text, row["client_message_id"], check_turn=same_turn)
+                accepted = self.service._desktop_control.steer(tid, expected, text, row["client_message_id"], check_turn=same_turn)
+                if not isinstance(accepted, dict) or accepted.get("turn_id") != expected:
+                    raise DesktopIpcError("desktop_steer_not_confirmed")
                 self._finish(row, state="accepted")
                 return {"ok": True, "state": "accepted"}
             with self._session() as session:
@@ -385,6 +394,10 @@ class TaskWorkspace:
                     self.service._queue_watch.track(tid, row["queued_id"], wake=wake, observed=True)
             return {"ok": True, "state": "queued"}
         except (DesktopIpcError, AppServerError, OSError) as exc:
+            # A failure to refresh the tracker after a successful queue/add
+            # must not erase the id required to withdraw that message.
+            if row.get("queued_id"):
+                return {"ok": True, "state": "queued", "tracking_unavailable": True}
             self._finish(row, state="unknown")
             if str(exc) == "turn_changed":
                 raise TaskError("turn_changed", "原回合已变化，消息未发送。请核对后重新选择。") from exc
@@ -393,7 +406,7 @@ class TaskWorkspace:
     def cancel_message(self, tid, key):
         with self.lock:
             row = next((r for r in self.actions if r["request_id"] == key and r["thread_id"] == tid), None)
-            if not row or row.get("state") != "queued" or not row.get("queued_id"):
+            if not row or self._action_state(row) != "queued" or not row.get("queued_id"):
                 raise TaskError("not_queued", "未找到可撤回的排队消息。")
         with self._session() as session:
             deleted = self.service._delete_queued(session, tid, row["queued_id"])
@@ -411,6 +424,9 @@ class TaskWorkspace:
             if action == "registration":
                 return self.registration_control(tid, data.get("action"), data.get("turn_id"))
             if action == "message":
+                if (data.get("mode") == "queue" and self.service.running()
+                        and tid in (self.service._job or {}).get("thread_ids", [])):
+                    raise TaskError("job_running", "续跑正在投递，请稍后再追加排队消息。")
                 return self.message(tid, data)
             if action == "withdraw":
                 return self.cancel_message(tid, data.get("request_id"))

@@ -15,7 +15,7 @@ from .resume_execution import rollout_cursor
 # A conservative second line of defence for pasted credentials in visible text.
 # Never show raw response items, context, tool arguments/output or reasoning.
 _PRIVATE = re.compile(
-    r"(?i)(?:[^\s@]+@[^\s@]+(?:----|-{3,})[^\r\n]+|"
+    r"(?i)(?:[^\s@]{1,128}@[^\s@]{1,255}-{3,}[^\r\n]+|"
     r"\b(?:password|passphrase|passwd|cookie|authorization|api[_ -]?key|access[_ -]?token|"
     r"refresh[_ -]?token|id[_ -]?token|totp|secret|密码|验证码|密钥)[\"']?\s*[:=：]\s*[^\r\n]+|"
     r"\bbearer\s+\S+|\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{12,}|"
@@ -64,10 +64,11 @@ def _visible(record):
     if text.lstrip().startswith(("<environment_context>", "<permissions instructions>", "<turn_aborted>",
                                 "<developer_instructions>", "<system-reminder>", "<app-context>")):
         return None
-    text = display_text(text)
+    long = len(text) > 4000
+    text = display_text(text[:8192])
     if not text:
         return None
-    return {"role": role, "text": text[:4000], "truncated": len(text) > 4000,
+    return {"role": role, "text": text[:4000], "truncated": long,
             "at": record.get("timestamp"), "phase": phase}
 
 

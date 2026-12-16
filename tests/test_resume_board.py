@@ -13,6 +13,7 @@ from codex_switcher import settings
 from codex_switcher.appserver import AppServerError
 from codex_switcher.goal_resume import GoalResumeError, GoalResumeService, auto_resume_ids, set_auto_resume
 from codex_switcher.resume_queue import build_queue
+from codex_switcher.task_workspace import TaskError, digest
 from test_goal_resume import FakeSession, NullDesktop, _FakeClock
 
 STAMP = "2026-11-02T10:00:00Z"
@@ -381,6 +382,96 @@ class PauseTests(unittest.TestCase):
         self.states["a"].update(turn_id="third", at="2026-12-15T15:57:20Z")
         result = service.on_account_switched(SimpleNamespace(resume_context=plan, desktop_restart={"ok": True}))
         self.assertEqual(result["skipped_goals"][0]["reason"], "registration_turn_changed")
+        self.assertFalse(self.calls)
+
+    def enrolled(self):
+        service = self.service()
+        self.states["ordinary"] = {"state": "running", "turn_id": "original"}
+        service.register_running("ordinary", "original")
+        service._desktop_control = mock.Mock()
+        service._desktop_control.interrupt.return_value = {"stopped": True, "turn_id": "original"}
+        service._desktop_control.steer.return_value = {"turn_id": "original"}
+        return service
+
+    def test_registration_controls_never_dispatch_or_stop_a_replacement(self):
+        service = self.enrolled()
+        data = dict(thread_id="ordinary", confirm=True)
+        service.workspace.write("registration", dict(data, action="pause"))
+        self.assertTrue(service.is_paused("ordinary"))
+        self.assertFalse(service.capture_before_switch()["eligible"])
+        service.workspace.write("registration", dict(data, action="unpause"))
+        self.assertFalse(service.is_paused("ordinary"))
+        with self.assertRaises(TaskError):
+            service.workspace.write("registration", dict(data, action="stop", turn_id="stale"))
+        service._desktop_control.interrupt.assert_not_called()
+        service.workspace.write("registration", dict(data, action="stop", turn_id="original"))
+        service._desktop_control.interrupt.assert_called_once_with("ordinary", "original")
+        self.assertTrue(service.is_paused("ordinary"))
+        service.set_auto_resume_thread("ordinary", False)
+        self.assertFalse(service.is_paused("ordinary"))
+        self.assertFalse(self.calls)
+
+    def test_messages_are_deduplicated_and_bound_to_managed_turn(self):
+        service = self.enrolled()
+        body = dict(thread_id="ordinary", confirm=True, mode="steer", text="synthetic instruction",
+                    request_id="client-unique-00001", turn_id="original")
+        for change in ({"confirm": False}, {"thread_id": "unknown"}, {"turn_id": "later"}, {"text": " "}):
+            with self.assertRaises(TaskError):
+                service.workspace.write("message", {**body, **change})
+        self.assertEqual(service.workspace.write("message", body)["state"], "accepted")
+        self.assertTrue(self.service().workspace.write("message", body)["duplicate"])
+        service._desktop_control.steer.assert_called_once()
+        self.assertFalse(self.queue)
+        self.assertNotIn(body["text"], service.workspace.path.read_text())
+
+    def test_custom_message_waiting_blocks_automatic_nudge_and_can_be_withdrawn(self):
+        service = self.enrolled()
+        data = dict(thread_id="ordinary", confirm=True, request_id="client-unique-00002")
+        service.workspace.write("message", dict(data, mode="queue", text="hello"))
+        self.assertEqual(len(self.queue), 1)
+        self.assertEqual(service.capture_before_switch()["skipped"][0]["reason"], "already_queued")
+        with self.assertRaises(TaskError):
+            service.workspace.write("withdraw", dict(data, request_id="other-message-00002"))
+        self.assertTrue(service.workspace.write("withdraw", data)["ok"])
+        self.assertFalse(self.queue)
+        self.assertIn("ordinary", service.capture_before_switch()["eligible"])
+
+    def test_preference_and_goal_edits_do_not_dispatch(self):
+        service = self.enrolled()
+        data = dict(thread_id="ordinary", confirm=True)
+        text = "pending goal example"
+        service.workspace.write("nudge", dict(data, text="custom continuation"))
+        self.assertEqual(self.service().workspace.resume_text("ordinary", "default"), "custom continuation")
+        result = service.workspace.write("goal", dict(data, objective=text, goal_revision=digest("")))
+        self.assertEqual(result["state"], "deferred")
+        self.assertNotIn(text, service.workspace.path.read_text())
+        self.assertNotIn("custom continuation", service.workspace.path.read_text())
+        with self.assertRaisesRegex(TaskError, "已在 Codex"):
+            service.workspace.apply_goal(None, "ordinary", {"objective": "external change"})
+        service.workspace.write("goal", dict(data, discard=True))
+        self.assertFalse(service.workspace.preference("ordinary").get("pending_goal"))
+        self.assertFalse(self.queue)
+        self.states["ordinary"].update(state="ended", usage_limited=True)
+        service.on_account_switched(SimpleNamespace(desktop_restart={"ok": True}))
+        self.wait(service)
+        entry = next(params for method, params in self.calls if method == "thread/queue/add")
+        self.assertEqual(entry["input"][0]["text"], "custom continuation")
+        self.assertNotIn("custom continuation", (self.root / "history.jsonl").read_text(encoding="utf-8"))
+        self.assertEqual(service._last_resume_by_thread()["ordinary"]["message_digest"], digest("custom continuation"))
+
+    def test_model_saved_only_upon_confirmation_and_can_be_cleared(self):
+        service = self.enrolled()
+        data = dict(thread_id="ordinary", confirm=True)
+        service._desktop_control.read_model.side_effect = ["base", "choice", "choice", "base"]
+        with mock.patch.object(service.workspace, "models", return_value={"models": [{"id": "choice"}]}):
+            with self.assertRaises(TaskError):
+                service.workspace.write("model", dict(data, model="invalid"))
+            service.workspace.write("model", dict(data, model="choice"))
+            self.assertEqual(service.required_models(), ["choice"])
+            service.workspace.write("model", dict(data, model=""))
+        self.assertFalse(service.workspace.preference("ordinary").get("model"))
+        self.assertEqual(service._desktop_control.update_model.call_args_list,
+                         [mock.call("ordinary", "choice"), mock.call("ordinary", "base")])
         self.assertFalse(self.calls)
 
     def test_same_registered_turn_recovers_after_quota_or_capacity_interruptions(self):

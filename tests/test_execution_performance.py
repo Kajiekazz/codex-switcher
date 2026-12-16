@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
-from codex_switcher import execution
+from codex_switcher import execution, task_progress
 
 
 def event(kind, turn="turn-1", *, stamp="2026-11-15T12:00:00Z", **fields):
@@ -186,6 +186,27 @@ class ExecutionPerformanceTests(unittest.TestCase):
             self.assertEqual([line for _, line in execution.reverse_lines(io.BytesIO(data), len(data)) if line], expected)
             self.assertEqual([line for _, line in execution.reverse_lines(io.BytesIO(data), len(data), limit=4)
                               if line], [b'end'])
+
+    def test_progress_only_includes_public_items_and_removes_pasted_secrets(self):
+        self.path.write_bytes(event("task_started") + output() +
+            event("item_completed", item={"type": "UserMessage", "content": [
+                {"type": "text", "text": "hello user@example.org----test-password----private"}]}) +
+            event("item_completed", item={"type": "Reasoning", "content": [{"type": "Text", "text": "hidden"}]}) +
+            event("item_completed", item={"type": "AgentMessage", "phase": "commentary",
+                                         "content": [{"type": "Text", "text": "Checking the results"}]}) +
+            event("agent_message", message="Checking the results") +
+            event("agent_message", message="Bearer demo-value"))
+        reader = task_progress.ProgressReader()
+        with mock.patch.object(task_progress, "rollout_cursor", return_value={"path": str(self.path)}):
+            result = reader.read("fixture")
+            with mock.patch.object(task_progress, "_read", side_effect=AssertionError("unchanged input")):
+                self.assertEqual(reader.read("fixture"), result)
+            self.append(event("agent_message", message="done"))
+            self.assertEqual(reader.read("fixture")["messages"][-1]["text"], "done")
+        self.assertEqual([row["role"] for row in result["messages"]], ["user", "assistant", "assistant"])
+        self.assertEqual(result["messages"][1]["text"], "Checking the results")
+        for private in ("private", "test-password", "hidden", "demo-value", "synthetic tool output"):
+            self.assertNotIn(private, json.dumps(result))
 
     def test_simultaneous_reads_scan_the_same_file_once(self):
         self.path.write_bytes(event("task_started") + output() * 100)
