@@ -1007,6 +1007,72 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
   }
+  /* Managed conversations use the same task board on local and paired devices. */
+  #tdGrid.split { display:grid; grid-template-columns:minmax(230px,35%) minmax(0,1fr); gap:16px; align-items:start; margin-top:14px; }
+  #tdGrid > * { min-width:0; }
+  #tdGrid.split .td-side { max-height:min(80dvh,900px); overflow:auto; scrollbar-width:thin; }
+  #tdGrid.split .list { margin-top:0; display:grid; gap:6px; }
+  .td-select { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:7px; text-align:left; padding:14px; border-radius:13px; border:1px solid transparent; font-size:13px; width:100%; }
+  .td-select b,#tdTitle { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; min-width:0; }
+  .td-select small { color:var(--muted-fg); font-size:11px; }
+  .td-select .td-line { grid-column:1/-1; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; }
+  .td-select:hover,.td-select[aria-current=true] { background:var(--surface-strong); }
+  .td-select[aria-current=true] { border-color:var(--border); }
+  .td-select .task-state { font-size:11px; gap:5px; }
+  #tdPane { background:var(--surface-strong); border-radius:16px; padding:18px; min-height:0; }
+  #tdHeader { display:grid; gap:8px; }
+  #tdTitle { font-size:15px; margin:0 auto 0 0; }
+  #tdTitle a { text-decoration:none; }
+  #tdTitle a:hover { text-decoration:underline; }
+  .td-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; }
+  .td-bar > .td-why { margin-left:auto; color:var(--muted-fg); }
+  .td-why.good { color:var(--good); }
+  #tdTabs { margin:9px 0; border-bottom:1px solid var(--border); gap:16px; }
+  #tdTabs [data-tab] { color:var(--muted-fg); padding:10px 0; border-bottom:2px solid transparent; }
+  #tdTabs [aria-pressed=true] { border-color:var(--fg); color:var(--fg); font-weight:600; }
+  #tdRefresh { margin-left:auto; }
+  #tdProgress { display:grid; gap:9px; }
+  #tdFeed,#tdHistory,#tdReceipts { overflow:auto; overflow-wrap:anywhere; scrollbar-width:thin; }
+  #tdFeed,#tdHistory { height:clamp(210px,32dvh,460px); padding-right:8px; }
+  .td-msg { white-space:pre-wrap; line-height:1.65; font-size:13px; padding:8px 10px; margin:0 0 8px; border-radius:10px; }
+  .td-msg.user { background:var(--surface); margin-left:9%; }
+  .td-msg small { color:var(--muted-fg); display:block; margin-bottom:4px; }
+  .td-msg.assistant small { color:var(--good); }
+  #tdReceipts { max-height:80px; font-size:12px; color:var(--muted-fg); }
+  #tdReceipts:empty,#tdFeedback:empty {display:none}
+  #tdReceipts .td-bar { margin:3px 0; }
+  #tdPane textarea { width:100%; display:block; padding:10px; font-size:13px; line-height:1.6; resize:vertical; max-height:26dvh; background:var(--surface); color:var(--fg); border:1px solid var(--border); border-radius:10px; }
+  #tdGoal label { font-size:13px; font-weight:600; display:block; margin:14px 0 6px; }
+  #tdGoal .hint { margin:6px 0 12px; }
+  .td-compose { border:1px solid var(--border); padding:8px; border-radius:14px; background:var(--surface); }
+  #tdText { background:none; border:0; margin-bottom:6px; }
+  .td-bar select { max-width:165px; padding:6px; color:var(--fg); background:var(--surface); border:1px solid var(--border); border-radius:8px; font:inherit; }
+  .td-bar label { min-width:0; }
+  #tdSend { margin-left:auto; }
+  #tdControls { border-top:1px solid var(--border); margin-top:12px; padding-top:12px; }
+  #tdControls .row-actions { display:flex; flex-wrap:wrap; }
+  #tdControls .resume-queue-detail { max-height:230px; overflow:auto; }
+  #tdPreview { font-size:12px; color:var(--muted-fg); margin-top:8px; }
+  #tdPreview summary { cursor:pointer; width:fit-content; }
+  #tdPlan .td-bar { margin-top:8px; padding:8px 12px; background:var(--surface-strong); border-radius:10px; overflow-wrap:anywhere; }
+  @media (max-width:880px) {
+    #tdGrid.split { grid-template-columns:minmax(0,1fr); gap:10px; }
+    #tdGrid.split .td-side { max-height:220px; }
+    #tdGrid.split #resumeQueueList { display:flex; overflow:auto; scrollbar-width:thin; }
+    .td-select { min-width:225px; max-width:285px; padding:10px; }
+    #tdPane { padding:12px; }
+    .td-bar { gap:5px; }
+    #tdTabs { gap:12px; }
+    #tdModel { max-width:115px; }
+    #tdPane textarea { font-size:16px; }
+  }
+  @media(max-width:440px) {
+    .task-board:has(#tdGrid.split) { padding:10px; }
+    #tdTabs { gap:9px; }
+    #tdTabs [data-tab] {font-size:11px}
+    #tdRefresh {padding:4px 6px}
+    #tdModel { max-width:98px; }
+  }
 </style>
 </head>
 <body>
@@ -1222,11 +1288,54 @@
       <div id="goalFix" class="msg warn"></div>
       <div id="goalMsg" class="msg" role="status"></div>
       <div id="resumeQueueMsg" class="msg" role="status"></div>
-      <div id="resumeQueueList" class="list"></div>
-      <details id="resumeQueueRecent" class="log-details">
-        <summary id="resumeQueueRecentTitle">最近结束</summary>
-        <div id="resumeQueueRecentList" class="list"></div>
+      <details id="tdPreview" hidden>
+        <summary>查看切号预览</summary>
+        <div id="tdPlan"></div>
       </details>
+      <div id="tdGrid">
+        <div class="td-side">
+          <div id="resumeQueueList" class="list"></div>
+          <details id="resumeQueueRecent" class="log-details">
+            <summary id="resumeQueueRecentTitle">最近结束</summary>
+            <div id="resumeQueueRecentList" class="list"></div>
+          </details>
+        </div>
+        <section id="tdPane" aria-labelledby="tdTitle" hidden>
+          <div id="tdHeader"></div>
+          <div class="td-bar" id="tdTabs" role="group" aria-label="任务详情">
+            <button type="button" data-tab="progress" aria-pressed="true">对话进展</button>
+            <button type="button" data-tab="goal" aria-pressed="false">目标与续跑</button>
+            <button type="button" data-tab="history" aria-pressed="false">切换记录</button>
+            <button type="button" class="btn small ghost" id="tdRefresh">刷新</button>
+          </div>
+          <div id="tdProgress">
+            <div id="tdFeed" tabindex="0" aria-label="最近对话"></div>
+            <div id="tdReceipts"></div>
+            <div class="td-compose">
+              <textarea id="tdText" rows="2" maxlength="16000" placeholder="补充要求或发送下一轮消息…" aria-label="补充消息"></textarea>
+              <div class="td-bar">
+                <label>模型 <select id="tdModel" aria-label="下一轮模型"><option value="">跟随 Codex</option></select></label>
+                <select id="tdMode" aria-label="发送方式"><option value="steer">插入当前回合</option><option value="queue">排到下一轮</option></select>
+                <button id="tdSend" type="button" class="btn primary small">发送</button>
+              </div>
+            </div>
+            <div class="hint" id="tdModelHint"></div>
+          </div>
+          <div id="tdGoal" hidden>
+            <label for="tdObjective">长期目标</label>
+            <textarea id="tdObjective" rows="5" maxlength="400" placeholder="填写该会话的完成条件"></textarea>
+            <div class="hint" id="tdGoalHint"></div>
+            <div class="td-bar"><button id="tdSaveGoal" type="button" class="btn small primary">保存目标</button><button id="tdDiscard" type="button" class="btn small ghost" hidden>撤销待应用修改</button></div>
+            <label for="tdNudge">续跑消息</label>
+            <textarea id="tdNudge" rows="3" maxlength="2000" placeholder="继续"></textarea>
+            <div class="hint">仅用于这个会话。留空恢复为「继续」，保存时不会发送。</div>
+            <button id="tdSaveNudge" type="button" class="btn small">保存消息</button>
+          </div>
+          <div id="tdHistory" hidden></div>
+          <div id="tdFeedback" role="status" class="msg"></div>
+          <div id="tdControls"></div>
+        </section>
+      </div>
       <details id="goalLogDetails" class="log-details">
         <summary>操作记录</summary>
         <div id="goalAutoStatus" class="hint"></div>
@@ -4379,6 +4488,7 @@
   }
 
   function taskGroup(row) {
+    if (row.registration_only && row.paused) return "paused";
     return row.registration_only ? "registered" : row.state === "paused" ? "paused" : row.group;
   }
 
@@ -4508,6 +4618,10 @@
           !["complete", "blocked", "budget_limited"].includes(item.goal_status)) {
         submit(item.continue_once ? "跑一轮" : "继续目标", !!item.continue_once);
       }
+      if (renderResumeQueue.workspace && goalState.resumeQueue?.switch_preview && !item.archived) {
+        action(item.paused ? "恢复登记" : "暂停自动恢复", () => deskRegistration(item,item.paused ? "unpause" : "pause"));
+        if (item.can_interrupt && current.turn_id) action("立即停止", () => deskRegistration(item,"stop"), "danger");
+      }
       action("取消自动恢复", () => toggleAutoResume(id, false)).disabled ||= autoSaving.has(id);
     } else if (item.temporary) {
       if (group === "attention") {
@@ -4554,7 +4668,7 @@
     const detailsActions = el("div", undefined, "row-actions");
     detailsActions.appendChild(queueChatLink(id, "在 Codex 中打开"));
     if (!item.registration_only) {
-      detailsActions.appendChild(resumeButton("长期目标", () => openLongGoal(id)));
+      if (!renderResumeQueue.workspace || !goalState.resumeQueue?.switch_preview) detailsActions.appendChild(resumeButton("长期目标", () => openLongGoal(id)));
       if (pauseQueue) {
         const withdraw = resumeButton("仅撤回排队消息", () => cancelGoalResume([id], "#resumeQueueMsg"));
         withdraw.title = "保留长期目标状态和自动恢复设置";
@@ -4610,7 +4724,9 @@
     const recent = rows.filter(row => taskGroup(row) === "recent");
     const counts = { all: live.length };
     live.forEach(row => { const key = taskGroup(row); counts[key] = (counts[key] || 0) + 1; });
+    const workspace = goalState.resumeQueue?.switch_preview && renderResumeQueue.workspace;
     const signature = JSON.stringify([rows, rows.map(row => executionOf(row.thread_id)), resumeFilter,
+      goalState.resumeQueue?.switch_preview, goalState.resumeQueue?.switch_history,
       goalState.backendCompatible, goalState.enabled, goalState.running, goalState.autoResume?.enabled,
       Array.from(autoResumeIds), Array.from(autoSaving), resumePauseBusy, resumeRemoveBusy,
       resumeSubmitBusy, Math.floor(Date.now() / 60000)],
@@ -4637,7 +4753,7 @@
     });
     list.textContent = "";
     const matches = live.filter(row => resumeFilter === "all" || taskGroup(row) === resumeFilter);
-    matches.forEach(item => list.appendChild(queueRow(item)));
+    matches.forEach(item => list.appendChild(workspace ? workspace.row(item) : queueRow(item)));
     if (!matches.length) {
       if (resumeFilter !== "all") list.appendChild(empty("没有符合条件的任务", "点「管理中」查看全部任务。"));
       else if (!goalState.sessions && !goalState.error) list.appendChild(el("div", "正在读取任务…", "empty"));
@@ -4645,9 +4761,10 @@
     }
     const history = $("#resumeQueueRecentList");
     history.textContent = "";
-    recent.forEach(item => history.appendChild(queueRow(item)));
+    recent.forEach(item => history.appendChild(workspace ? workspace.row(item) : queueRow(item)));
     $("#resumeQueueRecentTitle").textContent = "最近结束 · " + recent.length;
     $("#resumeQueueRecent").hidden = !recent.length;
+    if (workspace) workspace.render(rows,matches,recent);
     renderResumeQueue.container = list;
     renderResumeQueue.signature = signature;
   }
@@ -6712,6 +6829,343 @@
   }
 
   // One URL per view. Old bookmarks still open their original control.
+  // One selected task, with per-chat drafts kept only for the lifetime of this page.
+  const desk = {id:null, data:null, tab:"progress", request:0, timer:null, busy:false, drafts:new Map(),
+    models:[], modelRead:null, modelLoaded:0, previews:new Map(), draft:null, waiting:false};
+  const decisionLabels = {
+    running_before_switch:"切号中断后恢复", usage_limited:"额度耗尽，切号后恢复", capacity_limited:"模型繁忙，等待重试",
+    dispatched:"已提交续跑", paused_by_user:"在 Switcher 中暂停", archived:"会话已归档", paused:"目标已暂停",
+    single_turn_finished:"本轮正常结束，保持待命", idle_or_unconfirmed:"没有确认到中断", registration_turn_changed:"回合已变化，未重复投递",
+    finished_or_already_recovered:"已结束或已恢复", not_interrupted_by_switch:"本轮没有因切号中断", job_running:"上一批投递尚未结束",
+    complete:"目标已完成", blocked:"目标受阻", budget_limited:"目标预算用尽", auto_resume_disabled:"全局恢复已关闭",
+    goal_resume_disabled:"续跑已关闭", desktop_restart_failed:"未确认桌面端重启", snapshot_failed:"切换前状态读取失败",
+    dispatch_failed:"提交失败", no_armable_goal:"没有待恢复的回合", already_queued:"已排队", not_in_snapshot:"未在切换前登记",
+    goals_unavailable:"未能读取目标", no_marked_goal:"没有登记会话", state_changed_before_dispatch:"投递前状态已变化"
+  };
+  const decisionText = key => decisionLabels[key] || "状态待核对";
+  function deskApi(action, body) {
+    return api("/api/tasks/" + action, {headers:{"X-Switcher-Task":"dashboard"},
+      ...(body ? {method:"POST",body:JSON.stringify({thread_id:desk.id,confirm:true,...body}),timeoutMs:50000} : {timeoutMs:25000})});
+  }
+  function deskFeedback(text, error=false) {
+    $("#tdFeedback").textContent = text;
+    $("#tdFeedback").className = "msg" + (error ? " warn" : "");
+  }
+  function deskTab(tab) {
+    desk.tab = tab;
+    for (const name of ["progress","goal","history"]) {
+      $("#td" + name[0].toUpperCase() + name.slice(1)).hidden = tab !== name;
+      $("#tdTabs [data-tab=" + name + "]").setAttribute("aria-pressed", String(tab === name));
+    }
+    if (tab === "progress") $("#tdFeed").scrollTop = $("#tdFeed").scrollHeight;
+  }
+  function deskHistory() {
+    const target = $("#tdHistory"), queue = goalState.resumeQueue || {};
+    const decision = (queue.switch_preview || {})[desk.id];
+    target.textContent = "";
+    const add = (title, text) => {
+      const row = el("div", undefined, "td-msg");
+      row.append(el("small", title), el("div", text));
+      target.appendChild(row);
+    };
+    add("现在切号", decision ? decisionText(decision.reason) : "未登记自动恢复");
+    const rows = (queue.switch_history || []).filter(row=>row.thread_id === desk.id);
+    const attempts = taskFor(desk.id)?.attempts || [];
+    if (!rows.length) add("切换记录", "还没有这个会话的切号记录。");
+    rows.forEach(row=>{
+      const attempt = row.job_id && attempts.find(a=>a.job_id === row.job_id);
+      const outcome = attempt?.execution?.turn_id ? "已确认启动" : attempt?.pending ? "已排队" : attempt?.error ? "投递未完成" : "";
+      add(new Date(row.at).toLocaleString(), [decisionText(row.decision),outcome].filter(Boolean).join(" · "));
+    });
+    for (const a of attempts) add(a.requested_at ? new Date(a.requested_at).toLocaleString() : "投递记录",goalResultLabel(a));
+  }
+  function deskModels() {
+    const select = $("#tdModel"), selected = desk.data?.model || "";
+    select.textContent = "";
+    select.add(new Option("跟随 Codex",""));
+    for (const model of desk.models) select.add(new Option(model.label,model.id));
+    if (selected && !desk.models.some(m=>m.id===selected)) select.add(new Option(selected,selected));
+    select.value = selected;
+    $("#tdModelHint").textContent = (desk.data?.current_model ? "当前 " + desk.data.current_model + " · " : "") +
+      (selected ? "下一轮起使用 " + selected : "选择模型仅影响本会话，从下一轮生效");
+  }
+  async function deskLoadModels(force=false) {
+    if (desk.modelRead || !desk.id || activePage !== "resumeQueue" || document.hidden) return;
+    if (!force && desk.modelLoaded > Date.now()-90000) return;
+    const read = deskApi("models"+(force ? "?force=1" : ""));
+    desk.modelRead = read;
+    try {
+      const result=await read;
+      desk.models=result.models || [];
+      desk.modelLoaded=Date.now();
+      if (!desk.busy && desk.data) deskModels();
+    } catch (_) {
+      $("#tdModelHint").textContent="模型列表暂时不可用，点刷新重试。";
+    } finally { desk.modelRead=null; deskButtons(); }
+  }
+  function deskButtons() {
+    const ready = desk.data && !desk.busy && !desk.data.execution?.archived && goalState.enabled;
+    const steer = $("#tdMode").value === "steer";
+    const canSteer = desk.data?.execution?.state === "running" && desk.data.execution.turn_id &&
+      desk.draft?.turn === desk.data.execution.turn_id;
+    $("#tdSend").disabled = !ready || !$("#tdText").value.trim() || (steer && !canSteer);
+    $("#tdMode").disabled = !ready;
+    $("#tdModel").disabled = !ready || !!desk.modelRead;
+    $("#tdSaveGoal").disabled = !ready || !$("#tdObjective").value.trim();
+    $("#tdDiscard").disabled = $("#tdSaveNudge").disabled = !ready;
+    for (const name of ["#tdObjective","#tdNudge","#tdText"]) $(name).disabled = !ready;
+    $("#tdRefresh").disabled = desk.busy;
+  }
+  function deskRender(data) {
+    const current = data.execution || {}, active = current.state === "running" && !!current.turn_id;
+    const old = desk.data, first = !old, draft = desk.draft;
+    desk.data = data;
+    const feed = $("#tdFeed"), stick = first || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+    const messages = data.messages || [];
+    if (first || JSON.stringify(old?.messages)!==JSON.stringify(messages)) {
+      feed.textContent="";
+      if (!messages.length) feed.appendChild(el("p",data.unavailable ? "暂时无法读取会话进展" : "等待新的对话消息","hint"));
+      if (data.limited) feed.appendChild(el("div","仅展示最近的消息","hint"));
+      for (const msg of messages) {
+        const row = el("div",undefined,"td-msg " + (msg.role==="user" ? "user" : "assistant"));
+        const name = msg.role==="user" ? "你" : msg.phase==="commentary" ? "Codex · 进展" : "Codex";
+        row.append(el("small",name + (msg.at ? "  " + new Date(msg.at).toLocaleTimeString() : "")),
+          el("div",msg.text + (msg.truncated ? "…" : "")));
+        feed.appendChild(row);
+      }
+      if (stick) feed.scrollTop=feed.scrollHeight;
+      const preview=messages.at(-1);
+      if (preview) {
+        desk.previews.set(desk.id,preview.text.slice(0,130));
+        const line=$("#tdGrid .td-select[aria-current=true] .td-line");
+        if (line) line.textContent=desk.previews.get(desk.id);
+      }
+    }
+    const receipts = $("#tdReceipts");
+    const states = {queued:"已排队",accepted:"已插入当轮",cancelled:"已撤回",unknown:"送达待核对",sending:"发送中",
+      started:"已启动",running:"运行中",completed:"已完成",interrupted:"已中断",failed:"执行失败",confirming:"等待启动确认",unconfirmed:"未确认启动"};
+    if (first || JSON.stringify(old.actions)!==JSON.stringify(data.actions)) {
+      receipts.textContent="";
+      for (const entry of data.actions || []) {
+        const row = el("div",undefined,"td-bar");
+        row.appendChild(el("span",new Date(entry.at).toLocaleTimeString() + " · " +
+          (entry.mode==="queue" ? "下一轮" : "补充") + " · " + (states[entry.state] || "待核对")));
+        if (entry.can_cancel) row.appendChild(resumeButton("撤回",()=>deskWrite("withdraw",{request_id:entry.request_id},"消息已撤回")));
+        receipts.appendChild(row);
+      }
+    }
+    const mode = $("#tdMode");
+    mode.options[0].disabled = !active;
+    if (!draft.text && !draft.modeChosen) {
+      draft.mode = active ? "steer" : "queue";
+      draft.turn = active ? current.turn_id : null;
+    }
+    if (draft.mode==="steer" && (!active || draft.turn !== current.turn_id)) {
+      if (draft.text) deskFeedback("原回合已变化。请重新选择发送方式，草稿已保留。",true);
+      else { draft.mode = active ? "steer" : "queue"; draft.turn=current.turn_id; }
+    }
+    mode.value=draft.mode;
+    if (first || draft.objective == null) {
+      $("#tdObjective").value=draft.objective ?? (data.pending_goal || data.objective || "");
+      if (draft.objective == null) draft.revision=data.goal_revision;
+    }
+    if (first || draft.nudge == null) $("#tdNudge").value=draft.nudge ?? (data.nudge || "");
+    $("#tdDiscard").hidden=!data.pending_goal;
+    $("#tdGoalHint").textContent=data.pending_goal ? "已保存，等待下次 Switcher 续跑时应用。" :
+      active ? "本轮不变，下次由 Switcher 续跑时应用修改。" : "新目标以暂停状态创建，保存不会开始执行。";
+    if (first || old?.model!==data.model || old?.current_model!==data.current_model) deskModels();
+    deskHistory();
+    deskButtons();
+  }
+  function stopDeskPoll() {
+    clearTimeout(desk.timer);
+    desk.timer=null;
+    ++desk.request;
+    desk.waiting=false;
+  }
+  async function deskLoad(force=false) {
+    if (!desk.id || activePage !== "resumeQueue" || document.hidden || desk.busy || (desk.waiting && !force)) return;
+    stopDeskPoll();
+    const id=desk.id, seq=desk.request;
+    desk.waiting=true;
+    try {
+      const data=await deskApi("detail?thread_id="+encodeURIComponent(id));
+      if (seq!==desk.request || id!==desk.id || data.thread_id!==id) return;
+      deskRender(data);
+      if (desk.readError) { deskFeedback(""); desk.readError=false; }
+      if (!desk.modelLoaded || force) deskLoadModels(force);
+    } catch (err) {
+      if (seq!==desk.request) return;
+      desk.readError=true;
+      deskFeedback("进展刷新失败 · "+err.message,true);
+      if (!desk.data) $("#tdFeed").textContent="";
+    } finally {
+      if (seq===desk.request) {
+        desk.waiting=false;
+        const fast=desk.data?.execution?.state==="running" || desk.data?.actions?.some(a=>a.can_cancel);
+        desk.timer=setTimeout(()=>deskLoad(),fast ? 4000 : 12000);
+      }
+    }
+  }
+  async function deskWrite(action,body,feedback) {
+    if (!desk.id || desk.busy) return;
+    const id=desk.id;
+    stopDeskPoll();
+    desk.busy=true;
+    deskButtons();
+    desk.readError=false;
+    deskFeedback("正在提交…");
+    try {
+      const result=await deskApi(action,body);
+      if (id!==desk.id) return;
+      if (action==="message" && !result.duplicate) {
+        desk.draft.text=$("#tdText").value="";
+        desk.draft.modeChosen=false;
+        desk.draft.requestId=null;
+      }
+      if (action==="goal") desk.draft.objective=null;
+      if (action==="nudge") desk.draft.nudge=null;
+      deskFeedback(result.duplicate ? "该消息已提交过，没有重复发送。" :
+        result.state==="deferred" ? "已保存，等待下次 Switcher 续跑时应用。" : feedback);
+    } catch(err) {
+      if (id===desk.id) {
+        deskFeedback(err.message,true);
+        if (action==="model") deskModels();
+        if (action==="message" && err.data?.error==="turn_changed") desk.draft.requestId=null;
+      }
+    } finally {
+      desk.busy=false;
+      deskButtons();
+      if (desk.id===id) deskLoad();
+      refreshGoals();
+    }
+  }
+  function deskRegistration(item,action) {
+    if (desk.id!==item.thread_id) return;
+    const turn_id=executionOf(item.thread_id).turn_id;
+    if (action==="stop" && !window.confirm("立即停止「"+item.title+"」的当前回合并暂停自动恢复？任务和原会话都会保留。")) return;
+    return deskWrite("registration",{action,turn_id},({pause:"已暂停自动恢复，本轮不受影响。",unpause:"已恢复登记，没有额外发送消息。",
+      stop:"本轮已停止，任务已保留。",unregister:"已取消自动恢复。"})[action]);
+  }
+  function deskSelect(item) {
+    if (desk.busy || !item || item.temporary) return;
+    const id=item.thread_id;
+    if (id!==desk.id) {
+      stopDeskPoll();
+      desk.id=id;
+      desk.data=null;
+      desk.draft=desk.drafts.get(id) || {text:"",mode:"queue"};
+      desk.drafts.set(id,desk.draft);
+      $("#tdText").value=desk.draft.text;
+      $("#tdObjective").value=$("#tdNudge").value="";
+      $("#tdModel").value="";
+      $("#tdReceipts").textContent=$("#tdModelHint").textContent=$("#tdGoalHint").textContent="";
+      $("#tdFeed").textContent="正在读取对话进展…";
+      $("#tdDiscard").hidden=true;
+      deskFeedback("");
+      deskTab("progress");
+      deskButtons();
+      deskLoad();
+    }
+    for (const node of document.querySelectorAll("#tdGrid .td-select")) {
+      node.setAttribute("aria-current",String(node.dataset.thread===id));
+    }
+    const preview=goalState.resumeQueue.switch_preview?.[id];
+    const header=$("#tdHeader"), controls=$("#tdControls");
+    header.textContent=controls.textContent="";
+    const top=el("div",undefined,"td-bar"), title=el("h3");
+    title.id="tdTitle";
+    const link=queueChatLink(id,item.title || shortId(id));
+    link.className="";
+    link.title="在 Codex 中打开 · "+link.textContent;
+    title.appendChild(link);
+    const [label]=taskPresentation(item);
+    top.append(title,el("span",label,"task-state "+taskGroup(item)));
+    const caption=[item.project_name || baseName(item.cwd),shortId(id),item.continue_once===false ? "持续到完成" : "中断后只补一轮"].filter(Boolean).join(" · ");
+    const options=el("div",undefined,"td-bar"), rendered=queueRow(item);
+    const auto=rendered.querySelector(".task-auto");
+    if (auto) options.appendChild(auto);
+    else options.appendChild(el("span",item.paused ? "自动恢复已暂停" : "已登记自动恢复"));
+    options.appendChild(el("span",preview ? decisionText(preview.reason) : "未登记自动恢复","td-why"+(preview?.eligible ? " good" : "")));
+    header.append(top,el("div",caption,"task-caption"),options);
+    for (const node of Array.from(rendered.children)) {
+      if (node.matches(".row-actions,.resume-queue-detail,.msg")) controls.appendChild(node);
+    }
+    deskHistory();
+  }
+  function deskRow(item) {
+    if (item.temporary) return queueRow(item);
+    const id=item.thread_id, row=el("button",undefined,"td-select");
+    row.type="button";
+    row.dataset.thread=id;
+    row.dataset.state=item.state || taskGroup(item);
+    const [label,desc]=taskPresentation(item);
+    row.append(el("b",item.title || shortId(id)),el("span",label,"task-state "+taskGroup(item)),
+      el("small",desk.previews.get(id) || desc || item.objective || "查看进展","td-line"),
+      el("small",(item.continue_once===false ? "持续" : "单次")+" · "+(item.paused ? "已暂停" : autoResumeControl(id).label)),
+      el("small",taskAge(item.activity_at || item.requested_at)));
+    row.addEventListener("click",()=>deskSelect(item));
+    return row;
+  }
+  function deskBoard(rows,matches,recent) {
+    const queue=goalState.resumeQueue, plan=queue.switch_preview || {};
+    const titles=new Map(rows.map(row=>[row.thread_id,row.title]));
+    const entries=Object.entries(plan);
+    const need=rows.filter(row=>row.group==="attention").length;
+    $("#tdPreview").hidden=!entries.length;
+    $("#resumeQueueCount").textContent=(goalState.autoResume?.enabled ? "" : "自动恢复已全局暂停 · ") +
+      "已登记 "+entries.length+"　现在切号预计恢复 "+entries.filter(([,r])=>r.eligible).length+"　待核对 "+need;
+    const container=$("#tdPlan");
+    container.textContent="";
+    for (const [id,decision] of entries) {
+      const line=el("div",undefined,"td-bar");
+      line.append(el("span",titles.get(id)||shortId(id)),el("span",decisionText(decision.reason),"td-why"+(decision.eligible ? " good" : "")));
+      container.appendChild(line);
+    }
+    const candidates=[...matches,...recent].filter(row=>!row.temporary);
+    const selected=candidates.find(item=>item.thread_id===desk.id) || candidates[0];
+    $("#tdGrid").classList.toggle("split",!!selected);
+    $("#tdPane").hidden=!selected;
+    if (!selected) { stopDeskPoll(); desk.id=null; desk.data=null; return; }
+    deskSelect(selected);
+    if (!desk.timer && !desk.waiting) deskLoad();
+  }
+  function initTaskDesk() {
+    for (const button of document.querySelectorAll("#tdTabs [data-tab]")) {
+      button.addEventListener("click",()=>deskTab(button.dataset.tab));
+    }
+    $("#tdRefresh").addEventListener("click",()=>{refreshGoals();deskLoad(true);});
+    $("#tdModel").addEventListener("change",event=>{
+      const model=event.target.value;
+      deskWrite("model",{model},model ? "下一轮起沿用 "+model : "已改回跟随 Codex");
+    });
+    $("#tdMode").addEventListener("change",event=>{
+      desk.draft.mode=event.target.value;
+      desk.draft.modeChosen=true;
+      desk.draft.turn=desk.data?.execution?.turn_id;
+      desk.draft.requestId=null;
+      deskButtons();
+    });
+    $("#tdText").addEventListener("input",event=>{
+      desk.draft.text=event.target.value;
+      desk.draft.requestId=null;
+      deskButtons();
+    });
+    $("#tdSend").addEventListener("click",()=>{
+      if ($("#tdSend").disabled) return;
+      const draft=desk.draft;
+      draft.requestId ||= crypto.randomUUID();
+      deskWrite("message",{text:draft.text,mode:draft.mode,turn_id:draft.turn,request_id:draft.requestId},
+        draft.mode==="steer" ? "已插入当前回合。" : "消息已排队，等待 Codex 开始下一轮。");
+    });
+    $("#tdObjective").addEventListener("input",event=>{desk.draft.objective=event.target.value;deskButtons();});
+    $("#tdNudge").addEventListener("input",event=>{desk.draft.nudge=event.target.value;});
+    $("#tdSaveGoal").addEventListener("click",()=>deskWrite("goal",{objective:$("#tdObjective").value,goal_revision:desk.draft.revision},"目标已保存。"));
+    $("#tdDiscard").addEventListener("click",()=>deskWrite("goal",{discard:true},"已撤销待应用修改。"));
+    $("#tdSaveNudge").addEventListener("click",()=>deskWrite("nudge",{text:$("#tdNudge").value},"续跑消息已保存。"));
+    document.addEventListener("visibilitychange",()=>document.hidden ? stopDeskPoll() : deskLoad());
+  }
+
   const pages = {
     accounts: ["账号池", ""], overview: ["概览", "账号额度与最近活动"],
     resumeQueue: ["续跑任务", "正在读取任务…"], history: ["活动记录", "额度、切号与续跑"],
@@ -6760,6 +7214,11 @@
       $("#systemDetails").open = true;
       document.getElementById(key).scrollIntoView({ block: "start" });
     }
+    if (next === "resumeQueue" && changed) {
+      renderResumeQueue.signature=null;
+      renderResumeQueue();
+      deskLoad();
+    } else if (next !== "resumeQueue") stopDeskPoll();
     if (next === "overview") {
       refreshTrend();
       if ($("#systemDetails").open) refreshDesktop();
@@ -7961,6 +8420,8 @@
   document.addEventListener("visibilitychange", checkExtensionOnReturn);
   renderExtension(null);
 
+  initTaskDesk();
+  renderResumeQueue.workspace = {row:deskRow, render:deskBoard};
   showPage();
   refresh();
   refreshSetupGuide(true);
