@@ -51,6 +51,15 @@ def fixture_server(folder, data):
     goals.list.return_value = data["/api/goals"]
     goals.workspace.detail.side_effect = lambda tid: {**data["/api/tasks/detail"], "thread_id":tid}
     goals.workspace.models.return_value = data["/api/tasks/models"]
+
+    def write_task(action, body):
+        assert action == "manage" and body["action"] == "mode" and body["confirm"] is True
+        item = data["/api/goals"]["resume_queue"]["items"][0]
+        assert body["thread_ids"] == [item["thread_id"]]
+        item["mode"] = body["mode"]
+        return {"ok": True, "thread_ids": body["thread_ids"]}
+
+    goals.workspace.write.side_effect = write_task
     desktop.status.return_value = data["/api/desktop/status"]["desktop"]
     onboarding.status.return_value = data["/api/setup/status"]
     onboarding.startup.status.return_value = {"enabled": False}
@@ -196,7 +205,17 @@ def run(folder, output, channel, data):
         expect(other.locator("#tdControls [data-action=pause]")).to_have_text("本轮后暂停")
         expect(other.locator("#tdSend")).to_have_text("发送")
         other.screenshot(path=output/"shared-resume.png", animations="disabled")
+        expect(other.locator("#tdRunMode")).to_have_value("continuous")
+        with other.expect_response(lambda r:r.url.endswith("/api/tasks/manage") and r.request.method=="POST") as saved:
+            other.locator("#tdRunMode").select_option("once")
+        assert saved.value.ok, saved.value.status
+        expect(other.locator("#tdRunMode")).to_be_enabled()
+        expect(other.locator("#tdRunMode")).to_have_value("once")
+        # This selection applies to the next continuation, not the live turn.
+        expect(other.locator("#tdControls [data-action=pause]")).to_have_text("本轮后暂停")
+        expect(other.locator("#tdHeader")).to_contain_text("自动恢复已开启")
         other.locator("#tdBack").click()
+        expect(other.locator("#resumeQueueList .td-select").first).to_contain_text("单次")
         expect(other.locator("#tdSearch")).to_be_visible()
         with other.expect_response(lambda r:r.url.endswith("/api/theme") and r.request.method=="POST") as changed:
             other.locator("#themeBtn").click()

@@ -60,6 +60,45 @@ def scenario():
 def run(output):
     api, details, a, b = scenario()
     errors, reads, writes = [], [], []
+    goals = api["/api/goals"]
+    board = goals["resume_queue"]
+    available = {s["thread_id"]: s for s in goals["sessions"]["recent"]}
+    c, d = list(available)[2:4]
+    members = board["registrations"]
+    for tid in (c, d):
+        session = available[tid]
+        goals["execution"][tid] = session["execution"]
+        details[tid] = dict(thread_id=tid, execution=session["execution"], ok=True, actions=[],
+                            queue=[], queue_total=0, messages=[], current_model="示例模型")
+
+    def row(tid):
+        return next(r for r in [*members, *board["items"]] if r["thread_id"] == tid)
+
+    def management(body):
+        ids = body["thread_ids"]
+        assert body["confirm"] is True
+        if body["action"] == "add":
+            fixtures = build_queue(history=[], latest={}, pending={}, job=None, items=available,
+                execution=goals["execution"], goals=[], pauses={}, members={tid: {} for tid in ids})
+            members.extend(fixtures["registrations"])
+        elif body["action"] == "mode":
+            for tid in ids:
+                row(tid)["mode"] = body["mode"]
+        elif body["action"] == "detach":
+            for key in ["items", "registrations"]:
+                board[key][:] = [r for r in board[key] if r["thread_id"] not in ids]
+        elif body["action"] == "follow_turn":
+            assert ids == [b] and body["turn_id"] == "replacement" and body["paused_at"] == row(b)["pause"]["at"]
+            row(b).update(state="observing", group="running", paused=False, pause=None, origin="codex",
+                          actions=["stop_registration", "detach"], recovery={"enabled":True, "effective":True},
+                          display=dict(group="running",label="运行中",reason="本轮由 Codex 发起"))
+        elif body["action"] == "cancel_retry":
+            assert body["failure"] == "overload" and ids == [c]
+            row(c).update(state="retry_cancelled", group="idle", actions=["resume", "detach"],
+                          display=dict(group="idle", label="空闲", reason="已取消本次模型重试"))
+        else:
+            raise AssertionError(body)
+        return {"ok": True, "thread_ids": ids}
 
     def intercept(route):
         req = route.request
@@ -83,9 +122,25 @@ def run(output):
             return route.fulfill(json=details[tid])
         if req.method == 'GET' and path in api:
             return route.fulfill(json=api[path])
-        if req.method == 'POST' and path in ('/api/goals/resume', '/api/tasks/message', '/api/tasks/withdraw'):
+        if req.method == 'POST' and path in ('/api/goals/resume', '/api/tasks/message', '/api/tasks/withdraw',
+                                              '/api/tasks/manage', '/api/goals/auto-resume', '/api/goals/pause'):
             body = req.post_data_json
             writes.append((path, body))
+            if path == '/api/tasks/manage':
+                assert req.headers['x-switcher-task'] == 'dashboard'
+                return route.fulfill(json=management(body))
+            if path == '/api/goals/auto-resume':
+                tid = body["thread_id"]
+                ids = goals["auto_resume"]["thread_ids"]
+                if body["enabled"]:
+                    ids.append(tid)
+                else:
+                    ids.remove(tid)
+                row(tid)["recovery"] = {"enabled":body["enabled"]}
+                return route.fulfill(json={"ok":True, "thread_ids":ids})
+            if path == '/api/goals/pause':
+                return route.fulfill(json={"ok":True, "results":[dict(thread_id=tid, after_turn=True)
+                                                                for tid in body['thread_ids']]})
             if path.endswith('/resume'):
                 return route.fulfill(json=dict(ok=True, job=dict(id='fake-dispatch')))
             if path.endswith('/withdraw'):
@@ -232,6 +287,114 @@ def run(output):
                 loc('#tdControls > button').click()
             assert writes[-1][1]['thread_ids'] == [b] and writes[-1][1]['continue_once'] is False
             assert len(writes) == 4, writes
+            # An accepted request without a matching receipt must not tear
+            # down the selected conversation while waiting for the next poll.
+            expect(loc("#tdHeader")).to_contain_text("等待入队")
+            expect(loc("#tdTitle")).to_contain_text("精简并改写 README")
+            page.add_init_script("sessionStorage.clear()")
+            page.reload(wait_until="domcontentloaded")
+            expect(loc("#tdRunMode")).to_have_value("continuous")
+            page.on("dialog", lambda dialog: dialog.accept())
+            loc("#resumeAdd").click()
+            expect(loc("#goalResumeMode")).to_have_value("manage")
+            expect(loc("#goalPreviewBtn")).to_be_hidden()
+            expect(loc(f'.picker-row[data-thread="{a}"] input')).to_be_disabled()
+            for tid in (c, d):
+                loc(f'.picker-row[data-thread="{tid}"] input').check()
+            expect(loc("#goalResumeBtn")).to_contain_text("加入管理 (2)")
+            loc("#goalResumeBtn").click()
+            expect(loc("#resumeQueueList .td-select")).to_have_count(4)
+            assert len(writes) == 5 and writes[-1][1]["action"] == "add"
+            expect(loc("#resumeFilters")).to_contain_text("运行中2")
+            expect(loc("#resumeFilters")).to_contain_text("空闲1")
+            select = lambda tid: loc(f'#resumeQueueList .td-select[data-thread="{tid}"]')
+            select(c).click()
+            expect(loc("#tdHeader")).to_contain_text("Codex 发起")
+            expect(loc("#tdHeader .task-auto")).to_have_attribute("aria-checked", "false")
+            expect(loc("#tdControls [data-action=pause]")).to_have_count(0)
+            loc("#tdHeader .task-auto").click()
+            expect(loc("#tdHeader .task-auto")).to_have_attribute("aria-checked", "true")
+            loc("#tdHeader .task-auto").click()
+            expect(loc("#tdHeader .task-auto")).to_have_attribute("aria-checked", "false")
+            expect(select(c)).to_be_visible()
+            expect(loc("#resumeQueueList .td-select")).to_have_count(4)
+            assert [path for path,_ in writes[5:]] == ["/api/goals/auto-resume"] * 2
+            loc("#resumeFilters button").filter(has_text="运行中").click()
+            expect(loc("#resumeQueueList .td-select")).to_have_count(2)
+            loc("#tdText").fill("原会话的草稿")
+            goals["execution"][c].update(state="ended")
+            row(c).update(actions=["resume","detach"],display=dict(group="idle",label="空闲",reason=""))
+            loc("#tdRefresh").click()
+            expect(loc("#resumeFilters button[aria-pressed=true]")).to_contain_text("全部")
+            expect(select(c)).to_have_attribute("aria-current","true")
+            expect(loc("#tdText")).to_have_value("原会话的草稿")
+            expect(loc("#tdRunMode")).to_have_value("once")
+            loc("#tdRunMode").select_option("continuous")
+            expect(loc("#tdRunMode")).to_be_enabled()
+            assert writes[-1][1]["action"] == "mode" and writes[-1][1]["mode"] == "continuous"
+            expect(select(c)).to_contain_text("持续")
+            assert len(writes) == 8
+            import time
+            row(c).update(state="capacity_retry",group="waiting",retry_failure="overload",
+                retry_at=int(time.time())+10, actions=["cancel_retry","model","detach"],
+                display=dict(group="waiting",label="模型繁忙",reason="自动重试"))
+            loc("#tdRefresh").click()
+            expect(loc("#tdRetryClock")).to_contain_text("秒后自动重试")
+            first_tick = loc("#tdRetryClock").text_content()
+            expect(loc("#tdRetryClock")).not_to_have_text(first_tick)
+            loc("#tdControls [data-action=cancel_retry]").click()
+            expect(loc("#tdHeader")).to_contain_text("已取消本次模型重试")
+            assert writes[-1][1]["action"] == "cancel_retry" and writes[-1][1]["failure"] == "overload"
+            loc("#tdBatch").click()
+            select(a).click()
+            select(b).click()
+            expect(loc("#tdBulkPause")).to_have_text("暂停 1")
+            expect(loc("#tdBulkResume")).to_have_text("继续 1")
+            expect(loc("#tdBulkDetach")).to_have_text("移出管理 2")
+            loc("#tdBulkPause").click()
+            expect(loc("#tdBulkPause")).to_be_disabled()
+            assert writes[-1][0] == "/api/goals/pause" and writes[-1][1]["expected_turns"] == {a: details[a]["execution"]["turn_id"]}
+            select(c).click()
+            select(d).click()
+            expect(loc("#tdBulkResume")).to_have_text("继续 3")
+            page.screenshot(path=output/"multiple.png", animations="disabled")
+            with page.expect_response("**/api/goals/resume"):
+                loc("#tdBulkResume").click()
+            assert writes[-1][1]["continuation_modes"] == {b:"continuous", c:"continuous", d:"once"}
+            assert writes[-1][1]["preserve_preferences"] is True
+            expect(loc("#tdBulk")).to_be_hidden()
+            page.reload(wait_until="domcontentloaded")
+            expect(loc("#tdHeader")).to_contain_text("修复 EXE")
+            loc("#tdControls summary").click()
+            expect(loc("#tdControls [data-action=remove]")).to_have_text("停止并移除")
+            loc("#tdControls [data-action=detach]").click()
+            expect(select(a)).to_have_count(0)
+            expect(loc("#tdPane")).to_be_hidden()
+            assert writes[-1][0] == "/api/tasks/manage" and writes[-1][1]["action"] == "detach"
+            page.set_viewport_size(dict(width=320,height=568))
+            loc("#tdBatch").click()
+            select(c).click()
+            select(d).click()
+            expect(loc("#tdPane")).to_be_hidden()
+            expect(loc("#tdBulkDetach")).to_have_text("移出管理 2")
+            page.screenshot(path=output/"multiple-mobile.png", animations="disabled")
+            loc("#tdBulkDetach").click()
+            expect(loc("#resumeQueueList .td-select")).to_have_count(1)
+            assert set(writes[-1][1]["thread_ids"]) == {c,d}
+            assert len(writes) == 13
+            # A later active turn with uncertain provenance can be explicitly
+            # protected without posting any input or altering a goal.
+            goals["execution"][b].update(state="running",turn_id="replacement",usage_limited=False)
+            row(b).update(actions=["follow_turn","detach"], recovery={"enabled":True,"effective":False},
+                          display=dict(group="running",label="运行中",reason="此前的暂停仍生效"))
+            page.reload(wait_until="domcontentloaded")
+            select(b).click()
+            expect(loc("#tdHeader")).to_contain_text("自动恢复未生效")
+            expect(loc("#tdControls > button")).to_have_text("恢复自动续跑")
+            loc("#tdControls > button").click()
+            expect(loc("#tdHeader")).to_contain_text("自动恢复已开启")
+            assert len(writes) == 14 and writes[-1][0] == "/api/tasks/manage"
+            assert writes[-1][1]["action"] == "follow_turn"
             assert not errors, errors
             print(json.dumps(dict(offline=True, widths=[1536,1366,1024,780,390,320], errors=errors,
                                   simulated_writes=[path for path,_ in writes]),ensure_ascii=False))

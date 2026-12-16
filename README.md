@@ -6,13 +6,13 @@ Windows 版 Codex 桌面端的多账号管理工具。查看各工作区还剩�
 
 Intel 和 AMD 电脑选 x64，Windows on Arm 设备选 ARM64。覆盖安装保留账号和设置。查看[全部版本](https://github.com/Kajiekazz/codex-switcher/releases)。
 
-![账号池按工作区展示剩余额度、重置时间和券数，右侧显示续跑任务摘要](docs/dashboard.png)
+![账号池按工作区展示剩余额度、重置时间和券数，右侧显示会话管理摘要](docs/dashboard.png)
 
 ## 快速开始
 
 1. 安装 Windows 版 Codex 桌面端和 Codex Switcher。首次打开 Switcher，按引导检测 Codex、准备登录组件，确认是否导入本机已登录的账号。
 2. 在「账号池」添加其他账号，点「切换」核对工作区和重启选项。需要在额度耗尽时自动切换，可在「自动化」中开启「自动切号」。
-3. 打开「续跑任务 → 添加会话」。选「只跑一轮」补一轮对话，选「持续到完成」按长期目标推进。已在运行的会话点「加入自动恢复」即可登记，不会额外发送消息。
+3. 打开「会话管理 → 添加会话」。默认只加入管理，不发送消息。要立即续跑，选「只跑一轮」或「持续到完成」。运行中的会话也能单独开启自动恢复。
 
 安装包不含 Codex，无需另装 Python、Node 或 Git。自动登录组件按需下载，也可手动授权。关闭网页后 Switcher 继续在后台运行，右键托盘图标可重新打开管理页、设置开机自启或退出。
 
@@ -34,7 +34,7 @@ Intel 和 AMD 电脑选 x64，Windows on Arm 设备选 ARM64。覆盖安装保�
 <details>
 <summary>查看会话进展和续跑操作</summary>
 
-![续跑任务列表、对话、暂停操作和下一轮模型选择](docs/resume-queue.png)
+![会话管理列表、续跑模式、暂停操作和下一轮模型选择](docs/resume-queue.png)
 
 </details>
 

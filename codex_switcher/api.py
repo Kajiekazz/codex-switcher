@@ -1851,7 +1851,7 @@ def make_handler(
                             },
                         )
                         return
-                    for option in ("dry_run", "confirm", "restart_desktop", "takeover_desktop", "continue_once"):
+                    for option in ("dry_run", "confirm", "restart_desktop", "takeover_desktop", "continue_once", "preserve_preferences"):
                         if option in body and not isinstance(body[option], bool):
                             _send_json(
                                 self, 400,
@@ -1872,6 +1872,7 @@ def make_handler(
                             takeover_desktop=body.get("takeover_desktop"),
                             continue_once=body.get("continue_once") is True,
                             skip_running=True,
+                            **{name: body[name] for name in ("continuation_modes", "preserve_preferences") if name in body},
                         )
                     except GoalResumeError as exc:
                         status = {
@@ -1953,7 +1954,8 @@ def make_handler(
                         _send_json(self, 400, {"ok": False, "error": "thread_ids_required"})
                         return
                     try:
-                        outcome = goal_resume.cancel_queued(body["thread_ids"])
+                        options = {"expected_requests": body["expected_requests"]} if "expected_requests" in body else {}
+                        outcome = goal_resume.cancel_queued(body["thread_ids"], **options)
                     except (GoalResumeError, AppServerError) as exc:
                         _send_json(self, 400, {"ok": False, "error": getattr(exc, "code", "queue_delete_failed"), "message": str(exc)})
                         return

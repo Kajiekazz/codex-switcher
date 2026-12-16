@@ -122,6 +122,10 @@ function makeHarness(detailResponder) {
     initials: () => 'T',
     formatAge: () => '刚刚',
     formatDuration: n => String(n),
+    quotaMatchesCurrent: q=>q.current,
+    quotaRemaining: win=>win.remaining,
+    resetMillis: win=>win.at,
+    resetMoment: t=>"重置时间"+t,
     localStorage: { getItem: () => null, setItem() {} },
     sessionStorage: { getItem: () => null, setItem() {} },
     window: { confirm: msg => { confirms.push(msg); return true; } },
@@ -140,6 +144,7 @@ function makeHarness(detailResponder) {
     globalThis.testApi = {
       desk, initTaskDesk, deskSelect, deskRender, deskRenderQueue, deskRow, deskButtons, deskStatusBadges,
       deskTab, deskLoad, deskWrite, taskGroup, taskPresentation, taskPending,
+      deskQuotaTime, setQuota(value) { globalThis.lastCurrentQuota=value; },
       setHidden(value) { document.hidden = value; },
       muteRefresh() { refreshGoals = async () => true; },
       setGoalState(v) { goalState = v; syncAutoResume(); },
@@ -278,6 +283,18 @@ const detail = (id, execution={state:'ended'}) => ({
 });
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
+test('quota ETA waits for all exhausted windows and refuses stale or mismatched data', () => {
+  const h = makeHarness(), now = Date.now();
+  const quota = {ok:true,current:true,primary_window:{remaining:0,at:now+3000},secondary_window:{remaining:0,at:now+6000}};
+  h.api.setQuota(quota);
+  assert.ok(h.api.deskQuotaTime().includes(String(now+6000)));
+  for (const changes of [{current:false},{stale:true},{refresh_error:'unavailable'},
+                         {primary_window:{remaining:0,at:null}},{secondary_window:{remaining:0,at:now-1000}}]) {
+    h.api.setQuota({...quota, ...changes});
+    assert.match(h.api.deskQuotaTime(),/待确认/);
+  }
+});
+
 test('one canonical state drives the badge, filter and first button, including an old stop error', () => {
   const h = makeHarness();
   const row = {thread_id:'ended', state:'paused',group:'recent', paused:true, continue_once:false,
@@ -289,23 +306,23 @@ test('one canonical state drives the badge, filter and first button, including a
   assert.equal(h.api.taskPresentation(row)[0],'已暂停');
   assert.equal(h.api.deskStatusBadges(row).group,'paused');
   assert.equal(h.$('#tdControls').children[0].textContent,'继续');
-  assert.match(h.$('#tdHeader').textContent,/自动恢复已开启.*暂停期间不执行/);
+  assert.match(h.$('#tdHeader').textContent,/自动恢复未生效.*暂停期间不执行/);
   assert.doesNotMatch(h.$('#tdHeader').textContent,/未完成|通信失败/);
   assert.match(h.$('#tdEvents').textContent,/桌面端通信失败.*原回合已结束/);
-  assert.equal(h.$('#tdControls').querySelector('.danger').textContent,'删除任务');
+  assert.equal(h.$('#tdControls').querySelector('.danger').textContent,'停止并移除');
 });
 
 test('the primary action follows each actionable state', () => {
   for (const [group,state,actions,label] of [
     ['running','running',['pause','stop','remove'],'本轮后暂停'],
     ['waiting','queued',['cancel','pause','remove'],'取消排队'],
-    ['waiting','waiting_quota',['wait','retry','pause','remove'],'继续等待'],
+    ['waiting','waiting_quota',['retry','pause','detach','remove'],'手动重试'],
     ['waiting','capacity_retry',['cancel_retry','model','pause'],'取消重试'],
     ['recent','completed',['again','remove'],'再跑一轮'],
     ['attention','failed',['model','retry','remove'],'更换模型'],
-    ['registered','registered',['unregister','pause_registration'],'取消登记'],
+    ['idle','observing',['resume','detach'],'继续'],
   ]) {
-    const h = makeHarness(), row = {thread_id:state,group,state,actions,registration_only:state==='registered'};
+    const h = makeHarness(), row = {thread_id:state,group,state,actions,registration_only:state==='observing'};
     testBoard(h,[row]);
     h.api.deskSelect(row);
     assert.equal(h.$('#tdControls').children[0].textContent,label);

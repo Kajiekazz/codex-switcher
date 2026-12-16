@@ -2,10 +2,12 @@
 import argparse
 import base64
 import ctypes
+from contextlib import closing
 import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -22,6 +24,35 @@ def pe_architecture(path):
         assert file.read(4) == b"PE\0\0", path
         machine = struct.unpack("<H", file.read(2))[0]
     return {0x8664: "x64", 0xAA64: "arm64"}.get(machine, hex(machine))
+
+
+def recovery_fixture(folder, env):
+    """Seed old pauses, then compare a manual replacement with an automatic queue turn."""
+    data = folder / "recovery-data"
+    data.mkdir()
+    state = folder / "recovery-state.sqlite"
+    ids = ["00000001-ab01-4000-8000-000000000001", "00000002-ab01-4000-8000-000000000001"]
+    with closing(sqlite3.connect(state)) as db:
+        db.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT, archived INTEGER, rollout_path TEXT)")
+        for tid, trigger in zip(ids, ("composer", "queue")):
+            path = folder / f"fixture-{trigger}.jsonl"
+            events = [
+                {"type": "event_msg", "timestamp": "2026-12-16T13:42:49Z", "payload": {
+                    "type": "task_started", "turn_id": "replacement", "turn_attribution": {"turn_trigger": trigger}}},
+                {"type": "event_msg", "timestamp": "2026-12-16T14:03:05Z", "payload": {
+                    "type": "task_complete", "turn_id": "replacement", "error": {"codex_error_info": "usage_limit_reached"}}},
+            ]
+            path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+            db.execute("INSERT INTO threads VALUES (?,?,0,?)", (tid, trigger, str(path)))
+        db.commit()
+    pause = {"managed": True, "at": "2026-12-16T05:26:12Z", "goal_paused": True,
+             "turn_id": "old", "after_turn": True, "error": "desktop_ipc_unavailable"}
+    (data / "resume-pauses.json").write_text(json.dumps(dict.fromkeys(ids, pause)), encoding="utf-8")
+    (data / "resume-modes.json").write_text(json.dumps(dict.fromkeys(ids, "continuous")), encoding="utf-8")
+    env.update(CODEX_SWITCHER_DATA=str(data), CODEX_SWITCHER_STATE_DB=str(state),
+               CODEX_SWITCHER_AUTO_RESUME_AFTER_SWITCH="1", CODEX_SWITCHER_AUTO_RESUME_THREADS=json.dumps(ids),
+               CODEX_SWITCHER_GOAL_RESUME_WAKE="0", CODEX_SWITCHER_GOAL_RESUME_WATCHDOG="0")
+    return ids
 
 
 def main():
@@ -48,7 +79,7 @@ def main():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
-        env = {**os.environ, "CODEX_SWITCHER_DATA": str(folder / "data"),
+        env = {**os.environ, "CODEX_HOME": str(folder), "CODEX_SWITCHER_DATA": str(folder / "data"),
                "CODEX_SWITCHER_AUTH": str(folder / "absent-auth.json"),
                "CODEX_SWITCHER_STATE_DB": str(folder / "absent-state.sqlite"),
                "CODEX_SWITCHER_GOALS_DB": str(folder / "absent-goals.sqlite"),
@@ -75,7 +106,7 @@ def main():
             while time.monotonic() < deadline:
                 try:
                     # Auto-selection is published atomically after binding.
-                    base = json.loads((folder / "data/app-instance.json").read_text())["url"]
+                    base = json.loads((Path(env["CODEX_SWITCHER_DATA"]) / "app-instance.json").read_text())["url"]
                     if get("/api/health").get("desktop_launcher"):
                         return
                 except OSError:
@@ -135,6 +166,11 @@ def main():
                 "tdSearch", "tdFeed", "tdMode", "tdSend", "tdLatest", "tdControls", "tdBack", "tdHistory"))
             assert 'id="tdModeSeg"' not in dashboard
             result["task_board"] = True
+            assert all(f'id="{item}"' in dashboard for item in ("tdBatch", "tdBulkResume", "tdBulkPause", "tdBulkDetach"))
+            assert 'value="manage">只加入管理' in dashboard
+            assert 'mode.id = "tdRunMode"' in dashboard
+            assert "idle" in get("/api/goals")["resume_queue"]["display_counts"]
+            result["conversation_manager"] = True
             assert 'id="poolFilters"' in dashboard and 'id="poolSort"' in dashboard
             assert dashboard.index('id="accounts"') < dashboard.index('id="resumeQueue"')
             assert 'id="remoteBtn"' in dashboard and 'id="remoteDialog"' in dashboard
@@ -179,6 +215,24 @@ def main():
             assert proc.returncode == 0
             assert not (folder / "data/app-instance.json").exists()
             result["clean_exit"] = True
+            if args.headless:
+                manual, queued = recovery_fixture(folder, env)
+                for _ in range(2):
+                    # Relaunch with the same isolated profile. No account,
+                    # startup recovery, auto-switch, or real desktop dispatch.
+                    child = subprocess.Popen(command, env=env, creationflags=flags)
+                    processes.append(child)
+                    wait_ready([child])
+                    assert get("/api/health")["service_pid"] == child.pid
+                    status = get("/api/goals")
+                    board = status["resume_queue"]
+                    assert board["switch_preview"][manual] == {"eligible": True, "reason": "usage_limited"}
+                    assert board["switch_preview"][queued] == {"eligible": False, "reason": "paused_by_user"}
+                    assert board["display_counts"]["waiting"] == 1 and len(board["control_history"]) == 1
+                    assert not status["pending_resume"] and not status["last_resume"]
+                    subprocess.run([str(binary), "--exit"], env=env, timeout=20, check=True, creationflags=flags)
+                    assert child.wait(15) == 0
+                result["manual_turn_after_pause"] = True
         finally:
             blocker.close()
             for proc in processes:

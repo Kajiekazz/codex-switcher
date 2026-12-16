@@ -119,7 +119,7 @@ class TaskWorkspace:
     def _require(self, tid, *, write=False):
         if not isinstance(tid, str) or not tid or len(tid) > 128:
             raise TaskError("thread_required", "请选择一个会话。")
-        if tid not in self.service._registered_ids() and tid not in self.service._managed_ids():
+        if tid not in self.service._visible_ids():
             raise TaskError("not_managed", "会话已移出任务，请刷新列表。")
         if write:
             if not self.service.enabled():
@@ -384,10 +384,10 @@ class TaskWorkspace:
 
     def registration_control(self, tid, action, turn_id):
         service = self.service
-        if tid in service._managed_ids() or tid not in service._registered_ids():
+        if tid in service._managed_ids() or tid not in service._visible_ids():
             raise TaskError("registration_changed", "任务状态已变，请刷新后再操作。")
         if action == "unregister":
-            return service.set_auto_resume_thread(tid, False)
+            return service.manage({"action": "detach", "thread_ids": [tid]})
         if action not in ("pause", "unpause", "stop"):
             raise TaskError("invalid_action", "无效的任务操作。")
         state = self._current(tid)
@@ -407,6 +407,9 @@ class TaskWorkspace:
                 result = service._desktop_control.interrupt(tid, turn_id)
                 if not result.get("stopped") or result.get("turn_id") != turn_id:
                     raise DesktopIpcError("unconfirmed")
+                with service._lock:
+                    service._pauses[tid].update(stopped_turn_id=turn_id, after_turn=False)
+                    service._save_pauses()
             except DesktopIpcError as exc:
                 raise TaskError("stop_unconfirmed", "已暂停自动恢复，未确认本轮停止。请在 Codex 中核对。") from exc
         return {"ok": True, "state": action}
@@ -540,7 +543,7 @@ class TaskWorkspace:
         pending_fn = getattr(self.service, "_pending_by_thread", None)
         pending_row = (pending_fn() or {}).get(tid) or {} if callable(pending_fn) else {}
         if str(pending_row.get("queued_id") or "") == qid:
-            outcome = self.service.cancel_queued([tid])
+            outcome = self.service.cancel_queued([tid], expected_requests={tid: {"queued_id": qid}})
             first = (outcome.get("results") or [{}])[0]
             if first.get("state") != "cancelled":
                 raise TaskError("already_removed", "消息已不在队列，请核对本轮进展。")
@@ -582,6 +585,8 @@ class TaskWorkspace:
             raise TaskError("confirmation_required", "请确认本次操作。")
         tid = data.get("thread_id")
         with self.service._control_lock:
+            if action == "manage":
+                return self.service.manage(data)
             self._require(tid, write=True)
             if action == "registration":
                 return self.registration_control(tid, data.get("action"), data.get("turn_id"))

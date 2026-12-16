@@ -155,6 +155,43 @@ def _classify(result, goal, current, pause, dispatching):
     return "attention", "unconfirmed", "未确认启动"
 
 
+def _management(row, current, registered, members, modes, auto_enabled, capacity, eligible):
+    """Decorate a receipt or observed chat without claiming ownership of a desktop turn."""
+    tid = row["thread_id"]
+    member = members.get(tid, {})
+    row["mode"] = modes.get(tid) or registered.get(tid) or ("once" if row["continue_once"] else "continuous")
+    row["managed"] = tid in members or tid in registered or row["group"] != "recent" or row["paused"]
+    row["auto_enabled"] = tid in registered
+    row["origin"] = ("codex" if row.get("registration_only") or (
+        current.get("state") == "running" and row["state"] not in {"running", "finishing", "pause_failed"})
+                     else "switcher")
+    failure = current.get("turn_id") or current.get("at")
+    retry = capacity.get(tid) or {}
+    # Interpret only the matching retry. A replacement turn can arrive between
+    # the execution snapshot and the recovery monitor's next tick.
+    if (not row["paused"] and not row.get("archived") and not current.get("archived")
+            and current.get("state") in {"interrupted", "ended"}
+            and row["group"] not in {"running", "waiting"}
+            and row["state"] not in {"archived", "cancelled"}
+            and row.get("goal_status") not in {"complete", "budget_limited"}
+            and not (row.get("result") or {}).get("pending")):
+        if (current.get("capacity_limited") and not current.get("usage_limited") and failure
+                and member.get("skip_failure") == failure):
+            row.update(group="idle", state="retry_cancelled", label="空闲", can_resume=True,
+                       can_retry=False, can_pause=False, error=None)
+        elif auto_enabled and tid in registered:
+            if (current.get("usage_limited") and row.get("goal_status") != "blocked"
+                    and (eligible is None or eligible.get(tid) == "usage_limited")):
+                row.update(group="waiting", state="waiting_quota", label="等待额度恢复")
+            elif (current.get("capacity_limited") and not current.get("usage_limited")
+                  and retry.get("state") == "waiting_retry"
+                  and not retry.get("job_id") and failure and retry.get("failure", failure) == failure):
+                row.update(group="waiting", state="capacity_retry", label="模型繁忙",
+                           retry_at=retry.get("after"), retry_failure=failure)
+            if row["group"] == "waiting":
+                row.update(can_pause=not row.get("registration_only"), can_retry=False, can_resume=False)
+
+
 def _present(row, current):
     """Keep execution, transport, and registration separate when choosing controls."""
     state = row.get("state")
@@ -168,24 +205,47 @@ def _present(row, current):
     # Keep a pause preference while reporting what is actually running.
     paused_turn = pause.get("stopped_turn_id") or pause.get("turn_id")
     if row.get("registration_only"):
-        group = "paused" if row["paused"] else "registered"
-        label = "已暂停" if row["paused"] else "仅自动恢复"
-        reason = ("已归档，无法自动恢复" if archived else "恢复登记后生效" if row["paused"] else
-                  "Codex 正在运行，未追加消息" if live else "中断后按原模式恢复")
-        actions.append("unregister")
-        if not archived:
-            actions.append("enable_registration" if row["paused"] else "pause_registration")
-        row["can_interrupt"] = bool(live and current.get("turn_id") and not archived)
-        if row["can_interrupt"]:
-            actions.append("stop_registration")
+        if archived:
+            group, label, reason = "attention", "已归档", "请先在 Codex 中取消归档"
+        elif live and not (paused_turn and pause.get("stopped_turn_id") == current.get("turn_id")):
+            group, label = "running", "运行中"
+            reason = "自动恢复已暂停，本轮仍在运行" if row["paused"] else "本轮由 Codex 发起"
+            row["can_interrupt"] = bool(current.get("turn_id"))
+            if row["can_interrupt"]:
+                actions.append("stop_registration")
+        elif row["paused"]:
+            group, label, reason = "paused", "已暂停", "暂停期间不会自动恢复"
+            actions.append("resume")
+        elif state in {"waiting_quota", "capacity_retry"}:
+            actions.extend(["retry"] if state == "waiting_quota" else ["cancel_retry", "model"])
+            reason = "有可用额度时自动重试" if state == "waiting_quota" else "可更换下一轮模型"
+        elif state == "retry_cancelled":
+            reason = "已取消本次模型重试"
+            actions.append("resume")
+        elif row.get("queue_count"):
+            group, label, reason = "waiting", "等待执行", "已有消息排队，请勿重复发送"
+        elif row["goal_status"] in {"blocked", "budget_limited"}:
+            group, label = "attention", "目标受阻" if row["goal_status"] == "blocked" else "预算已用尽"
+            reason = "请先在 Codex 中处理目标限制"
+            actions.append("check")
+        else:
+            group, label = "idle", "空闲"
+            if current.get("usage_limited"):
+                reason = "上轮额度耗尽，当前没有自动重试"
+            elif current.get("capacity_limited"):
+                reason = "上轮模型繁忙，当前没有自动重试"
+            if row["goal_status"] == "complete":
+                label = "目标已完成"
+            actions.append("again" if row["goal_status"] == "complete" else "resume")
+        if not archived and row["paused"]:
+            actions.append("enable_registration")
     else:
         if state == "paused":
             group, label = "paused", "已暂停"
             if live and pause.get("stopped_turn_id") != current.get("turn_id"):
                 reason = "Codex 正在运行另一个回合，已暂停的任务不会接管它"
                 row["can_pause"] = False
-                if paused_turn and paused_turn != current.get("turn_id"):
-                    group, label = "running", "运行中"
+                group, label = "running", "运行中"
         elif state == "finishing":
             reason = "当前回合会继续，之后不再自动续跑"
         elif state == "pause_failed":
@@ -198,6 +258,8 @@ def _present(row, current):
                           "当前回合正在运行，历史投递见记录")
             if row["paused"]:
                 reason = "后续续跑已暂停，当前回合仍在运行"
+        elif state == "retry_cancelled":
+            reason = "已取消本次模型重试"
         elif state == "waiting_quota":
             reason = "有可用额度时将自动重试"
         elif state == "capacity_retry":
@@ -222,17 +284,18 @@ def _present(row, current):
             reason = "请先查看对话，避免重复发送"
         # A new manual turn must never inherit earlier task controls.
         if live and state not in {"running", "finishing", "pause_failed"}:
-            row.update(can_interrupt=False, can_remove=False)
+            row.update(can_interrupt=False, can_remove=False, can_pause=False, can_resume=False, can_retry=False)
+        if live and row["continue_once"] and state == "running" and not pause.get("error"):
+            row["can_pause"] = False
+        if group == "recent" and row.get("managed") and state in {"completed", "cancelled"}:
+            group = "idle"
         if row["can_cancel"]:
             actions.append("cancel")
         if state in {"waiting_quota", "capacity_retry"} and not live:
-            actions.append("wait" if state == "waiting_quota" else "cancel_retry")
-            if state == "waiting_quota":
-                actions.append("retry")
-            else:
-                actions.append("model")
+            actions.extend(["retry"] if state == "waiting_quota" else ["cancel_retry", "model"])
         if row["can_resume"] and not archived:
-            actions.append("again" if state == "completed" or row["goal_status"] == "complete" else "resume")
+            ended = row["goal_status"] == "complete" or (state == "completed" and group == "recent")
+            actions.append("again" if ended else "resume")
         if row["can_retry"]:
             actions.append("retry")
         if row["can_pause"] and not archived:
@@ -244,17 +307,22 @@ def _present(row, current):
             actions.append("stop")
         if group == "attention" or state == "running_unattributed":
             actions.append("check")
-        if row["can_remove"]:
+        if row["can_remove"] and not archived and (live or row["can_cancel"] or row.get("queue_count")
+                or row.get("goal_status") == "active" or group in {"waiting", "attention"}):
             actions.append("remove")
+    if "resume" in actions and row["mode"] == "continuous" and group == "idle":
+        actions.append("again")
+    actions.append("detach")
     row["display"] = {"group": group, "label": label, "reason": reason}
     row["actions"] = actions
 
 
 def build_queue(*, history, latest, pending, job, goals, items, execution, pauses,
                 registered=None, watching=None, capacity=None, auto_enabled=False,
-                queue_counts=None):
+                queue_counts=None, members=None, modes=None, eligible=None):
     # Registration is an opt-in, never a fabricated dispatch or receipt.
     registered = registered or {}
+    members, modes, capacity = members or {}, modes or {}, capacity or {}
     watching = watching or {}
     attempts = {}
     for entry in history:  # newest first
@@ -290,7 +358,7 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
         # A paused task must outlive the bounded request log.
         if pause.get("managed") and not pause.get("removed_job_id") and tid not in watching:
             attempts.setdefault(tid, [])
-    labels = thread_labels([tid for tid in dict.fromkeys([*attempts, *registered]) if tid not in items])
+    labels = thread_labels([tid for tid in dict.fromkeys([*attempts, *registered, *members]) if tid not in items])
     goal_index = {row["thread_id"]: row for row in goals}
     rows = []
     for tid, records in attempts.items():
@@ -313,21 +381,10 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
             group, state, label = _classify(result, goal, current, pause, tid in outstanding)
         if tid in outstanding and not pause and job.get("initialization_retry_at"):
             group, state, label = "waiting", "reconnecting", "连接 Codex 失败 · 等待重试"
-        retry = (capacity or {}).get(tid) or {}
-        if (not pause and tid in registered and auto_enabled and not result.get("pending")
-                and group not in {"running", "waiting"} and state not in {"archived", "cancelled", "completed"}
-                and (not current.get("turn_id") or not (result.get("execution") or {}).get("turn_id")
-                     or current.get("turn_id") == result["execution"]["turn_id"])):
-            if (retry.get("state") == "waiting_retry" and not retry.get("job_id")
-                    and current.get("capacity_limited") and current.get("state") in {"interrupted", "ended"}):
-                group, state, label = "waiting", "capacity_retry", "模型繁忙，等待重试"
-            elif (current.get("usage_limited") and current.get("state") in {"interrupted", "ended"}
-                  and (goal or {}).get("status") not in {"complete", "blocked", "budget_limited"}):
-                group, state, label = "waiting", "waiting_quota", "等待额度恢复"
         receipt = result.get("execution") or {}
         startup = str(result.get("started_via") or "").startswith("startup")
-        capacity = result.get("started_via") == "capacity_recovery"
-        automatic = startup or capacity or str(result.get("started_via") or "").startswith(("switch", "quota_recovery:"))
+        capacity_job = result.get("started_via") == "capacity_recovery"
+        automatic = startup or capacity_job or str(result.get("started_via") or "").startswith(("switch", "quota_recovery:"))
         recovered_quota = str(result.get("started_via") or "").startswith("quota_recovery:")
         rows.append({
             "thread_id": tid, "title": info.get("title") or (goal or {}).get("thread_name")
@@ -335,7 +392,7 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
             "cwd": info.get("cwd") or (goal or {}).get("cwd"), "project_name": info.get("project_name"),
             "group": group, "state": state, "label": label,
             "source": "automatic" if automatic else "manual", "continue_once": result.get("continue_once", True),
-            "source_label": "模型繁忙重试" if capacity else "开机自动恢复" if startup else "额度恢复续跑" if recovered_quota else "切号自动恢复" if automatic else "手动续跑",
+            "source_label": "模型繁忙重试" if capacity_job else "开机自动恢复" if startup else "额度恢复续跑" if recovered_quota else "切号自动恢复" if automatic else "手动续跑",
             "requested_at": result.get("queued_at") or result.get("requested_at"),
             "started_at": receipt.get("started_at"), "finished_at": receipt.get("completed_at"),
             "activity_at": current.get("at") or receipt.get("completed_at") or receipt.get("started_at")
@@ -345,7 +402,7 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
             "needs_manual_stop": bool(pause and state in {"running", "stop_unconfirmed"}),
             "can_interrupt": bool(current.get("state") == "running" and current.get("turn_id")
                                   and state in {"running", "finishing", "pause_failed"}),
-            "retry_at": retry.get("after") if state == "capacity_retry" else None,
+            "retry_at": None,
             "can_cancel": bool(not pause and ((result.get("owned_queue") and result.get("pending")) or tid in outstanding)),
             "can_pause": bool((not pause and (group in {"waiting", "running"} or (goal or {}).get("status") == "active")) or ((pause or {}).get("error") and not resolved)),
             "can_retry": bool(group == "attention" and not result.get("pending") and current.get("state") != "running"
@@ -356,6 +413,8 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
             "error": None if resolved else (pause or {}).get("error") or result.get("error") or receipt.get("error_code"),
             "attempts": records[:10], "result": result,
         })
+    for row in rows:
+        _management(row, execution.get(row["thread_id"]) or {}, registered, members, modes, auto_enabled, capacity, eligible)
     rows.sort(key=lambda row: _time(row.get("requested_at")), reverse=True)
     counts = {key: sum(row["group"] == key for row in rows) for key in ("waiting", "running", "attention", "recent")}
     # Keep legacy receipt fields for older clients. The display category is
@@ -366,7 +425,8 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
     recent = [row for row in rows if row["display"]["group"] == "recent"][:20]
     listed = {row["thread_id"] for row in active + recent}
     registrations = []
-    for tid, mode in registered.items():
+    for tid in dict.fromkeys([*registered, *members]):
+        mode = modes.get(tid) or registered.get(tid) or "once"
         if tid in listed or (pauses.get(tid) or {}).get("removed_job_id"):
             continue
         goal = goal_index.get(tid) or {}
@@ -377,6 +437,7 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
             "cwd": info.get("cwd") or goal.get("cwd"), "project_name": info.get("project_name"),
             "goal_status": goal.get("status"), "objective": goal.get("objective"),
             "continue_once": mode == "once", "registration_only": True,
+            "group": "idle", "state": "observing", "label": "空闲", "pause": pauses.get(tid),
             "different_turn": bool(mode == "once" and tid in watching and current.get("turn_id")
                                    and current["turn_id"] != watching[tid]),
             "archived": bool(current.get("archived") or info.get("archived") or goal.get("archived")),
@@ -384,8 +445,10 @@ def build_queue(*, history, latest, pending, job, goals, items, execution, pause
             "activity_at": current.get("at"),
         })
     for row in registrations:
-        _present(row, execution.get(row["thread_id"]) or {})
-    display_counts = {key: 0 for key in ("running", "waiting", "attention", "paused", "registered", "recent")}
+        current = execution.get(row["thread_id"]) or {}
+        _management(row, current, registered, members, modes, auto_enabled, capacity, eligible)
+        _present(row, current)
+    display_counts = {key: 0 for key in ("running", "waiting", "attention", "paused", "idle", "recent")}
     for row in active + recent + registrations:
         display_counts[row["display"]["group"]] += 1
     return {"items": active + recent, "registrations": registrations, "counts": counts,

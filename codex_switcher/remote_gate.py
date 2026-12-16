@@ -37,7 +37,7 @@ POST_ROUTES = frozenset({
     "/api/accounts/trash/restore", "/api/accounts/trash/purge",
     "/api/goals/resume", "/api/goals/register", "/api/goals/pause", "/api/goals/interrupt",
     "/api/goals/remove", "/api/goals/cancel-queued", "/api/goals/cancel", "/api/goals/auto-resume",
-    "/api/goals/create", "/api/tasks/registration", "/api/tasks/message", "/api/tasks/withdraw",
+    "/api/goals/create", "/api/tasks/manage", "/api/tasks/registration", "/api/tasks/message", "/api/tasks/withdraw",
     "/api/tasks/goal", "/api/tasks/nudge", "/api/tasks/model",
 })
 REMOTE_SETTINGS = frozenset({

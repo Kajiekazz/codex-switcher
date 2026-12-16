@@ -120,8 +120,20 @@ test('marking an automatic target does not enable the global switch', async () =
   await h.ui.toggleAutoResume('target', true);
   assert.equal(h.ui.state().autoResume.enabled, false);
   assert.equal(h.ui.autoResumeControl('target').label, '自动恢复已全局暂停');
-  assert.match(h.$('#goalMsg').textContent, /总开关目前暂停/);
+  assert.match(h.$('#goalMsg').textContent, /先开启自动恢复总开关/);
   assert.equal(h.calls.some(call => call.url === '/api/settings'), false);
+});
+
+test('a saved preference must not claim recovery is active while a previous pause still applies', async () => {
+  const h = harness({autoResume:{enabled:true,threadIds:[]}});
+  h.respond((url, body) => body ? {thread_ids:['target']} : {
+    session_api_version:6, enabled:true, auto_resume:{enabled:true,thread_ids:['target']},
+    resume_queue:{items:[{thread_id:'target',state:'paused',group:'recent',paused:true,actions:['follow_turn'],
+      recovery:{enabled:true,effective:false}}]}});
+  await h.ui.toggleAutoResume('target',true);
+  assert.match(h.$('#goalMsg').textContent,/旧暂停.*恢复自动续跑/);
+  assert.doesNotMatch(h.$('#goalMsg').textContent,/已开启此会话/);
+  assert.deepEqual(h.calls.filter(c=>c.body).map(c=>c.url),['/api/goals/auto-resume']);
 });
 
 test('the master switch is an explicit hot-applied pause/resume control', async () => {
@@ -518,6 +530,13 @@ test('bulk mode selection controls all explicitly selected sessions', async () =
   }
 });
 
+test('withdrawal binds to the specific queue row or submission job', async () => {
+  const h = harness({job:{state:'running',id:'new-job',thread_ids:['sending']},
+    pendingResume:{waiting:{owned_queue:true, pending:true, queued_id:'msg-A'}}});
+  await h.ui.cancelGoalResume(['waiting','sending']);
+  assert.deepEqual(h.calls[0].body.expected_requests,{waiting:{queued_id:'msg-A'},sending:{job_id:'new-job'}});
+});
+
 test('queue cancellation remains available after the dispatch job has finished', async () => {
   const h = harness({ running: false, lastResume: { pending: { owned_queue: true, pending: true } } });
   h.ui.renderGoals();
@@ -624,7 +643,7 @@ test('the task board stays independent of the picker and deduplicates pinned cha
   h.$('#goalPicker').open = false;
   h.ui.renderGoals();
   assert.equal(h.$('#goalList').children.length, 0);
-  assert.match(h.$('#resumeQueueList').textContent, /暂无续跑任务/);
+  assert.match(h.$('#resumeQueueList').textContent, /还没有管理的会话/);
   assert.deepEqual(Array.from(h.ui.pickerSections(), section => Array.from(section.items, item => item.thread_id)), [['pinned'], ['next']]);
   h.ui.select(['pinned']);
   h.ui.closeGoalPicker();

@@ -825,6 +825,28 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(body["error"], expected)
 
+    def test_manager_and_mixed_dispatch_use_the_dashboard_contract(self):
+        payload = {"thread_ids": ["a", "b"], "action": "add", "confirm": True}
+        with mock.patch.object(self.goal_resume, "manage", return_value={"ok": True}) as manage:
+            self.assertEqual(self.request("POST", "/api/tasks/manage", payload)[0], 403)
+            status, _, body = self.request("POST", "/api/tasks/manage", payload,
+                headers={"Origin": self.base, "X-Switcher-Task": "dashboard"})
+            self.assertEqual(status, 200, body)
+            manage.assert_called_once_with(payload)
+        modes = {"a": "once", "b": "continuous"}
+        with mock.patch.object(self.goal_resume, "start", return_value={"id": "fixture"}) as start:
+            status, _, body = self.request("POST", "/api/goals/resume", {
+                "thread_ids": ["a", "b"], "confirm": True, "dry_run": False,
+                "continuation_modes": modes, "preserve_preferences": True})
+            self.assertEqual(status, 200, body)
+            self.assertEqual(start.call_args.kwargs["continuation_modes"], modes)
+            self.assertTrue(start.call_args.kwargs["preserve_preferences"])
+        for invalid in ({"c": "once"}, {"a": []}, {"a": "unknown"}):
+            status, _, body = self.request("POST", "/api/goals/resume",
+                {"thread_ids": ["a"], "continuation_modes": invalid})
+            self.assertEqual(body["error"], "invalid_options")
+            self.assertEqual(status, 400)
+
     def test_task_history_cursor_and_pause_validate_the_selected_chat(self):
         with mock.patch.object(self.goal_resume.workspace, "detail", return_value={"messages": []}) as detail:
             status, _, body = self.request("GET", "/api/tasks/detail?thread_id=chat&before=abcd.1234",

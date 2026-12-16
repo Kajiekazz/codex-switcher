@@ -93,6 +93,8 @@ class ExecutionPerformanceTests(unittest.TestCase):
         self.assertEqual((ended["state"], ended["turn_id"], ended["at"]),
                          ("ended", "turn-1", "2026-11-15T12:01:00Z"))
         self.assertTrue(ended["capacity_limited"] and ended["usage_limited"])
+        self.assertEqual(ended["trigger"], "composer")
+        self.assertNotEqual(ended["turn_started_at"], ended["at"])
         self.append(event("task_started", "turn-2", stamp="2026-11-15T12:02:00Z",
                           turn_attribution={"turn_trigger": "goal"}))
         running = self.state()
@@ -100,6 +102,42 @@ class ExecutionPerformanceTests(unittest.TestCase):
         self.assertFalse(running["capacity_limited"] or running["usage_limited"])
         self.append(event("turn_aborted", "turn-2"))
         self.assertEqual(self.state()["state"], "interrupted")
+
+    def test_terminal_provenance_requires_a_matching_start_on_cold_and_incremental_reads(self):
+        first = event("task_started", "a", stamp="2026-12-16T12:57:17Z",
+                      turn_attribution={"turn_trigger": "composer"})
+        self.path.write_bytes(first + output(2500) + event("task_complete", "a", stamp="2026-12-16T13:26:35Z",
+                              error={"message": "usage limit exceeded"}))
+        state = self.state()
+        self.assertEqual((state["trigger"], state["turn_started_at"]), ("composer", "2026-12-16T12:57:17Z"))
+        self.assertTrue(state["usage_limited"])
+        self.append(event("task_complete", "other"))
+        self.assertIsNone(self.state()["trigger"])
+        self.assertIsNone(self.state()["turn_started_at"])
+
+    def test_cold_interrupted_long_turn_finds_its_start_once_without_loading_tool_output(self):
+        self.path.write_bytes(event("task_started", "manual", turn_attribution={"turn_trigger": "composer"})
+                              + output(execution.MAX_TAIL_BYTES + 4096)
+                              + event("task_complete", "manual", stamp="2026-11-15T12:01:00Z",
+                                      error={"codex_error_info": "usage_limit_reached"}))
+        with mock.patch.object(execution, "_event", wraps=execution._event) as parse:
+            state = self.state()
+            self.assertTrue(state["usage_limited"])
+            self.assertEqual((state["trigger"], state["turn_started_at"]), ("composer", "2026-11-15T12:00:00Z"))
+            self.assertEqual(self.state(), state)
+            self.assertEqual(parse.call_count, 2)
+
+    def test_large_append_keeps_cached_start_only_for_the_same_turn(self):
+        self.path.write_bytes(event("task_started", "full", turn_attribution={"turn_trigger": "composer"}))
+        start = self.state()
+        self.append(output() * 2300 + event("task_complete", "full", stamp="2026-11-15T12:01:00Z",
+                                            error={"codex_error_info": "usage_limit_reached"}))
+        ended = self.state()
+        self.assertTrue(ended["usage_limited"])
+        self.assertEqual((ended["trigger"], ended["turn_started_at"]), ("composer", start["at"]))
+        self.append(output() * 2300 + event("task_complete", "different"))
+        self.assertIsNone(self.state()["turn_started_at"])
+        self.assertIsNone(self.state()["trigger"])
 
     def test_partial_lines_are_retried_and_complete_json_without_newline_remains_visible(self):
         self.path.write_bytes(event("task_started"))

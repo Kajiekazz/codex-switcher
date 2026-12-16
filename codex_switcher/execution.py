@@ -84,6 +84,7 @@ def _turn_state(record, payload):
         "state": "running" if kind == "task_started" else "interrupted" if kind == "turn_aborted" else "ended",
         "turn_id": payload.get("turn_id"), "at": record.get("timestamp"),
         "trigger": attribution.get("turn_trigger") if isinstance(attribution, dict) else None,
+        "turn_started_at": record.get("timestamp") if kind == "task_started" else None,
         "evidence": "rollout",
     }
 
@@ -130,15 +131,21 @@ def reverse_lines(stream, size, *, limit=None, max_line=2 * 1024 * 1024):
         yield size, b"".join(reversed(pieces))
 
 
-def _tail_state(stream, size: int) -> dict:
+def _tail_state(stream, size: int, previous: dict | None = None) -> dict:
     state = {"state": "unknown"}
     usage_limited = capacity_limited = False
     for distance, line in reverse_lines(stream, size):
-        # A terminal event is decisive. Look back for separate errors at most
-        # one normal tail window. Without a lifecycle marker keep looking for
-        # the start of the *current* turn, even after a cold restart.
+        # Look back for separate errors at most one normal tail window.
+        # On a cold start a quota/capacity failure may need the matching
+        # start beyond that window. Only look for lifecycle markers then.
         if state["state"] != "unknown" and distance >= MAX_TAIL_BYTES:
-            break
+            if (previous and state.get("turn_id") and state["turn_id"] == previous.get("turn_id")
+                    and previous.get("turn_started_at")):
+                state["trigger"] = previous.get("trigger") or state.get("trigger")
+                state["turn_started_at"] = previous["turn_started_at"]
+                break
+            if not state.get("turn_id") or not (usage_limited or capacity_limited):
+                break
         if line is None:
             break
         if b'"event_msg"' not in line:
@@ -152,7 +159,7 @@ def _tail_state(stream, size: int) -> dict:
             continue
         record, payload = event
         kind = payload.get("type")
-        if kind == "error":
+        if kind == "error" and (state["state"] == "unknown" or distance < MAX_TAIL_BYTES):
             usage_limited = usage_limited or _usage_limit_error(payload)
             capacity_limited = capacity_limited or is_capacity_error(payload)
         if kind not in {"task_started", "task_complete", "task_completed", "turn_aborted"}:
@@ -165,6 +172,12 @@ def _tail_state(stream, size: int) -> dict:
         if state["state"] == "unknown":
             state = _turn_state(record, payload)
         if kind == "task_started":
+            # Terminal rows usually omit turn_attribution. Keep the origin only
+            # when the start record belongs to this exact turn.
+            if state.get("turn_id") and state["turn_id"] == payload.get("turn_id"):
+                start = _turn_state(record, payload)
+                state["trigger"] = start["trigger"]
+                state["turn_started_at"] = start["at"]
             break
     return {**state, "usage_limited": usage_limited, "capacity_limited": capacity_limited}
 
@@ -188,7 +201,12 @@ def _appended_state(stream, offset: int, size: int, previous: dict) -> dict | No
         elif kind in {"task_started", "task_complete", "task_completed", "turn_aborted"}:
             usage = kind != "task_started" and (state["usage_limited"] or _usage_limit_error(payload.get("error")))
             capacity = kind != "task_started" and (state["capacity_limited"] or is_capacity_error(payload.get("error")))
+            previous_turn = state
             state = {**_turn_state(record, payload), "usage_limited": usage, "capacity_limited": capacity}
+            if (kind != "task_started" and state.get("turn_id")
+                    and state["turn_id"] == previous_turn.get("turn_id")):
+                state["trigger"] = previous_turn.get("trigger") or state.get("trigger")
+                state["turn_started_at"] = previous_turn.get("turn_started_at")
     return state
 
 
@@ -205,12 +223,13 @@ def _rollout_state(path: Path) -> dict:
                 signature = _signature(os.fstat(stream.fileno()))
                 size = signature[1]
                 state = None
-                if (cached and cached.complete_line and signature[2:] == cached.signature[2:]
-                        and 0 < size - cached.signature[1] <= MAX_TAIL_BYTES
-                        and _boundary(stream, cached.signature[1])[0] == cached.fingerprint):
+                append_only = (cached and cached.complete_line and signature[2:] == cached.signature[2:]
+                               and size > cached.signature[1]
+                               and _boundary(stream, cached.signature[1])[0] == cached.fingerprint)
+                if append_only and size - cached.signature[1] <= MAX_TAIL_BYTES:
                     state = _appended_state(stream, cached.signature[1], size, cached.state)
                 if state is None:
-                    state = _tail_state(stream, size)
+                    state = _tail_state(stream, size, cached.state if append_only else None)
                 fingerprint, complete = _boundary(stream, size)
                 # A concurrent write will be reconsidered on the next poll.
                 # Do not attach a mixed read to a newer file signature.
