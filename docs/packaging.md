@@ -44,4 +44,6 @@ x64 使用 `windows-2025`，ARM64 使用 `windows-11-arm`，各自安装原生 P
 
 ARM64 包的应用、Python 和驱动为原生 ARM64。实际下载的浏览器由 Playwright 版本决定，Windows 上可能通过系统的 x64 兼容支持运行。Windows 10 的源码基础服务与安装版自动登录组件要求不同，浏览器系统要求以当前 Playwright 支持范围为准。
 
-发布时同步修改 `codex_switcher/__init__.py` 和 `extension/manifest.json` 的版本，再创建对应的 `v<版本>` 标签。主分支构建只产生 Artifact，不自动创建版本标签。标签构建成功后，已有 Release 只更新附件并保留其发布状态；尚无 Release 时自动创建并发布。因此，预先建立的草稿需在核对文案和附件后手动发布。
+发布时同步修改 `codex_switcher/__init__.py` 和 `extension/manifest.json` 的版本，在 [更新日志](../CHANGELOG.md) 中添加形如 `## 0.7.8 — 2026-12-16` 的版本标题和说明，更新 README 下载链接，再创建对应的 `v<版本>` 标签。
+
+主分支构建只生成构建产物。标签构建在两个架构都通过验证后核对 SHA-256，随后上传两个安装包和校验文件。首次发布时，工作流从更新日志读取对应版本的中文说明，找不到时使用 GitHub 自动生成的说明。已有 Release 只更新附件，保留原文和发布状态。预建草稿需手动发布。

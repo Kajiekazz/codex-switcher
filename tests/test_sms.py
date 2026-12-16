@@ -10,8 +10,13 @@ from urllib.parse import parse_qs, urlparse
 
 from codex_switcher import config, settings, sms
 from codex_switcher.login import (
+    LoginError,
+    LoginSession,
+    PlaywrightDriver,
     code_page_uses_whatsapp,
+    is_http_error_page,
     is_phone_prompt,
+    is_phone_suspended,
     is_sms_unavailable,
     mask_phone,
     phone_e164,
@@ -172,6 +177,29 @@ class PhoneHelpersTest(unittest.TestCase):
         )
         self.assertFalse(code_page_uses_whatsapp(""))
 
+    def test_detects_phone_suspended(self):
+        self.assertTrue(is_phone_suspended("此电话号码已关联到一个被暂停使用的账户。"))
+        self.assertTrue(is_phone_suspended("Auth login details\nerror_code: phone_suspended"))
+        self.assertTrue(is_phone_suspended("This phone number is associated with a suspended account."))
+        self.assertFalse(is_phone_suspended("请输入手机号"))
+        self.assertTrue(
+            is_phone_prompt(
+                "https://auth.openai.com/error",
+                "糟糕，出错了！\n此电话号码已关联到一个被暂停使用的账户\nerror_code: phone_suspended",
+            )
+        )
+
+    def test_detects_http_error_page(self):
+        self.assertTrue(
+            is_http_error_page(
+                "该网页无法正常运作\nauth.openai.com 目前无法处理此请求。\nHTTP ERROR 500"
+            )
+        )
+        self.assertTrue(
+            is_http_error_page("This page isn’t working\nHTTP ERROR 502")
+        )
+        self.assertFalse(is_http_error_page("验证你的手机号\n继续"))
+
     def test_phone_e164_and_mask(self):
         self.assertEqual(phone_e164("44 7700-900123"), "+447700900123")
         self.assertEqual(phone_e164(""), "")
@@ -322,6 +350,23 @@ class SmsProviderTest(unittest.TestCase):
             with self.assertRaises(sms.SmsTimeout):
                 sms.wait_for_code("777", timeout=1, poll_interval=1)
 
+    def test_wait_for_code_invokes_on_wait_callback(self):
+        seen = []
+        with mock.patch.dict(
+            os.environ, {"CODEX_SWITCHER_SMS_PROVIDER": "grizzly"}, clear=False
+        ):
+            FakeProviderHandler.state["get_status"] = "STATUS_WAIT_CODE"
+            with self.assertRaises(sms.SmsTimeout):
+                sms.wait_for_code(
+                    "777",
+                    timeout=1,
+                    poll_interval=1,
+                    on_wait=lambda elapsed, total: seen.append((elapsed, total)),
+                )
+        self.assertTrue(seen)
+        self.assertEqual(seen[0][1], 1)
+        self.assertGreaterEqual(seen[0][0], 0.0)
+
     def test_grizzly_wait_honours_stop_event(self):
         with mock.patch.dict(
             os.environ, {"CODEX_SWITCHER_SMS_PROVIDER": "grizzly"}, clear=False
@@ -395,6 +440,81 @@ class SmsProviderTest(unittest.TestCase):
         self.assertTrue(payload["sms_enabled"])
         self.assertEqual(payload["sms_provider"], "grizzly")
         self.assertNotIn("test-key", json.dumps(payload))
+
+
+class PhoneVerificationStopTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.driver = PlaywrightDriver(root / "profile")
+        self.session = LoginSession("sms-stop", "a@example.com", root / "session")
+        self.page = mock.Mock()
+        self.page.is_closed.return_value = False
+        self.page.url = "https://example.test/phone-verification"
+
+    def test_suspended_page_stops_without_retry_or_acquisition(self):
+        with mock.patch.object(self.driver, "_body_text", return_value="HTTP ERROR 500 phone_suspended"), \
+                mock.patch.object(sms, "acquire_number") as acquire:
+            self.assertFalse(self.driver._retry_error_page(self.page))
+            with self.assertRaises(LoginError) as error:
+                self.driver._handle_phone_verification(self.page, self.session)
+            self.assertEqual(error.exception.code, "phone_suspended")
+            self.page.reload.assert_not_called()
+            acquire.assert_not_called()
+
+    def test_suspend_during_wait_interrupts_verification(self):
+        self.session.sms_activation_id = "example"
+        def poll(*args, **kwargs):
+            kwargs["on_wait"](1, 5)
+            self.fail("A suspended verification must stop polling")
+        with mock.patch.object(self.driver, "_body_text", side_effect=["等待验证", "phone_suspended"]), \
+                mock.patch.object(sms, "wait_for_code", side_effect=poll), \
+                mock.patch.object(self.driver, "_fill_phone_code") as submit:
+            with self.assertRaises(LoginError) as error:
+                self.driver._finish_phone_code(self.page, self.session)
+            self.assertEqual(error.exception.code, "phone_suspended")
+            submit.assert_not_called()
+
+    def test_manual_takeover_stops_polling(self):
+        self.session.sms_activation_id = "example"
+        self.session.manual_event.set()
+        with mock.patch.object(sms, "wait_for_code") as poll:
+            with self.assertRaises(LoginError) as error:
+                self.driver._finish_phone_code(self.page, self.session)
+            self.assertEqual(error.exception.code, "sms_manual")
+            poll.assert_not_called()
+
+    def test_transient_error_page_reloads(self):
+        with mock.patch.object(self.driver, "_body_text", return_value="HTTP ERROR 500"), \
+                mock.patch.object(self.driver, "_ensure_visible"):
+            self.assertTrue(self.driver._retry_error_page(self.page))
+            self.page.reload.assert_called_once()
+
+    def test_wait_phone_code_page_aborts_on_http_500_and_waits_past_stale_error(self):
+        page = self.page
+        with mock.patch.object(
+            self.driver,
+            "_body_text",
+            return_value="该网页无法正常运作\nauth.openai.com 目前无法处理此请求。\nHTTP ERROR 500",
+        ), mock.patch.object(self.driver, "_has_visible_phone_code_input", return_value=False):
+            self.assertFalse(self.driver._wait_phone_code_page(page, timeout=5))
+
+        calls = {"n": 0}
+
+        def has_code(_page):
+            calls["n"] += 1
+            return calls["n"] >= 2
+
+        with mock.patch.object(self.driver, "_has_visible_phone_code_input", side_effect=has_code), \
+                mock.patch.object(self.driver, "_body_text", return_value="请稍候"), \
+                mock.patch.object(self.driver, "_code_page_via_whatsapp", return_value=False), \
+                mock.patch.object(self.driver, "_phone_error_text", return_value="该号码无法使用"):
+            self.assertTrue(
+                self.driver._wait_phone_code_page(
+                    page, timeout=5, previous_error="该号码无法使用"
+                )
+            )
 
 
 if __name__ == "__main__":

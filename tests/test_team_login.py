@@ -441,15 +441,73 @@ class _AuthField:
         self.page.filled[self.kind] = value
 
 
+class _MultiOtpBox:
+    def __init__(self, page, index):
+        self.page, self.index = page, index
+
+    def is_visible(self):
+        return self.page.stage == "otp"
+
+    def is_enabled(self):
+        return True
+
+    def wait_for(self, **kwargs):
+        pass
+
+    def get_attribute(self, attr):
+        return "1" if attr == "maxlength" else None
+
+    def fill(self, value):
+        if not self.is_visible():
+            raise AssertionError("attempt to fill an absent otp box")
+        self.page.otp_box_fills.append((self.index, value))
+        self.page.filled.setdefault("otp", "")
+        self.page.filled["otp"] += value
+
+
+class _MultiOtpField:
+    def __init__(self, page):
+        self.page = page
+        self.first = _MultiOtpBox(page, 0)
+
+    def count(self):
+        return self.page.otp_boxes if self.page.stage == "otp" else 0
+
+    def is_visible(self):
+        return bool(self.count())
+
+    def nth(self, index):
+        return _MultiOtpBox(self.page, index)
+
+
 class _AuthPage:
-    def __init__(self, stage, verification_label=None, verification_role="button"):
+    def __init__(self, stage, verification_label=None, verification_role="button",
+                 *, verification_href=None, on_wait=None, email_code_body="检查你的收件箱\n输入验证码",
+                 email_code_url="https://auth.openai.com/email-verification",
+                 password_body="欢迎回来\n输入密码\n继续", otp_body="欢迎回来\n查看你的身份验证器应用\n继续",
+                 on_submit=None, otp_boxes=0):
         self.stage = stage
         self.filled = {}
         self.submitted = []
         self.chosen = []
         self.verification_label = verification_label
         self.verification_role = verification_role
+        self.verification_href = verification_href
+        self.option_visible = True
+        self.option_enabled = True
+        self.option_aria_disabled = "false"
+        self.click_errors = []
         self.password_option_clicks = 0
+        self.email_code_body = email_code_body
+        self.email_code_url = email_code_url
+        self.password_body = password_body
+        self.otp_body = otp_body
+        self.on_submit = on_submit
+        self.otp_boxes = otp_boxes
+        self.otp_box_fills = []
+        self.on_wait = on_wait
+        self.wait_calls = 0
+        self.closed = False
         self.url = "https://auth.openai.com/log-in"
 
     @property
@@ -457,30 +515,53 @@ class _AuthPage:
         if self.stage == "workspace":
             return "https://auth.openai.com/sign-in-with-chatgpt/codex/consent"
         if self.stage == "email_code":
-            return "https://auth.openai.com/email-verification"
+            return self.email_code_url
         return self._url
 
     @url.setter
     def url(self, value):
         self._url = value
 
+    def is_closed(self):
+        return self.closed
+
+    def _choose_password_option(self, **_):
+        if self.click_errors:
+            raise self.click_errors.pop(0)
+        self.password_option_clicks += 1
+        self.stage = "password"
+
     def locator(self, selector):
         if 'type="email"' in selector or 'name="username"' in selector:
             return _AuthField(self, "email")
         if 'type="password"' in selector:
             return _AuthField(self, "password")
+        if '/log-in/password' in selector:
+            page = self
+            option = mock.Mock()
+            option.first = option
+            option.is_visible.side_effect = lambda: bool(
+                page.stage == "email_code" and page.option_visible and page.verification_href
+                and page.verification_href.startswith(("/log-in/password", "https://auth.openai.com/log-in/password"))
+            )
+            option.is_enabled.side_effect = lambda: page.option_enabled
+            option.get_attribute.side_effect = lambda attr: page.option_aria_disabled if attr == "aria-disabled" else None
+            option.click.side_effect = page._choose_password_option
+            return option
+        if self.otp_boxes:
+            return _MultiOtpField(self)
         return _AuthField(self, "otp")
 
     def get_by_role(self, role, *, name):
         option = mock.Mock()
         option.first = option
-        option.is_visible.return_value = bool(self.stage == "email_code" and role == self.verification_role
-                                             and self.verification_label and name.fullmatch(self.verification_label))
-        option.is_enabled.return_value = True
-        def choose_password(**_):
-            self.password_option_clicks += 1
-            self.stage = "password"
-        option.click.side_effect = choose_password
+        option.is_visible.return_value = bool(
+            self.stage == "email_code" and self.option_visible and role == self.verification_role
+            and self.verification_label and name.fullmatch(self.verification_label)
+        )
+        option.is_enabled.return_value = self.option_enabled
+        option.get_attribute.side_effect = lambda attr: self.option_aria_disabled if attr == "aria-disabled" else None
+        option.click.side_effect = self._choose_password_option
         return option
 
     def evaluate(self, script, arg=None):
@@ -490,17 +571,22 @@ class _AuthPage:
             self.chosen.append(arg)
             self.stage = "workspace"
             return True
-        return {"email": "欢迎回来\n电子邮件地址\n继续", "password": "欢迎回来\n输入密码\n继续",
-                "otp": "欢迎回来\n查看你的身份验证器应用\n继续", "chooser": "欢迎回来\n选择账户\na@example.com",
-                "email_code": "检查你的收件箱\n输入验证码", "workspace": "选择工作区"}[self.stage]
+        return {"email": "欢迎回来\n电子邮件地址\n继续", "password": self.password_body,
+                "otp": self.otp_body, "chooser": "欢迎回来\n选择账户\na@example.com",
+                "email_code": self.email_code_body, "workspace": "选择工作区"}[self.stage]
 
     def wait_for_timeout(self, ms):
-        pass
+        self.wait_calls += 1
+        if self.on_wait is not None:
+            self.on_wait(self)
 
     def submit(self):
         self.submitted.append(dict(self.filled))
         self.filled.clear()
-        self.stage = "email_code" if self.stage == "email" and self.verification_label else "workspace"
+        if self.on_submit is not None:
+            return self.on_submit(self)
+        has_verification = bool(self.verification_label or self.verification_href or self.on_wait)
+        self.stage = "email_code" if self.stage == "email" and has_verification else "workspace"
         return True
 
 
@@ -512,16 +598,17 @@ class OAuthPageRoutingTests(unittest.TestCase):
         self.session = LoginSession("page", "a@example.com", Path(self.temp.name),
                                     identity_type="team", login_method="browser", driver="playwright")
 
-    def drive_form(self, stage, *, label=None, role="button", password="fixture-password", handoff=None):
-        page = _AuthPage(stage, label, role)
+    def drive_form(self, stage, *, label=None, role="button", password="fixture-password", handoff=None, page=None, click_continue=None):
+        page = page or _AuthPage(stage, label, role)
         handoff = handoff or mock.Mock(side_effect=AssertionError("unexpected OTP handoff"))
+        click_fn = click_continue or (lambda p: p.submit())
         with mock.patch.object(self.driver, "_goto"), mock.patch.object(self.driver, "_ensure_visible"), \
                 mock.patch.object(self.driver, "_get_chatgpt_email", return_value=None), \
                 mock.patch.object(self.driver, "_retry_error_page", return_value=False), \
                 mock.patch.object(self.driver, "_handle_phone_verification", return_value=False), \
                 mock.patch.object(self.driver, "_click_any_text", return_value=False) as chooser, \
                 mock.patch.object(self.driver, "_wait_manual_signin", handoff), \
-                mock.patch.object(self.driver, "_click_continue", side_effect=lambda p: p.submit()), \
+                mock.patch.object(self.driver, "_click_continue", side_effect=click_fn), \
                 mock.patch("codex_switcher.login.totp_remaining", return_value=30), \
                 mock.patch("codex_switcher.login.totp_code", return_value="123456"):
             self.driver._ensure_target_account(page, self.session.email, password, "fixture-totp",
@@ -534,11 +621,109 @@ class OAuthPageRoutingTests(unittest.TestCase):
         chooser.assert_not_called()
 
     def test_email_verification_switches_to_password_before_asking_for_a_code(self):
-        for label, role in (("使用密码登录", "button"), ("Use password instead", "link")):
+        for label, role in (
+            ("使用密码登录", "button"),
+            ("Use password instead", "link"),
+            ("使用密码继续", "link"),
+            ("Continue with password", "link"),
+        ):
             with self.subTest(label=label, role=role):
                 page, _ = self.drive_form("email", label=label, role=role)
                 self.assertEqual(page.password_option_clicks, 1)
                 self.assertEqual(page.submitted, [{"email": self.session.email}, {"password": "fixture-password"}])
+
+    def test_email_verification_waits_for_delayed_render_before_clicking_password_link(self):
+        polls = {"count": 0}
+        def reveal_link(page):
+            if page.stage == "email_code":
+                polls["count"] += 1
+                if polls["count"] == 3:
+                    page.email_code_url = "https://auth.openai.com/email-verification?auth_page=refreshed"
+                    page.email_code_body = "检查你的收件箱\n使用密码继续"
+                    page.option_visible = True
+        page = _AuthPage("email", "使用密码继续", "link", on_wait=reveal_link,
+                         email_code_body="", email_code_url="https://auth.openai.com/email-verification?auth_page=initial")
+        page.option_visible = False
+        self.drive_form("email", page=page)
+        self.assertGreaterEqual(polls["count"], 3)
+        self.assertEqual(page.password_option_clicks, 1)
+        self.assertEqual(page.submitted, [{"email": self.session.email}, {"password": "fixture-password"}])
+
+    def test_email_verification_waits_for_disabled_password_link_to_become_enabled(self):
+        for attr_mode in ("aria_disabled", "is_enabled"):
+            with self.subTest(attr_mode=attr_mode):
+                polls = {"count": 0}
+                def enable_link(page):
+                    if page.stage == "email_code":
+                        polls["count"] += 1
+                        if polls["count"] == 3:
+                            page.option_aria_disabled = "false"
+                            page.option_enabled = True
+                page = _AuthPage("email", "使用密码继续", "link", on_wait=enable_link)
+                if attr_mode == "aria_disabled":
+                    page.option_aria_disabled = "true"
+                else:
+                    page.option_enabled = False
+                self.drive_form("email", page=page)
+                self.assertGreaterEqual(polls["count"], 3)
+                self.assertEqual(page.password_option_clicks, 1)
+                self.assertEqual(page.submitted, [{"email": self.session.email}, {"password": "fixture-password"}])
+
+    def test_email_verification_retries_after_transient_click_detachment(self):
+        page = _AuthPage("email", "使用密码继续", "link")
+        page.click_errors = [RuntimeError("Element is not attached to the DOM")]
+        self.drive_form("email", page=page)
+        self.assertEqual(page.password_option_clicks, 1)
+        self.assertEqual(page.submitted, [{"email": self.session.email}, {"password": "fixture-password"}])
+
+    def test_email_verification_uses_password_href_fallback_and_ignores_untrusted_or_reset_links(self):
+        page = _AuthPage("email", "パスワードで続行", "link", verification_href="/log-in/password?auth_page=tok")
+        self.drive_form("email", page=page)
+        self.assertEqual(page.password_option_clicks, 1)
+        self.assertEqual(page.submitted, [{"email": self.session.email}, {"password": "fixture-password"}])
+
+        external_page = _AuthPage("email_code", "使用密码继续", "link",
+                                  verification_href="/log-in/password?auth_page=tok",
+                                  email_code_url="https://example.com/email-verification")
+        self.assertEqual(self.driver._try_choose_password_login(external_page), "not_found")
+        self.assertEqual(external_page.password_option_clicks, 0)
+
+        for bad_url, bad_href, label in (
+            ("https://chatgpt.com/email-verification", "/log-in/password?auth_page=tok", "使用密码继续"),
+            ("https://auth.openai.com/email-verification", "/reset-password?auth_page=tok", "忘记了密码？"),
+        ):
+            with self.subTest(bad_url=bad_url, bad_href=bad_href):
+                bad_page = _AuthPage("email_code", label, "link",
+                                     verification_href=bad_href, email_code_url=bad_url)
+                handoff = mock.Mock()
+                self.drive_form("email_code", page=bad_page, handoff=handoff)
+                self.assertEqual(bad_page.password_option_clicks, 0)
+                handoff.assert_called_once()
+
+    def test_email_verification_wait_respects_cancel_and_manual_takeover(self):
+        for mode in ("cancel", "manual"):
+            with self.subTest(mode=mode):
+                session = LoginSession("page", "a@example.com", Path(self.temp.name),
+                                       identity_type="team", login_method="browser", driver="playwright")
+                def trigger(page):
+                    if mode == "cancel":
+                        session.cancel_event.set()
+                    else:
+                        session.manual_event.set()
+                page = _AuthPage("email_code", "使用密码继续", "link", on_wait=trigger)
+                page.option_visible = False
+                handoff = mock.Mock()
+                self.session = session
+                if mode == "cancel":
+                    with self.assertRaises(LoginError) as raised:
+                        self.drive_form("email_code", page=page, handoff=handoff)
+                    self.assertEqual(raised.exception.code, "cancelled")
+                    handoff.assert_not_called()
+                else:
+                    self.drive_form("email_code", page=page, handoff=handoff)
+                    handoff.assert_called_once()
+                    self.assertIn("手动", handoff.call_args.args[-1])
+                self.assertEqual(page.password_option_clicks, 0)
 
     def test_email_verification_handoff_survives_missing_password_or_login_option(self):
         for label, password in (("使用密码登录", ""), ("忘记密码", "fixture-password")):
@@ -555,6 +740,64 @@ class OAuthPageRoutingTests(unittest.TestCase):
                 page, chooser = self.drive_form(stage)
                 self.assertEqual(page.submitted, [{stage: value}])
                 chooser.assert_not_called()
+
+    def test_delayed_password_to_totp_and_delayed_totp_complete_without_manual_handoff(self):
+        waits = {"password": 0, "otp": 0}
+        def on_submit(page):
+            if page.stage == "email":
+                page.stage = "password"
+            return True
+        def on_wait(page):
+            if page.stage == "password" and page.submitted and "password" in page.submitted[-1]:
+                waits["password"] += 1
+                if waits["password"] == 4:
+                    page.stage = "otp"
+            elif page.stage == "otp" and page.submitted and "otp" in page.submitted[-1]:
+                waits["otp"] += 1
+                if waits["otp"] == 4:
+                    page.stage = "workspace"
+        page = _AuthPage("email", on_submit=on_submit, on_wait=on_wait)
+        self.drive_form("email", page=page)
+        self.assertGreaterEqual(waits["password"], 4)
+        self.assertGreaterEqual(waits["otp"], 4)
+        self.assertEqual(page.submitted, [
+            {"email": self.session.email},
+            {"password": "fixture-password"},
+            {"otp": "123456"},
+        ])
+
+    def test_wrong_password_error_hands_off_without_retrying_password(self):
+        def on_submit(page):
+            page.password_body = "输入密码\n电子邮件或密码不正确"
+            return True
+        page = _AuthPage("password", on_submit=on_submit)
+        handoff = mock.Mock()
+        self.drive_form("password", page=page, handoff=handoff)
+        self.assertEqual(page.submitted, [{"password": "fixture-password"}])
+        handoff.assert_called_once()
+        self.assertIn("密码已提交", handoff.call_args.args[-1])
+        self.assertLessEqual(page.wait_calls, 2)
+
+    def test_multibox_totp_fills_each_digit_individually(self):
+        page = _AuthPage("otp", otp_boxes=6)
+        self.drive_form("otp", page=page)
+        self.assertEqual(page.otp_box_fills, [
+            (0, "1"), (1, "2"), (2, "3"), (3, "4"), (4, "5"), (5, "6"),
+        ])
+        self.assertEqual(page.submitted, [{"otp": "123456"}])
+
+    def test_delayed_totp_auto_submit_without_continue_button_waits_for_completion(self):
+        waits = {"otp": 0}
+        def on_wait(page):
+            if page.stage == "otp" and page.filled.get("otp") == "123456":
+                waits["otp"] += 1
+                if waits["otp"] == 4:
+                    page.stage = "workspace"
+        page = _AuthPage("otp", on_wait=on_wait)
+        self.drive_form("otp", page=page, click_continue=lambda p: False)
+        self.assertGreaterEqual(waits["otp"], 4)
+        self.assertEqual(page.submitted, [])
+        self.assertEqual(page.stage, "workspace")
 
     def test_real_account_chooser_still_selects_target_email(self):
         page, chooser = self.drive_form("chooser")

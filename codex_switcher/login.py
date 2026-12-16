@@ -46,9 +46,16 @@ PASSWORD_INPUT_SELECTOR = 'input[type="password"]:visible'
 OTP_INPUT_SELECTOR = ('input[autocomplete="one-time-code"]:visible, input[inputmode="numeric"]:visible, '
                       'input[name="code"]:visible, input[placeholder*="验证码"]:visible')
 PASSWORD_LOGIN_LABEL = re.compile(
-    r"^(?:(?:改用|使用|用)\s*密码\s*(?:登录|登入|继续)?|"
-    r"(?:use|continue with|log in with|sign in with) (?:a |your )?password(?: instead)?)$",
+    r"^(?:(?:改为使用|改用|使用|通过|用)\s*(?:密码|密碼)\s*(?:登录|登入|继续|繼續)?|"
+    r"(?:密码|密碼)\s*(?:登录|登入|继续|繼續)|"
+    r"(?:use|enter|continue with|log in with|sign in with)\s+(?:a\s+|your\s+)?password(?:\s+instead)?)$",
     re.IGNORECASE,
+)
+PASSWORD_LOGIN_LINK_SELECTOR = (
+    'a[href="/log-in/password"], '
+    'a[href^="/log-in/password?"], '
+    'a[href="https://auth.openai.com/log-in/password"], '
+    'a[href^="https://auth.openai.com/log-in/password?"]'
 )
 # The official callback uses a fixed local port. Keep ownership until cleanup,
 # including while the user is entering an OTP or choosing a workspace.
@@ -65,12 +72,49 @@ def _redact_login_output(text):
     return DEVICE_CODE_RE.sub("<device-code>", text)
 
 
+SUBMIT_ERROR_MARKERS = (
+    "incorrect",
+    "wrong email",
+    "wrong password",
+    "invalid code",
+    "code expired",
+    "too many attempts",
+    "密码不正确",
+    "密码错误",
+    "电子邮件或密码不正确",
+    "邮箱或密码不正确",
+    "验证码不正确",
+    "验证码错误",
+    "验证码已过期",
+    "代码不正确",
+    "尝试次数过多",
+)
+
+
 def _email_verification_step(url, normalized_body):
     return (urlparse(url).path.rstrip("/") == "/email-verification"
             or any(label in normalized_body.casefold() for label in (
                 "checkyouremail", "verifyyouremail", "checkyourinbox", "查看你的邮箱", "查看您的邮箱",
                 "检查你的邮箱", "检查你的收件箱"))
             or ("一次性验证码" in normalized_body and "邮箱" in normalized_body))
+
+
+def _is_totp_step(url: str, body: str, normalized_body: str) -> bool:
+    path = urlparse(url).path.rstrip("/").lower()
+    if any(segment in path for segment in ("/mfa", "/two-factor", "/totp", "/authenticator")):
+        return True
+    return (
+        "查看你的身份验证器应用" in normalized_body
+        or "身份验证器" in normalized_body
+        or "验证器应用" in normalized_body
+        or "authenticator" in (body or "").lower()
+    )
+
+
+def _has_submit_error(body: str, normalized_body: str) -> bool:
+    lowered = (body or "").lower()
+    norm_lowered = (normalized_body or "").lower()
+    return any(marker in lowered or marker in norm_lowered for marker in SUBMIT_ERROR_MARKERS)
 
 
 def _login_key(email, identity_type="personal", profile_id=None, workspace_id=None):
@@ -252,6 +296,11 @@ PHONE_ERROR_MARKERS = (
     "this phone number",
     "already in use",
     "too many attempts",
+    "phone_suspended",
+    "phone_banned",
+    "phone_number_banned",
+    "被暂停使用的账户",
+    "suspended account",
     "无法使用该号码",
     "号码无效",
     "尝试次数过多",
@@ -261,6 +310,17 @@ PHONE_ERROR_MARKERS = (
     "验证码不正确",
     "验证码错误",
     "验证码已过期",
+)
+
+PHONE_SUSPENDED_MARKERS = (
+    "phone_suspended",
+    "关联到一个被暂停使用的账户",
+    "被暂停使用的账户",
+    "associated with a suspended account",
+    "linked to a suspended account",
+    "phone number is suspended",
+    "phone_number_banned",
+    "phone_banned",
 )
 
 # OpenAI sometimes refuses to text a (virtual) number and silently falls back
@@ -275,6 +335,28 @@ PHONE_SMS_UNAVAILABLE_MARKERS = (
     "can't send a text message",
     "couldn't send a text message",
 )
+
+HTTP_ERROR_PAGE_MARKERS = (
+    "该网页无法正常运作",
+    "目前无法处理此请求",
+    "http error 500",
+    "http error 502",
+    "http error 503",
+    "http error 504",
+    "this page isn't working",
+    "this page isn’t working",
+    "currently unable to handle this request",
+)
+
+
+def is_phone_suspended(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(marker in lowered for marker in PHONE_SUSPENDED_MARKERS)
+
+
+def is_http_error_page(body: str) -> bool:
+    lowered = (body or "").lower()
+    return any(marker in lowered for marker in HTTP_ERROR_PAGE_MARKERS)
 
 
 def is_sms_unavailable(text: str) -> bool:
@@ -296,6 +378,8 @@ def code_page_uses_whatsapp(body: str) -> bool:
 def is_phone_prompt(url: str, body: str) -> bool:
     """True when the current page is the phone-verification step."""
     if any(marker in (url or "").lower() for marker in PHONE_URL_MARKERS):
+        return True
+    if is_phone_suspended(body):
         return True
     text = (body or "").lower()
     if any(marker in text for marker in PHONE_LOGIN_CHOICE_MARKERS):
@@ -823,6 +907,7 @@ class PlaywrightDriver:
     """
 
     name = "playwright"
+    SMS_TIMEOUT_MAX_RETRIES = 3
 
     def __init__(self, profile_dir: Path, timeout_ms: int = 30_000):
         self.profile_dir = Path(profile_dir)
@@ -1319,24 +1404,191 @@ class PlaywrightDriver:
                 return True
         return False
 
+    EMAIL_VERIFICATION_WAIT_S = 18.0
+    EMAIL_VERIFICATION_SETTLE_S = 2.0
+    PASSWORD_SWITCH_POLL_MS = 350
+    PASSWORD_PAGE_WAIT_S = 8.0
+    SUBMIT_TRANSITION_WAIT_S = 15.0
+    SUBMIT_POLL_MS = 300
+
+    @staticmethod
+    def _page_closed(page) -> bool:
+        try:
+            return bool(page.is_closed())
+        except Exception:
+            return False
+
     def _click_continue(self, page) -> bool:
         return self._click_any_text(page, ["继续", "下一步", "Continue", "Next"])
 
-    def _choose_password_login(self, page) -> bool:
+    def _try_choose_password_login(self, page) -> str:
         url = urlparse(page.url)
-        if url.scheme != "https" or url.hostname != "auth.openai.com":
-            return False
-        for role in ("button", "link"):
-            option = page.get_by_role(role, name=PASSWORD_LOGIN_LABEL).first
+        if (
+            url.scheme != "https"
+            or url.hostname != "auth.openai.com"
+            or url.port not in {None, 443}
+            or url.username
+            or url.password
+        ):
+            return "not_found"
+        candidates = (
+            page.get_by_role("link", name=PASSWORD_LOGIN_LABEL).first,
+            page.get_by_role("button", name=PASSWORD_LOGIN_LABEL).first,
+            page.locator(PASSWORD_LOGIN_LINK_SELECTOR).first,
+        )
+        saw_disabled = False
+        saw_transient = False
+        for option in candidates:
             try:
-                if option.is_visible() and option.is_enabled():
-                    option.click(timeout=2_500)
-                    return True
+                if not option.is_visible():
+                    continue
+                aria_disabled = None
+                try:
+                    aria_disabled = option.get_attribute("aria-disabled")
+                except Exception:
+                    aria_disabled = None
+                if aria_disabled == "true" or not option.is_enabled():
+                    saw_disabled = True
+                    continue
+                option.click(timeout=2_500)
+                return "clicked"
             except Exception:
-                # If the control disappears during a transition, let the caller
-                # read the updated page before requesting a verification code.
+                saw_transient = True
+        if saw_disabled:
+            return "disabled"
+        if saw_transient:
+            return "transient"
+        return "not_found"
+
+    def _choose_password_login(self, page) -> bool:
+        return self._try_choose_password_login(page) == "clicked"
+
+    def _wait_and_choose_password_login(self, page, session: LoginSession, password_input, otp_input) -> str:
+        """Wait for /email-verification controls to mount/enable and click password login."""
+        poll_ms = self.PASSWORD_SWITCH_POLL_MS
+        poll_s = poll_ms / 1000.0
+        waited_s = 0.0
+        form_settled_s = 0.0
+        while True:
+            if session.cancel_event.is_set():
+                raise LoginError("cancelled", "登录已取消")
+            if self._page_closed(page):
+                raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
+            if session.manual_event.is_set():
+                return "manual"
+            if not _official_login_page(page.url):
+                return "left"
+            if self._is_visible(password_input):
+                return "left"
+            body = self._body_text(page)
+            if "糟糕，出错了" in body:
+                return "left"
+            body_norm = re.sub(r"\s+", "", body)
+            if not _email_verification_step(page.url, body_norm):
+                return "left"
+            outcome = self._try_choose_password_login(page)
+            if outcome == "clicked":
+                return "clicked"
+            otp_ready = False
+            if outcome == "not_found":
+                try:
+                    otp_ready = self._is_visible(otp_input) and bool(otp_input.first.is_enabled())
+                except Exception:
+                    otp_ready = False
+            if waited_s >= self.EMAIL_VERIFICATION_WAIT_S or (
+                otp_ready and form_settled_s >= self.EMAIL_VERIFICATION_SETTLE_S
+            ):
+                return outcome
+            before = time.monotonic()
+            page.wait_for_timeout(poll_ms)
+            step = max(time.monotonic() - before, poll_s)
+            waited_s += step
+            form_settled_s = (form_settled_s + step) if otp_ready else 0.0
+
+    def _wait_for_password_step(self, page, session: LoginSession, password_input) -> bool:
+        poll_ms = 250
+        poll_s = poll_ms / 1000.0
+        waited_s = 0.0
+        while waited_s < self.PASSWORD_PAGE_WAIT_S:
+            if session.cancel_event.is_set():
+                raise LoginError("cancelled", "登录已取消")
+            if self._page_closed(page):
+                raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
+            if session.manual_event.is_set() or not _official_login_page(page.url):
+                return False
+            if self._is_visible(password_input):
                 return True
+            before = time.monotonic()
+            page.wait_for_timeout(poll_ms)
+            waited_s += max(time.monotonic() - before, poll_s)
         return False
+
+    def _fill_totp_code(self, page, code: str) -> None:
+        fields = page.locator(OTP_INPUT_SELECTOR)
+        fields.first.wait_for(state="visible", timeout=15_000)
+        try:
+            maximum = fields.first.get_attribute("maxlength")
+        except Exception:
+            maximum = None
+        if maximum == "1":
+            try:
+                count = fields.count()
+            except Exception:
+                count = 0
+            if count < len(code):
+                single = page.locator('input[maxlength="1"]:visible')
+                try:
+                    if single.count() >= len(code):
+                        fields = single
+                        count = single.count()
+                except Exception:
+                    pass
+            if count >= len(code):
+                for index, digit in enumerate(code):
+                    fields.nth(index).fill(digit)
+                return
+        fields.first.fill(code)
+
+    def _wait_after_submit(self, page, session: LoginSession, *, step: str, field_locator) -> bool:
+        """Wait for an in-flight password or TOTP submit to leave the current step."""
+        poll_ms = self.SUBMIT_POLL_MS
+        poll_s = poll_ms / 1000.0
+        waited_s = 0.0
+        while True:
+            if session.cancel_event.is_set():
+                raise LoginError("cancelled", "登录已取消")
+            if self._page_closed(page):
+                raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
+            if (
+                session.manual_event.is_set()
+                or not _official_login_page(page.url)
+                or self._official_workspace_consent(page)
+            ):
+                return True
+            body = self._body_text(page)
+            body_norm = re.sub(r"\s+", "", body)
+            if "糟糕，出错了" in body or "今天想聊点什么" in body or "新聊天" in body:
+                return True
+            if step == "password":
+                if _is_totp_step(page.url, body, body_norm):
+                    return True
+                still_on_step = self._is_visible(field_locator) or ("输入密码" in body_norm)
+            else:
+                still_on_step = _is_totp_step(page.url, body, body_norm) or self._is_visible(field_locator)
+            if not still_on_step:
+                return True
+            field_enabled = False
+            try:
+                field_enabled = self._is_visible(field_locator) and bool(field_locator.first.is_enabled())
+            except Exception:
+                field_enabled = False
+            if field_enabled and _has_submit_error(body, body_norm):
+                return False
+            if waited_s >= self.SUBMIT_TRANSITION_WAIT_S:
+                return False
+            before = time.monotonic()
+            page.wait_for_timeout(poll_ms)
+            waited_s += max(time.monotonic() - before, poll_s)
 
     def _is_visible(self, locator) -> bool:
         try:
@@ -1485,8 +1737,11 @@ class PlaywrightDriver:
         except Exception:
             return False
 
-    def _wait_phone_code_page(self, page, timeout: int = 30) -> bool:
+    def _wait_phone_code_page(
+        self, page, timeout: int = 30, previous_error: str = ""
+    ) -> bool:
         deadline = time.time() + timeout
+        started = time.monotonic()
         while time.time() < deadline:
             if self._has_visible_phone_code_input(page):
                 # OpenAI sometimes renders the code page but sends it over
@@ -1495,8 +1750,18 @@ class PlaywrightDriver:
                 if self._code_page_via_whatsapp(page):
                     return False
                 return True
-            if self._phone_error_text(page) or is_sms_unavailable(
-                self._body_text(page)
+            body = self._body_text(page)
+            if (
+                is_http_error_page(body)
+                or is_phone_suspended(body)
+                or is_sms_unavailable(body)
+            ):
+                return False
+            err = self._phone_error_text(page)
+            if err and not (
+                previous_error
+                and err == previous_error
+                and (time.monotonic() - started) < 2.0
             ):
                 return False
             page.wait_for_timeout(700)
@@ -1530,16 +1795,36 @@ class PlaywrightDriver:
         except Exception:
             return False
 
+    @staticmethod
+    def _stop_on_phone_suspension(body: str) -> None:
+        if is_phone_suspended(body):
+            raise LoginError(
+                "phone_suspended",
+                "该号码或关联账号已被停用。自动验证已停止，请在官方页面手动处理。",
+            )
+
     def _finish_phone_code(self, page, session: LoginSession) -> bool:
         activation = session.sms_activation_id
         if not activation:
             return True
         session.message = f"等待短信验证码：{mask_phone(session.sms_number or '')}"
         session.touch()
+
+        def check_wait(_elapsed=None, _total=None):
+            if session.cancel_event.is_set():
+                raise LoginError("cancelled", "登录已取消")
+            if session.manual_event.is_set():
+                raise LoginError("sms_manual", "已切换为手动验证")
+            if self._page_closed(page):
+                raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
+            self._stop_on_phone_suspension(self._body_text(page))
+
         try:
+            check_wait()
             code = sms_client.wait_for_code(
-                activation, stop_event=session.cancel_event
+                activation, stop_event=session.cancel_event, on_wait=check_wait
             )
+            check_wait()
         except sms_client.SmsTimeout as exc:
             sms_client.cancel(activation)
             session.sms_activation_id = None
@@ -1561,6 +1846,7 @@ class PlaywrightDriver:
             raise LoginError("ui_changed", "找不到短信验证码输入框")
         clicked = self._click_continue(page)
         page.wait_for_timeout(2500)
+        self._stop_on_phone_suspension(self._body_text(page))
         still_on_code = self._has_visible_phone_code_input(page)
         error = self._phone_error_text(page) if still_on_code else ""
         if error or (not clicked and still_on_code):
@@ -1585,7 +1871,9 @@ class PlaywrightDriver:
         Returns True when the page was a phone step (handled or already in
         progress), False when there is nothing to do.
         """
-        if not is_phone_prompt(page.url, self._body_text(page)):
+        body = self._body_text(page)
+        self._stop_on_phone_suspension(body)
+        if not is_phone_prompt(page.url, body):
             return False
         if self._has_visible_phone_code_input(page):
             if session.sms_activation_id:
@@ -1622,6 +1910,7 @@ class PlaywrightDriver:
                 if attempt > 1 and not self._wait_phone_input(page, timeout=8):
                     last_error = "提交失败后无法回到手机号输入页"
                     break
+                self._stop_on_phone_suspension(self._body_text(page))
                 activation, phone = sms_client.acquire_number()
                 session.sms_activation_id = activation
                 session.progress("waiting_for_sms")
@@ -1644,6 +1933,7 @@ class PlaywrightDriver:
                     session.sms_number = None
                     continue
                 if not self._wait_phone_code_page(page, timeout=30):
+                    self._stop_on_phone_suspension(self._body_text(page))
                     if self._code_page_via_whatsapp(page):
                         last_error = (
                             "验证码改由 WhatsApp 发送，接码平台收不到"
@@ -1691,6 +1981,17 @@ class PlaywrightDriver:
 
     def _retry_error_page(self, page) -> bool:
         body = self._body_text(page)
+        if is_phone_suspended(body):
+            return False
+        if is_http_error_page(body):
+            self._ensure_visible(page)
+            page.wait_for_timeout(2000)
+            try:
+                page.reload(wait_until="domcontentloaded", timeout=15_000)
+            except Exception:
+                return False
+            page.wait_for_timeout(1500)
+            return True
         if "糟糕，出错了" not in body:
             return False
         self._ensure_visible(page)
@@ -1848,7 +2149,7 @@ class PlaywrightDriver:
             page.wait_for_timeout(1200)
 
         disabled_email = 0
-        chose_password = False
+        password_switch_attempts = 0
         unknown_since = None
         submitted_step = None
         for _ in range(24):
@@ -1926,22 +2227,27 @@ class PlaywrightDriver:
                 continue
 
             if email_verification:
-                if password and not chose_password and self._choose_password_login(page):
-                    chose_password = True
-                    try:
-                        password_input.first.wait_for(state="visible", timeout=5_000)
-                    except Exception:
-                        pass
-                    continue
+                if password and password_switch_attempts < 2:
+                    outcome = self._wait_and_choose_password_login(page, session, password_input, otp_input)
+                    if outcome == "clicked":
+                        password_switch_attempts += 1
+                        trace_login(session, f"email_verification_password_clicked attempt={password_switch_attempts}")
+                        self._wait_for_password_step(page, session, password_input)
+                        continue
+                    if outcome == "left":
+                        continue
+                    if outcome == "manual":
+                        self._wait_manual_signin(page, email, session, "已切换为手动验证")
+                        return
+                    trace_login(session, f"email_verification_password_skip reason={outcome}")
+                else:
+                    reason = "no_password" if not password else "max_attempts"
+                    trace_login(session, f"email_verification_password_skip reason={reason}")
                 self._wait_manual_signin(page, email, session, "请输入邮箱验证码")
                 return
 
             # TOTP step.
-            if (
-                "查看你的身份验证器应用" in body_norm
-                or "身份验证器" in body_norm
-                or "authenticator" in body.lower()
-            ):
+            if _is_totp_step(page.url, body, body_norm):
                 if submitted_step == "verification":
                     self._wait_manual_signin(page, email, session, "验证页面仍未完成，请在浏览器核对提示")
                     return
@@ -1953,29 +2259,28 @@ class PlaywrightDriver:
                     page.wait_for_timeout((remaining + 1) * 1000)
                 code = totp_code(totp)
                 try:
-                    otp_input = page.locator(OTP_INPUT_SELECTOR).first
-                    otp_input.wait_for(state="visible", timeout=15_000)
-                    try:
-                        otp_input.fill(code)
-                        submitted_step = "verification"
-                    except Exception:
-                        # React can disable/detach the OTP input the moment the
-                        # code is accepted and start the callback navigation.
-                        # Let the outer loop re-detect the next state instead
-                        # of turning a successful login into a failure.
-                        page.wait_for_timeout(1200)
-                        continue
-                    if not self._click_continue(page):
-                        # The form may already have auto-submitted; the outer
-                        # loop will detect the logged-in page or retry.
-                        page.wait_for_timeout(1200)
-                        continue
+                    self._fill_totp_code(page, code)
+                    submitted_step = "verification"
                 except LoginError:
                     raise
                 except Exception:
+                    # React can disable/detach the OTP input the moment the
+                    # code is accepted and start the callback navigation.
+                    # Let the outer loop re-detect the next state instead
+                    # of turning a successful login into a failure.
                     page.wait_for_timeout(1200)
                     continue
-                page.wait_for_timeout(2200)
+                trace_login(session, "totp_submitted")
+                try:
+                    self._click_continue(page)
+                except Exception:
+                    pass
+                self._wait_after_submit(
+                    page,
+                    session,
+                    step="verification",
+                    field_locator=page.locator(OTP_INPUT_SELECTOR),
+                )
                 continue
 
             # Password step.
@@ -2008,7 +2313,13 @@ class PlaywrightDriver:
                     # mid-fill. Retry from the top instead of failing the login.
                     page.wait_for_timeout(1200)
                     continue
-                page.wait_for_timeout(2200)
+                trace_login(session, "password_submitted")
+                self._wait_after_submit(
+                    page,
+                    session,
+                    step="password",
+                    field_locator=password_input,
+                )
                 continue
 
             # Email step.

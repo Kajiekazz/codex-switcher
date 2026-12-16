@@ -20,7 +20,7 @@ from codex_switcher import __version__
 from codex_switcher.components import browser_launch_options
 
 # A fixed clock keeps dates, relative ages and chart labels reproducible.
-NOW = datetime(2026, 12, 15, 8, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 16, 8, tzinfo=timezone.utc)
 EPOCH = int(NOW.timestamp())
 
 

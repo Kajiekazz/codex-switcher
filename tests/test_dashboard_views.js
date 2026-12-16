@@ -41,8 +41,9 @@ test('dashboard and side panel default to dark before paint, even without local 
 });
 
 const status = vm.runInNewContext(extract('extensionStatus', 'renderExtension') + '\nextensionStatus');
-const ext = {present:true, version:'0.7.7'};
-const chrome = {browser:'Chrome', profile:'Default', version:'0.7.7', enabled:true};
+const {version} = require('../extension/manifest.json');
+const ext = {present:true, version};
+const chrome = {browser:'Chrome', profile:'Default', version, enabled:true};
 const edge = {...chrome, browser:'Edge'};
 test('extension inventory is scoped to the chosen browser and distinguishes profile states', () => {
   const data = {extension:ext, installed:true, matches:[

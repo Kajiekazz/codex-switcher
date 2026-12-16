@@ -381,17 +381,20 @@ def wait_for_code(
     timeout: int | None = None,
     poll_interval: int | None = None,
     stop_event=None,
+    on_wait=None,
 ) -> str:
     """Poll the provider until a verification code arrives.
 
     ``stop_event`` lets the login flow abort the wait (user cancelled) without
     leaving a paid number open — the caller still owns the activation and is
-    responsible for cancelling it.
+    responsible for cancelling it. ``on_wait`` is called after each poll with
+    ``(elapsed_seconds, total_timeout_seconds)``.
     """
     name = provider()
     total = int(timeout or config.sms_code_wait())
     interval = int(poll_interval or config.sms_poll_interval())
-    deadline = time.time() + total
+    started = time.time()
+    deadline = started + total
     while time.time() < deadline:
         if stop_event is not None and stop_event.is_set():
             raise SmsError("cancelled", "登录已取消，停止等待短信")
@@ -435,7 +438,13 @@ def wait_for_code(
                 raise SmsError("cancelled", "激活已被取消")
         else:
             raise SmsError("bad_provider", f"未知接码平台：{name}")
-        time.sleep(interval)
+        if on_wait is not None:
+            on_wait(max(0.0, time.time() - started), total)
+        if stop_event is not None and hasattr(stop_event, "wait"):
+            if stop_event.wait(interval):
+                raise SmsError("cancelled", "登录已取消，停止等待短信")
+        else:
+            time.sleep(interval)
     raise SmsTimeout(f"等待短信超时（>{total}s，id={activation_id}）")
 
 
