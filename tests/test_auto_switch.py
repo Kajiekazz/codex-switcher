@@ -961,6 +961,74 @@ class AutoSwitchMonitorTests(unittest.TestCase):
         self.assertNotIn("access_token", json.dumps(status))
         self.assertNotIn("refresh_token", json.dumps(status))
 
+    def test_execution_limit_switch_does_not_park_healthy_account_until_window_reset(self):
+        manager = _FakeSwitchManager()
+        quota = _FakeQuotaService(
+            {**_quota_ok("a@example.com"), "primary_window": {"used_percent": 3, "reset_at": 19000}},
+            {"b@example.com": _quota_ok()},
+        )
+        monitor = self._monitor(manager=manager, quota_service=quota)
+        monitor.quota_recovery_signal = lambda: (("chat-1", "turn-1"),)
+        monitor.quota_recovery_needed = lambda: True
+
+        result = monitor.tick_once()
+        self.assertEqual(result["action"], "switched")
+        self.assertEqual(result["trigger"], "execution_limit_reached")
+        self.assertEqual(manager.switched, ["b@example.com"])
+        # Non-exhausted account switched due to execution limit only gets regular cooldown, not 5h reset_at.
+        self.assertLess(monitor._cooldowns["a@example.com"], 1000 + 18000)
+        self.assertEqual(monitor._cooldowns["a@example.com"], 1000 + 900)
+
+    def test_stale_pre_switch_usage_limited_signal_recovers_without_cascading_switches(self):
+        manager = _FakeSwitchManager()
+        quota = _FakeQuotaService(
+            {**_quota_ok("a@example.com"), "primary_window": {"used_percent": 3, "reset_at": 19000}},
+            {
+                "b@example.com": {**_quota_ok("b@example.com"), "primary_window": {"used_percent": 2, "reset_at": 19000}},
+                "c@example.com": _quota_ok("c@example.com"),
+            },
+        )
+        signal_state = {"value": (("chat-1", "turn-old"),)}
+        resume = mock.Mock(return_value={"ok": True, "job": {"id": "retry-1"}})
+        store = _FakeStore([
+            {"email": email, "expired": False, "saved_at": "2026-01-01T00:00:00+00:00"}
+            for email in ("a@example.com", "b@example.com", "c@example.com")
+        ])
+        monitor = self._monitor(manager=manager, quota_service=quota, store=store)
+        monitor.quota_recovery_signal = lambda: signal_state["value"]
+        monitor.quota_recovery_needed = lambda: bool(signal_state["value"])
+        monitor.on_quota_recovered = resume
+
+        # Initial switch a -> b caused by turn-old.
+        first = monitor.tick_once()
+        self.assertEqual(first["action"], "switched")
+        self.assertEqual(manager.switched, ["b@example.com"])
+        resume.assert_not_called()
+
+        # On b@example.com with healthy quota and the exact same stale pre-switch turn-old:
+        # must recover on current account instead of cascading switch to c@example.com.
+        monitor.clock = self.clock
+        self.clock.value = 1040
+        quota.current_quota = {**_quota_ok("b@example.com"), "primary_window": {"used_percent": 2, "reset_at": 19000}}
+        second = monitor.tick_once()
+        self.assertEqual(second["action"], "quota_recovered")
+        self.assertEqual(manager.switched, ["b@example.com"])
+        resume.assert_called_once_with("b@example.com")
+
+        # Next tick while still backed off stays quota_recovery_pending, no switch.
+        self.clock.value = 1050
+        third = monitor.tick_once()
+        self.assertEqual(third["action"], "quota_recovery_pending")
+        self.assertEqual(manager.switched, ["b@example.com"])
+
+        # When a brand-new turn hits usage_limited on b@example.com, switch proceeds to c@example.com.
+        signal_state["value"] = (("chat-1", "turn-new"),)
+        self.clock.value = 1060
+        fourth = monitor.tick_once()
+        self.assertEqual(fourth["action"], "switched")
+        self.assertEqual(fourth["trigger"], "execution_limit_reached")
+        self.assertEqual(manager.switched, ["b@example.com", "c@example.com"])
+
 
 class AutoSwitchSwitchIntegrationTests(unittest.TestCase):
     def test_auto_switch_uses_real_switch_manager_with_backup(self):

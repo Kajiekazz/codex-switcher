@@ -5,6 +5,20 @@
 
 ## 未发布
 
+## 0.7.10 — 2026-12-16
+
+### 自动切号与会话续跑
+
+- 修复因切号前遗留的受限回合记录触发连锁自动切号，以及误用 `primary_window.reset_at` 将未耗尽的健康账号锁定 5 小时冷却的问题；现在同一切号前受限信号会在当前健康账号上按退避重试恢复，仅在账号真正用尽（`limit_reached`）时才按重置时间锁定冷却。
+- 支持在 `usageLimited` 状态下暂存与在续跑时应用待修改的长期目标，避免持续卡在 `goal_status_changed`。
+- 允许在「已暂停」或「暂停未完成」的任务下直接将手动消息加入发送队列，同时保持原任务的暂停状态不变。
+
+### 安装与升级
+
+Intel 和 AMD 电脑下载文件名含 `windows-x64` 的安装包，Windows on Arm 设备选 `windows-arm64`。覆盖安装保留账号和设置。每个安装包附带同名 `.sha256` 校验文件。
+
+[使用指南](https://github.com/Kajiekazz/codex-switcher/blob/v0.7.10/docs/usage.md) · [完整变更](https://github.com/Kajiekazz/codex-switcher/compare/v0.7.9...v0.7.10)
+
 ## 0.7.9 — 2026-12-16
 
 ### 远程访问

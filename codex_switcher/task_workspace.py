@@ -308,10 +308,12 @@ class TaskWorkspace:
         return {"ok": True, "model": model or None}
 
     @staticmethod
-    def _write_goal(session, tid, goal, text):
+    def _write_goal(session, tid, goal, text, *, status_override=None):
         # User-edited goals retain their status. A new goal starts paused so
         # saving the editor cannot start a turn by itself.
         status = (goal or {}).get("status") or "paused"
+        if status in ("usageLimited", "usage_limited") and status_override in ("active", "paused"):
+            status = status_override
         if status not in ("active", "paused"):
             raise TaskError("goal_status_changed", "目标当前无法编辑，请先在 Codex 中确认目标状态。")
         params = {"threadId": tid, "origin": "user", "objective": text, "status": status}
@@ -333,6 +335,9 @@ class TaskWorkspace:
             if (goal or {}).get("objective") == text:
                 self._update(tid, pending_goal=None, goal_revision=None)
                 return {"ok": True, "state": "saved"}
+            if goal and goal.get("status") in ("usageLimited", "usage_limited"):
+                self._update(tid, pending_goal=_seal(text), goal_revision=_revision(goal))
+                return {"ok": True, "state": "deferred"}
             if goal and goal.get("status") not in ("paused", "active"):
                 raise TaskError("goal_status_changed", "请先在 Codex 中确认目标状态。")
             if self._current(tid).get("state") == "running" or tid in held_thread_ids():
@@ -352,7 +357,7 @@ class TaskWorkspace:
                 raise TaskError("goal_changed", "目标已在 Codex 中变更，未覆盖。请核对待应用的目标。")
             if self._current(tid).get("state") == "running" or tid in held_thread_ids():
                 raise TaskError("goal_still_busy", "会话仍被桌面端占用，目标保留到下次续跑。")
-            goal = self._write_goal(session, tid, goal, text)
+            goal = self._write_goal(session, tid, goal, text, status_override="paused")
         self._update(tid, pending_goal=None, goal_revision=None)
         return goal
 
@@ -432,8 +437,6 @@ class TaskWorkspace:
                 return {"ok": True, "state": existing["state"], "duplicate": True}
         if mode == "steer" and not same_turn():
             raise TaskError("turn_changed", "原回合已结束或变化，消息未发送。可以排到下一轮。")
-        if mode == "queue" and self.service.is_paused(tid):
-            raise TaskError("paused", "请先恢复任务，或直接在 Codex 中发送消息。")
         row = {"request_id": key, "client_message_id": str(uuid.uuid4()), "thread_id": tid,
                "mode": mode, "state": "sending", "at": _now(), "message_digest": digest(text)}
         with self.lock:

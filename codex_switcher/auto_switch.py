@@ -215,6 +215,7 @@ class AutoSwitchMonitor:
         self._next_possible_at = 0.0
         self._switches: deque[float] = deque()
         self._cooldowns: dict[str, float] = {}
+        self._switched_execution_signal: frozenset = frozenset()
         self._last_switch: dict | None = None
         self._resets: deque[float] = deque()
         self._last_reset: dict | None = None
@@ -480,7 +481,8 @@ class AutoSwitchMonitor:
             return self._set_result("account_changed")
         waiting = bool(self._waiting_email and self._waiting_email.lower() == email.lower())
         try:
-            blocked = bool(self.quota_recovery_needed and self.quota_recovery_needed())
+            signal = self.quota_recovery_signal() if self.quota_recovery_signal is not None else ()
+            blocked = bool(signal or (self.quota_recovery_needed and self.quota_recovery_needed()))
         except Exception:
             return self._set_result("quota_recovery_pending", "resume_evidence_unavailable")
         if not waiting and not blocked:
@@ -620,7 +622,10 @@ class AutoSwitchMonitor:
         if self._waiting_email and self._waiting_email.lower() != current_ref.lower():
             self._remember_waiting("")
         execution_limited = False
+        pre_switch_signal = ()
+        stale_execution_signal = False
         if limit_reached:
+            pre_switch_signal = self._read_recovery_signal()
             if self._recovery_retry:
                 self._recovery_retry = {}
                 self._save_recovery()
@@ -628,12 +633,28 @@ class AutoSwitchMonitor:
         else:
             # A turn can hit a model/account limit while the generic usage
             # endpoint still says available. Prefer a verified account switch
-            # instead of silently returning quota_ok forever.
+            # instead of silently returning quota_ok forever, unless every
+            # reported limit turn is already known from before this switch.
             try:
-                execution_limited = bool(self.quota_recovery_needed and self.quota_recovery_needed())
+                if self.quota_recovery_signal is not None:
+                    pre_switch_signal = tuple(self.quota_recovery_signal() or ())
+                    if not pre_switch_signal:
+                        with self._lock:
+                            self._switched_execution_signal = frozenset()
+                        execution_limited = False
+                    else:
+                        with self._lock:
+                            handled = self._switched_execution_signal
+                        if handled and set(pre_switch_signal).issubset(handled):
+                            stale_execution_signal = True
+                            execution_limited = False
+                        else:
+                            execution_limited = True
+                else:
+                    execution_limited = bool(self.quota_recovery_needed and self.quota_recovery_needed())
             except Exception:
                 return self._set_result("quota_recovery_pending", "resume_evidence_unavailable")
-            recovered = self._recover_current(current_ref) if self._waiting_email else None
+            recovered = self._recover_current(current_ref) if (self._waiting_email or stale_execution_signal) else None
             if recovered is not None:
                 return recovered
         trigger = "limit_reached" if limit_reached else "execution_limit_reached" if execution_limited else None
@@ -749,13 +770,17 @@ class AutoSwitchMonitor:
             self._switches.append(now)
             self._prune_switches(now)
             self._consecutive_failures = 0
-            # Do not switch back to the exhausted account before its reset.
-            reset_at = None
-            primary = quota.get("primary_window") or {}
-            try:
-                reset_at = float(primary.get("reset_at") or 0)
-            except (TypeError, ValueError):
-                reset_at = 0.0
+            self._switched_execution_signal = frozenset(pre_switch_signal)
+            # Only park an exhausted account until its primary reset. A
+            # non-exhausted account switched due to an execution limit should
+            # only serve the regular cooldown window.
+            reset_at = 0.0
+            if limit_reached:
+                primary = quota.get("primary_window") or {}
+                try:
+                    reset_at = float(primary.get("reset_at") or 0)
+                except (TypeError, ValueError):
+                    reset_at = 0.0
             self._cooldowns[current_ref.lower()] = max(
                 now + self.cooldown_seconds,
                 reset_at if reset_at > now else 0.0,

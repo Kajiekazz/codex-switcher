@@ -225,7 +225,7 @@ class PauseTests(unittest.TestCase):
                     if fail_pause and params["status"] == "paused":
                         raise AppServerError("fixture goal pause failed")
                     owner.goals[tid] = params["status"]
-                    return {"goal": {"status": params["status"]}}
+                    return {"goal": {"status": params["status"], **({"objective": params["objective"]} if "objective" in params else {})}}
                 if method == "thread/queue/add":
                     if owner.block_add:
                         owner.block.set()
@@ -778,3 +778,45 @@ class PauseTests(unittest.TestCase):
         self.assertTrue(cleared["ok"])
         self.assertGreaterEqual(cleared["removed"], 1)
         self.assertEqual([row["id"] for row in self.queue], ["ext-1"])
+
+    def test_edit_and_apply_goal_support_usage_limited_and_keep_terminal_blocked(self):
+        service = self.enrolled()
+        self.goals["ordinary"] = "usageLimited"
+        data = dict(thread_id="ordinary", confirm=True)
+        res = service.workspace.write("goal", dict(data, objective="limit recovery goal", goal_revision=digest("")))
+        self.assertEqual(res["state"], "deferred")
+        self.assertTrue(service.workspace.preference("ordinary").get("pending_goal"))
+
+        with self.service().workspace._session() as session:
+            self.states["ordinary"]["state"] = "ended"
+            updated = service.workspace.apply_goal(session, "ordinary", {"status": "usageLimited", "objective": ""})
+        self.assertEqual(updated["status"], "paused")
+        self.assertEqual(self.goals["ordinary"], "paused")
+        self.assertFalse(service.workspace.preference("ordinary").get("pending_goal"))
+        goal_sets = [params for method, params in self.calls if method == "thread/goal/set"]
+        self.assertEqual(goal_sets[-1], {
+            "threadId": "ordinary", "origin": "user", "objective": "limit recovery goal", "status": "paused",
+        })
+
+        for terminal in ("complete", "blocked"):
+            self.goals["ordinary"] = terminal
+            with self.assertRaises(TaskError) as ctx:
+                service.workspace.write("goal", dict(data, objective="blocked goal", goal_revision=digest("")))
+            self.assertEqual(ctx.exception.code, "goal_status_changed")
+            with self.service().workspace._session() as session:
+                with self.assertRaises(TaskError) as ctx2:
+                    service.workspace._write_goal(session, "ordinary", {"status": terminal}, "blocked goal",
+                                                  status_override="paused")
+                self.assertEqual(ctx2.exception.code, "goal_status_changed")
+
+    def test_queue_message_allowed_while_paused_without_unpausing(self):
+        service = self.enrolled()
+        service.workspace.write("registration", dict(thread_id="ordinary", confirm=True, action="pause"))
+        self.assertTrue(service.is_paused("ordinary"))
+        res = service.workspace.write("message", {
+            "thread_id": "ordinary", "confirm": True, "mode": "queue",
+            "text": "follow up while paused", "request_id": "client-paused-queue-1",
+        })
+        self.assertEqual(res["state"], "queued")
+        self.assertEqual(len(self.queue), 1)
+        self.assertTrue(service.is_paused("ordinary"))
