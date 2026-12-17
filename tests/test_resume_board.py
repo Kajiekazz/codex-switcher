@@ -834,6 +834,12 @@ class PauseTests(unittest.TestCase):
         page["messages"][0]["reply_via"] = "desktop"
         block, = service.workspace.detail("ordinary")["pending_questions"]
         self.assertEqual(block["reply_via"], "desktop")
+        self.assertNotIn("can_queue", block)
+        self.assertNotIn("can_steer", block)
+        service._desktop_control.can_steer.assert_not_called()
+        with self.assertRaises(TaskError) as refused:
+            service.workspace.write("answer", dict(data, mode="queue"))
+        self.assertEqual(refused.exception.code, "desktop_answer_required")
         with self.assertRaises(TaskError) as raised:
             service.workspace.write("answer", dict(data, reply_via="chat"))
         self.assertEqual(raised.exception.code, "desktop_answer_required")
@@ -870,8 +876,55 @@ class PauseTests(unittest.TestCase):
                 service.workspace.write("answer", data)
             self.assertEqual(raised.exception.code, "delivery_unknown")
         self.assertEqual(service.workspace.detail("ordinary")["pending_questions"][0]["submitted"], "unknown")
+        with self.assertRaises(TaskError):
+            service.workspace.write("answer", dict(data, mode="queue"))
         service._desktop_control.steer.assert_called_once()
         self.assertFalse(self.queue)
+
+    def test_qa_disconnected_before_send_preserves_explicit_retry_or_queue(self):
+        from codex_switcher.desktop_ipc import DesktopNotSent
+        service, _, data = self.question_fixture()
+        service._desktop_control.steer.side_effect = DesktopNotSent("desktop_ipc_unavailable")
+        with self.assertRaises(TaskError) as failed:
+            service.workspace.write("answer", data)
+        self.assertEqual(failed.exception.code, "answer_not_sent")
+        self.assertFalse(self.queue)
+        block, = service.workspace.detail("ordinary")["pending_questions"]
+        self.assertTrue(block["not_sent"] and block["can_queue"])
+        self.assertNotIn("submitted", block)
+        queued = dict(data, mode="queue")
+        with mock.patch.object(service, "_wake_for_watch") as wake:
+            self.assertEqual(service.workspace.write("answer", queued)["state"], "queued")
+            self.assertTrue(service.workspace.write("answer", queued)["duplicate"])
+            wake.assert_not_called()
+        self.assertEqual(len(self.queue), 1)
+        self.assertEqual(service.workspace.actions[-1]["observed_turn"], "original")
+        self.assertEqual(len(service.workspace.actions), 1)
+        service._desktop_control.steer.assert_called_once()
+        self.assertNotIn("Choose", service.workspace.path.read_text())
+
+    def test_qa_absent_steer_connection_is_reported_before_submit(self):
+        service, page, _ = self.question_fixture()
+        service._desktop_control.can_steer.return_value = False
+        page["messages"].append(dict(id="101", turn_id="original",
+                                     questions=[dict(id="q2", title="Two?", options=[])]))
+        blocks = service.workspace.detail("ordinary")["pending_questions"]
+        self.assertEqual(len(blocks), 2)
+        self.assertTrue(all(b["can_queue"] and not b["can_steer"] for b in blocks))
+        service._desktop_control.can_steer.assert_called_once_with()
+        self.assertFalse(self.queue)
+        service._desktop_control.steer.assert_not_called()
+
+    def test_qa_queue_checks_original_question_after_snapshot(self):
+        service, page, data = self.question_fixture()
+        with self.assertRaises(TaskError):
+            service.workspace.write("answer", dict(data, mode="unexpected"))
+        with mock.patch("codex_switcher.task_workspace.rollout_cursor",
+                        side_effect=lambda tid: page.update(messages=[])):
+            with self.assertRaises(TaskError):
+                service.workspace.write("answer", dict(data, mode="queue"))
+        self.assertFalse(self.queue)
+        service._desktop_control.steer.assert_not_called()
 
     def test_images_only_or_with_text_keep_payload_out_of_receipts(self):
         from test_task_media import sample

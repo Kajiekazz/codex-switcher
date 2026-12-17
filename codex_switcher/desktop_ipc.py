@@ -16,8 +16,27 @@ class DesktopIpcError(RuntimeError):
     pass
 
 
+class DesktopNotSent(DesktopIpcError):
+    """No action was written. Never infer this from an owner's error text."""
+
+
 class WindowsPipe:
-    def __init__(self, path=r"\\.\pipe\codex-ipc", timeout=5):
+    PATH = r"\\.\pipe\codex-ipc"
+
+    @staticmethod
+    def available():
+        """A missing pipe rules out live steering. Do not open a connection."""
+        if os.name != "nt":
+            return False
+        import ctypes
+        from ctypes import wintypes
+        wait = ctypes.WinDLL("kernel32", use_last_error=True).WaitNamedPipeW
+        wait.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+        wait.restype = wintypes.BOOL
+        # A busy server may time out, but is still a valid delivery option.
+        return bool(wait(WindowsPipe.PATH, 1)) or ctypes.get_last_error() != 2
+
+    def __init__(self, path=PATH, timeout=5):
         if os.name != "nt":
             raise DesktopIpcError("desktop_stop_unsupported_platform")
         import ctypes
@@ -70,6 +89,9 @@ class WindowsPipe:
 class DesktopControl:
     def __init__(self, pipe_factory=WindowsPipe, timeout=12):
         self.pipe_factory, self.timeout = pipe_factory, timeout
+
+    def can_steer(self):
+        return self.pipe_factory is not WindowsPipe or WindowsPipe.available()
 
     def interrupt(self, thread_id: str, turn_id: str) -> dict:
         if not thread_id or not turn_id:
@@ -126,7 +148,10 @@ class DesktopControl:
     def _owner(self, thread_id, action, params, version, *, check_turn=None):
         if not thread_id:
             raise DesktopIpcError("thread_required")
-        pipe = self.pipe_factory()
+        try:
+            pipe = self.pipe_factory()
+        except (DesktopIpcError, OSError) as exc:
+            raise DesktopNotSent(str(exc)) from exc
         deadline = time.monotonic() + self.timeout
         client = "initializing-client"
 
@@ -158,14 +183,17 @@ class DesktopControl:
                 return reply
 
         try:
-            initialized = request("initialize", {"clientType": "codex-switcher"}, 0)
-            client = (initialized.get("result") or {}).get("clientId")
-            if not isinstance(client, str) or not client:
-                raise DesktopIpcError("desktop_ipc_not_initialized")
-            owner = request("thread-owner-discovery", {"hostId": "local", "conversationId": thread_id}, 1)
-            target = owner.get("handledByClientId")
-            if not isinstance(target, str) or not target:
-                raise DesktopIpcError("desktop_thread_owner_not_found")
+            try:
+                initialized = request("initialize", {"clientType": "codex-switcher"}, 0)
+                client = (initialized.get("result") or {}).get("clientId")
+                if not isinstance(client, str) or not client:
+                    raise DesktopIpcError("desktop_ipc_not_initialized")
+                owner = request("thread-owner-discovery", {"hostId": "local", "conversationId": thread_id}, 1)
+                target = owner.get("handledByClientId")
+                if not isinstance(target, str) or not target:
+                    raise DesktopIpcError("desktop_thread_owner_not_found")
+            except (DesktopIpcError, OSError) as exc:
+                raise DesktopNotSent(str(exc)) from exc
             if check_turn is not None and not check_turn():
                 raise DesktopIpcError("turn_changed")
             response = request(action, {"conversationId": thread_id, **params}, version, target)

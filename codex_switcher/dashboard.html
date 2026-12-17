@@ -1199,7 +1199,7 @@
   #tdTabs:has(#tdQuestions:not([hidden])) { gap:clamp(8px,3vw,22px); }
   .td-chat:has(.td-qa:focus-within) #tdLatest { display:none; }
   .td-qa { scroll-margin-block:5px; }
-  .td-qa { background:var(--surface); padding:12px 14px; border:1px solid var(--border); border-radius:13px; font-size:13px; }
+  .td-qa, #tdReply { background:var(--surface); padding:12px 14px; border:1px solid var(--border); border-radius:13px; font-size:13px; }
   .td-qa .td-question { display:block; font-weight:600; line-height:1.65; margin:0 0 7px; white-space:pre-wrap; }
   .td-qa .td-question:not(:first-child) { margin-top:12px; }
   .td-qa .td-plan { border-top:1px solid var(--border); margin-top:9px; padding-top:9px; }
@@ -1209,12 +1209,32 @@
   .td-qa .td-plan-state { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; }
   .td-qa .td-plan-state strong { color:var(--warning); }
   .td-qa .td-plan-state a { text-decoration:none; }
+  .td-qa .td-q-field { min-width:0; margin:14px 0 0; padding:0; border:0; }
+  .td-qa .td-q-field + .td-q-field { margin-top:20px; }
+  .td-q-field .td-question { max-width:100%; padding:0; margin:0; overflow-wrap:anywhere; }
+  .td-q-field.incomplete .td-question, .td-qa-feedback.warn { color:var(--warning); }
+  .td-qa-count, .td-qa-feedback { color:var(--muted-fg); font-size:12px; }
+  .td-qa-feedback:not(:empty) { margin-top:9px; }
+  .td-qa-extra { padding:4px 2px; color:var(--muted-fg); font-size:12px; text-decoration:underline; text-underline-offset:3px; }
   .td-qa .td-choice { display:flex; align-items:baseline; gap:9px; border:1px solid var(--border); padding:8px 10px; margin:5px 0; border-radius:9px; line-height:1.5; cursor:pointer; }
+  .td-choice > span { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .td-choice .td-qa-label { display:block; margin-top:2px; }
   .td-qa .td-choice:has(:checked) { border-color:var(--success); background:color-mix(in srgb,var(--success) 7%,transparent); }
   .td-qa .td-choice input { width:14px; height:14px; min-height:0; flex-shrink:0; margin:0; accent-color:var(--success); }
   #tdPane .td-qa textarea { resize:vertical; line-height:1.5; min-height:38px; margin:0; height:42px; padding:8px 10px; }
-  .td-qa .td-qa-submit { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:9px; flex-wrap:wrap; }
-  .td-qa .td-qa-submit span, .td-qa-label { color:var(--muted-fg); font-size:12px; }
+  #tdPane .td-qa textarea.custom { border-color:var(--success); }
+  .td-qa-submit { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .td-qa-submit select { width:auto; height:32px; font-size:12px; }
+  .td-qa-submit .btn { margin-left:auto; text-decoration:none; }
+  .td-qa-submit a.btn { margin-left:0; }
+  #tdReply { flex:none; margin-top:6px; padding:9px 12px; max-height:42%; overflow:auto; }
+  #tdReply .td-reply-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  #tdReplyTitle { min-width:0; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; font-size:12px; }
+  #tdWriteMessage { flex:none; font-size:12px; color:var(--muted-fg); }
+  #tdWriteMessage:hover { color:var(--fg); }
+  #tdReply .td-qa-feedback { margin-top:3px; line-height:1.5; }
+  #tdReply .td-qa-submit { margin-top:6px; }
+  .td-qa-submit span, .td-qa-label { color:var(--muted-fg); font-size:12px; }
   .td-qa-answer { white-space:pre-wrap; }
   .td-qa-answer + .td-qa-label { margin-top:7px; }
   #tdPane #tdText { background:none; border:0; outline:none; min-height:38px; height:52px; padding:4px; margin-bottom:4px; font-size:14px; }
@@ -1583,7 +1603,14 @@
               <ol id="tdQueueList" class="td-queue-list"></ol>
             </section>
             <div id="tdReceipts" aria-live="polite"></div>
-            <div class="td-compose">
+            <section id="tdReply" aria-label="回答操作" hidden>
+              <div class="td-reply-heading">
+                <strong id="tdReplyTitle"></strong>
+                <button type="button" id="tdWriteMessage" class="text-link">写普通消息</button>
+              </div>
+              <div id="tdReplySlot"></div>
+            </section>
+            <div id="tdCompose" class="td-compose">
               <div id="tdReviewBanner" class="td-review-banner" hidden>
                 <span>回合已变化，草稿已保留。请重新选择发送方式。</span>
                 <button type="button" id="tdReviewQueue" class="btn small ghost">改为下一轮</button>
@@ -2141,7 +2168,10 @@
         if (res.ok) throw new Error("本地服务返回的数据不完整");
       }
       if (!res.ok) {
-        if (res.status === 401 && data.error === "remote_denied") location.replace("/");
+        if (res.status === 401 && data.error === "remote_denied") {
+          deskStoreAnswers([]);
+          location.replace("/");
+        }
         const err = new Error(data.message || ("HTTP " + res.status));
         err.data = data;
         throw err;
@@ -7251,7 +7281,7 @@
   }
 
   // One URL per view. Old bookmarks still open their original control.
-  // One selected task, with per-chat drafts kept only for the lifetime of this page.
+  // One selected task. Only answer drafts survive an ordinary page reload.
   const desk = {
     id:null, item:null, data:null, tab:"progress", request:0, timer:null, waiting:false,
     drafts:new Map(), draft:null, pending:new Map(), previews:new Map(), mobile:false, detail:false,
@@ -7655,24 +7685,70 @@
     return (value || "").replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))+\)/g,"$1")
       .replace(/[*#\x60]+/g,"").replace(/\s+/g," ").trim().slice(0,130);
   }
+  // Only the answers to public prompts are kept for a reload of this tab.
+  // A replacement turn can reuse the title or the position of an older card.
+  const answerStorageKey = "cs.task.answers.v1", answerTTL = 30 * 60 * 1000;
   function deskAnswerDraft(draft) {
-    return Object.values(draft?.answers || {}).some(group=>Object.values(group).some(a=>a.choice || a.text));
+    return Object.values(draft?.answers || {}).some(group=>group.rows.some(a=>a.choice || a.text));
   }
-  function deskPlanQuestions(box, msg, active, answered) {
-    const head = el("div",undefined,"td-plan-state");
-    head.appendChild(el(active ? "strong" : "span",
-      "计划提问 · "+(active ? msg.questions.length+" 题" : answered ? "已回答" : "历史提问"),
-      active ? "" : "td-qa-label"));
-    if (active && ["127.0.0.1","localhost","[::1]"].includes(location.hostname)) {
-      head.appendChild(queueChatLink(desk.id,"在 Codex 中回答"));
+  function deskStoredAnswers() {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(answerStorageKey) || "[]");
+      if (!Array.isArray(saved)) return [];
+      return saved.slice(-10).filter(g=>typeof g?.thread === "string" && typeof g.turn === "string" &&
+        typeof g.key === "string" && Number.isFinite(g.at) && g.at <= Date.now() && Date.now()-g.at < answerTTL &&
+        Array.isArray(g.rows) && g.rows.length <= 10);
+    } catch { return []; }
+  }
+  function deskStoreAnswers(groups) {
+    try {
+      if (groups.length) sessionStorage.setItem(answerStorageKey, JSON.stringify(groups.slice(-10)));
+      else sessionStorage.removeItem(answerStorageKey);
+      return true;
+    } catch { return false; }
+  }
+  function deskForgetAnswers(thread, message) {
+    deskStoreAnswers(deskStoredAnswers().filter(g=>g.thread !== thread || (message != null && g.message !== message)));
+    const draft = desk.drafts.get(thread);
+    if (draft?.answers) {
+      if (message == null) delete draft.answers;
+      else delete draft.answers[message];
     }
-    box.appendChild(head);
-    if (active) box.appendChild(el("div","请在电脑上的 Codex 原会话中作答，回答后这里会同步更新。","td-qa-label"));
+  }
+  function deskAnswerGroup(draft, thread, block, fields, desktop) {
+    const message = String(block.id), turn = block.turn_id;
+    const key = JSON.stringify([thread,turn,message,desktop,fields.map(q=>q.id)]);
+    draft.answers ||= Object.create(null);
+    if (draft.answers[message]?.key === key) return draft.answers[message];
+    const saved = deskStoredAnswers().find(g=>g.key === key && g.rows.length === fields.length);
+    const rows = fields.map((q,i)=>{
+      const row = saved?.rows[i], index = row?.index;
+      const choice = Number.isInteger(index) && index >= 0 && q.options?.[index] || "";
+      const note = !!choice && row?.note === true && !desktop;
+      const text = (!choice || note) && typeof row?.text === "string" && row.text.length <= 4000 ? row.text : "";
+      return {choice,text,note};
+    });
+    return draft.answers[message] = {key,rows,restored:!!saved,save() {
+      const groups = deskStoredAnswers().filter(g=>g.thread !== thread || g.message !== message);
+      if (rows.some(a=>a.choice || a.text)) {
+        // Store an option index, never the transcript or option descriptions.
+        const values = rows.map((a,i)=>({index:a.choice ? fields[i].options.indexOf(a.choice) : -1,
+          text:a.text,note:a.note}));
+        groups.push({key,thread,turn,message,at:Date.now(),rows:values});
+      }
+      this.restored = false;
+      this.volatile = !deskStoreAnswers(groups);
+    }};
+  }
+  function deskAnswerText(a) {
+    return a.choice ? [a.choice,a.note && a.text.trim()].filter(Boolean).join("\n") : a.text.trim();
+  }
+  function deskPlanHistory(box, msg, answered) {
+    box.appendChild(el("span","计划提问 · "+(answered ? "已回答" : "历史提问"),"td-qa-label"));
     for (const [index,q] of msg.questions.entries()) {
       const part = el(q.options?.length ? "details" : "div",undefined,"td-plan");
       part.appendChild(el(q.options?.length ? "summary" : "b",
         (msg.questions.length > 1 ? (index+1)+". " : "")+q.title));
-      if (q.options?.length) part.open = active;
       for (const [i,value] of (q.options || []).entries()) {
         const option = el("div",undefined,"td-plan-option");
         option.appendChild(el("span",value));
@@ -7682,11 +7758,201 @@
       box.appendChild(part);
     }
   }
+  async function deskCopyAnswers(value, status, pending=true) {
+    try {
+      await navigator.clipboard.writeText(value);
+      status.textContent = pending ? "已复制，尚未提交。请在 Codex 原会话中确认。" : "已复制草稿，请核对原会话。";
+    } catch {
+      window.prompt("请手动复制回答，再到 Codex 原会话确认",value);
+    }
+  }
+  function deskQuestionField(q,index,count,a,desktop,name,changed) {
+    const field = el("fieldset",undefined,desktop ? "td-q-field td-plan" : "td-q-field");
+    field.appendChild(el("legend",(count > 1 ? (index+1)+". " : "") + q.title,"td-question"));
+    const radios = [], input = el("textarea"), extra = el("button",undefined,"td-qa-extra");
+    extra.type = "button";
+    const sync = ()=>{
+      for (const [i,radio] of radios.entries()) radio.checked = q.options[i] === a.choice;
+      input.placeholder = a.note ? "补充所选答案…" : radios.length ? "或直接填写答案…" : "输入回答…";
+      input.classList.toggle("custom",!!a.text.trim() && !a.choice);
+      extra.hidden = desktop ? count === 1 || !deskAnswerText(a) : !a.choice;
+      extra.textContent = desktop ? "复制本题" : a.note ? "取消补充" : "补充说明";
+      field.classList.remove("incomplete");
+      input.removeAttribute("aria-invalid");
+    };
+    for (const [i,value] of (q.options || []).entries()) {
+      const label = el("label",undefined,"td-choice"), radio = el("input");
+      radio.name = name+"-"+index;
+      radio.type = "radio";
+      radio.onchange = ()=>{
+        if (!radio.checked) return;
+        a.choice = value;
+        if (!a.note) input.value = a.text = "";
+        sync();
+        changed();
+      };
+      radios.push(radio);
+      const description = el("span",value);
+      if (q.descriptions?.[i]) description.appendChild(el("span",q.descriptions[i],"td-qa-label"));
+      label.append(radio,description);
+      field.appendChild(label);
+    }
+    input.value = a.text;
+    input.setAttribute("aria-label","回答第 "+(index+1)+" 个问题");
+    input.maxLength = 4000;
+    input.oninput = ()=>{
+      a.text = input.value;
+      if (!a.note && a.text.trim()) a.choice = "";
+      sync();
+      changed();
+    };
+    extra.onclick = ()=>{
+      a.note = !a.note;
+      if (!a.note) input.value = a.text = "";
+      sync();
+      changed();
+      input.focus();
+    };
+    field.append(input,extra);
+    sync();
+    return {field,input,extra,radios};
+  }
+  // The bottom bar always acts on one question card OR the regular composer.
+  // Keep each card's own buttons and closures when polling or changing focus.
+  function deskShowAnswer(box) {
+    const slot = $("#tdReplySlot");
+    const target = box?.replyPanel;
+    if (target) {
+      if (slot.firstChild !== target) slot.replaceChildren(target);
+      $("#tdReplyTitle").textContent = target.caption;
+    } else if (slot.firstChild) slot.replaceChildren();
+    $("#tdReply").hidden = !target;
+    $("#tdCompose").hidden = !!target;
+  }
+  function deskQuestionForm(box, block, fields, desktop, state) {
+    const draft = desk.draft, tid = desk.id, id = block.id;
+    const group = deskAnswerGroup(draft,tid,block,fields,desktop);
+    const ready = el("span",undefined,"td-qa-count"), note = el("div",undefined,"td-qa-label");
+    const feedback = el("div",undefined,"td-qa-feedback"), bar = el("div",undefined,"td-qa-submit");
+    const submit = el("button",undefined,"btn primary small"), head = el("div",undefined,"td-plan-state");
+    const queue = !desktop && state === "running" && block.can_queue === true;
+    const offline = queue && block.can_steer === false;
+    const local = ["127.0.0.1","localhost","[::1]"].includes(location.hostname);
+    const mode = el("select");
+    submit.type = "button";
+    feedback.setAttribute("role","status");
+    head.append(el("strong",desktop ? "计划提问 · 原会话确认" : "待回答"),ready);
+    box.appendChild(head);
+    if (desktop) {
+      note.textContent = "可在这里选填和复制草稿。请在电脑上的 Codex 原会话提交，确认后自动同步。";
+      box.appendChild(note);
+    }
+    const changed = ()=>{
+      group.error = "";
+      group.save();
+      refresh();
+    };
+    const controls = fields.map((q,i)=>{
+      const control = deskQuestionField(q,i,fields.length,group.rows[i],desktop,"question-"+id,changed);
+      if (desktop) control.extra.onclick = ()=>deskCopyAnswers(deskAnswerText(group.rows[i]),feedback);
+      box.appendChild(control.field);
+      return control;
+    });
+    if (queue && !offline) {
+      mode.setAttribute("aria-label","回答方式");
+      mode.add(new Option("插入本轮","steer"));
+      mode.add(new Option("下一轮","queue"));
+      mode.value = group.mode || "steer";
+      mode.onchange = ()=>{ group.mode = mode.value; group.error = ""; refresh(); };
+      bar.appendChild(mode);
+    } else if ((desktop || offline) && local) {
+      bar.appendChild(queueChatLink(tid,"在 Codex 中回答"));
+    } else if (!desktop && !offline) bar.appendChild(el("span",state === "running" ? "发送到本轮" : "原回合已结束"));
+    bar.appendChild(submit);
+    const panel = box.replyPanel = el("div");
+    panel.append(feedback,bar);
+    box.onfocusin = ()=>{
+      if (desk.draft !== draft || !box.isConnected) return;
+      draft.answerId = id;
+      deskShowAnswer(box);
+    };
+    const invalid = ()=>group.rows.findIndex(a=>!deskAnswerText(a) || deskAnswerText(a).length > 4000);
+    const refresh = box.updateButton = ()=>{
+      const busy = desk.busy, bad = invalid();
+      const done = group.rows.filter(a=>deskAnswerText(a) && deskAnswerText(a).length <= 4000).length;
+      const disabled = !desktop && (!goalState.enabled || goalState.backendCompatible === false);
+      const queued = offline || queue && mode.value === "queue";
+      ready.textContent = (desktop ? "已填 " : "已答 ")+done+"/"+fields.length;
+      panel.caption = (desktop ? "计划草稿" : "回答提问")+" "+done+"/"+fields.length+" · "+fields[0].title;
+      if (panel.isConnected) $("#tdReplyTitle").textContent = panel.caption;
+      submit.disabled = busy || disabled || !!group.sent;
+      submit.textContent = group.sent ? (group.sent === "queued" ? "已排队" : "回答已提交") :
+        group.sending ? "提交中…" : bad >= 0 ? "去第 "+(bad+1)+" 题" :
+        desktop ? "复制回答" : state === "ended" ? "回答并开始下一轮" : queued ? "排到下一轮" : "提交回答";
+      submit.classList.toggle("primary",bad < 0);
+      submit.classList.toggle("ghost",bad >= 0);
+      const issue = bad < 0 ? "" : deskAnswerText(group.rows[bad]) ? "第 "+(bad+1)+" 题超过 4000 字" :
+        "第 "+(bad+1)+" 题还没回答";
+      const hint = disabled ? "会话操作暂不可用，请检查服务状态。" : group.error || issue ||
+        (offline ? "无法插入本轮。排队后将在本轮结束时发送。" :
+        !desktop && block.not_sent && !queued ? "上次连接失败，未发出。可重试或选择下一轮。" :
+        queued ? "本轮结束后发送，将开始下一轮。" : "");
+      feedback.textContent = [group.volatile ? "浏览器无法暂存，请勿刷新" : group.restored ? "已恢复草稿" : "",
+        group.sent || group.sending ? "" : hint].filter(Boolean).join(" · ");
+      feedback.classList.toggle("warn",!!group.error || !!block.not_sent && !queued || disabled);
+      mode.disabled = busy || !!group.sent;
+      for (const c of controls) c.field.disabled = busy || !!group.sent;
+    };
+    submit.onclick = ()=>{
+      if (submit.disabled || tid !== desk.id || draft !== desk.draft || !submit.isConnected || !box.isConnected ||
+          draft.answers?.[id] !== group || box.updateButton !== refresh) return;
+      const bad = invalid();
+      if (bad >= 0) {
+        const c = controls[bad];
+        c.field.classList.add("incomplete");
+        c.input.setAttribute("aria-invalid","true");
+        c.field.scrollIntoView({block:"nearest",behavior:"instant"});
+        (c.radios.some(r=>r.checked) || !c.radios.length ? c.input : c.radios[0]).focus({preventScroll:true});
+        return;
+      }
+      const values = group.rows.map(deskAnswerText);
+      if (desktop) {
+        const value = values.length === 1 ? values[0] : values.map((v,i)=>(i+1)+". "+v).join("\n");
+        return deskCopyAnswers(value,feedback);
+      }
+      const answers = Object.fromEntries(fields.map((q,i)=>[q.id,values[i]]));
+      const body = {message_id:id,turn_id:block.turn_id,turn_state:state,answers};
+      if (queue) body.mode = offline ? "queue" : mode.value;
+      group.error = "";
+      group.sending = true;
+      deskWrite("answer",body,body.mode === "queue" || state === "ended" ? "回答已排到下一轮。" : "回答已提交。");
+    };
+    box.onkeydown = event=>{
+      // A poll can change a live question to a new-turn action. Require an
+      // explicit button click for that transition, never repurpose a hotkey.
+      if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing &&
+          !desktop && !offline && state === "running") {
+        event.preventDefault();
+        event.stopPropagation();
+        submit.click();
+      }
+    };
+    refresh();
+  }
   function deskQuestionCards() {
     const draft = desk.draft, tid = desk.id, data = desk.data;
     if (!data || !draft) return;
     const current = data.execution || {};
     const blocks = new Map((data.pending_questions || []).map(b=>[String(b.id),b]));
+    if (!data.unavailable && current.turn_id && ["running","ended"].includes(current.state)) {
+      const groups = deskStoredAnswers();
+      const keep = groups.filter(g=>{
+        if (g.thread !== tid) return true;
+        const b = blocks.get(g.message);
+        return g.turn === current.turn_id && b && (!b.submitted || ["unknown","unconfirmed"].includes(b.submitted));
+      });
+      if (keep.length !== groups.length) deskStoreAnswers(keep);
+    }
     const answered = new Map((draft.messages || []).flatMap(m=>(m.answers||[]).map(a=>[a.id,a.answer])));
     const pending = [];
     for (const box of $("#tdFeed").querySelectorAll(".td-qa")) {
@@ -7696,95 +7962,49 @@
       const fields = msg.questions.filter(q=>!answered.has(q.id));
       const desktop = msg.reply_via === "desktop" || block?.reply_via === "desktop";
       const active = live && fields.length && !sent &&
-        (desktop ? current.state === "running" : goalState.enabled && ["running","ended"].includes(current.state)) &&
+        (desktop ? current.state === "running" : ["running","ended"].includes(current.state)) &&
         fields.length === block.questions?.length &&
         fields.every((q,i)=>q.id === block.questions[i].id);
       if (active) pending.push(box);
-      const sig = JSON.stringify([desktop,!!active,current.state,block?.submitted,fields.map(q=>q.id)]);
+      const sig = JSON.stringify([desktop,!!active,current.state,block?.turn_id,sent,block?.not_sent,
+        block?.can_queue,block?.can_steer,fields.map(q=>q.id)]);
       if (box.signature === sig) { box.updateButton?.(); continue; }
       box.signature = sig;
       box.replaceChildren();
-      box.updateButton = null;
-      if (desktop) {
-        deskPlanQuestions(box,msg,!!active,!fields.length);
+      box.updateButton = box.onkeydown = box.onfocusin = box.replyPanel = null;
+      if (active) {
+        deskQuestionForm(box,block,fields,desktop,current.state);
         continue;
       }
-      if (!active) {
+      if (desktop) deskPlanHistory(box,msg,!fields.length);
+      else {
         for (const q of msg.questions) box.appendChild(el("span",q.title,"td-question"));
-        box.appendChild(el("span", !fields.length ? "已回答" :
-          ["unknown","unconfirmed"].includes(block?.submitted) ? "送达待确认，请核对记录" :
+        box.appendChild(el("span",!fields.length ? "已回答" :
+          ["unknown","unconfirmed"].includes(sent) ? "送达待确认，请先核对对话和队列，未自动重发。" :
+          sent === "queued" ? "回答已排到下一轮" :
           sent ? "回答已提交" : "历史提问","td-qa-label"));
-        if (draft.answers?.[msg.id]) {
-          const saved = Object.values(draft.answers[msg.id]).map(a=>[a.choice, a.text].filter(Boolean).join("\n")).filter(Boolean);
-          if ((!sent || ["unknown","unconfirmed"].includes(sent)) && fields.length && saved.length) {
-            const copy = el("button","取回回答草稿","btn small ghost");
-            copy.type = "button";
-            copy.onclick = ()=>{
-              if (desk.busy || draft !== desk.draft) return;
-              $("#tdText").value = [draft.text,...saved].filter(Boolean).join("\n");
-              $("#tdText").dispatchEvent(new Event("input"));
-              delete draft.answers[msg.id];
-              copy.remove();
-              $("#tdText").focus();
-            };
-            box.appendChild(copy);
-          } else delete draft.answers[msg.id];
-        }
-        continue;
       }
-      const state = current.state;
-      draft.answers ||= Object.create(null);
-      const entries = draft.answers[msg.id] ||= Object.create(null);
-      const submit = el("button", state === "running" ? "提交回答" : "回答并开始下一轮","btn primary small");
-      submit.type = "button";
-      const text = q => {
-        const a = entries[q.id];
-        return [a.choice,a.text.trim()].filter(Boolean).join("\n");
-      };
-      const refresh = box.updateButton = ()=>{
-        submit.disabled = desk.busy || fields.some(q=>!text(q) || text(q).length > 4000);
-        for (const field of box.querySelectorAll("textarea,input")) field.disabled = desk.busy;
-      };
-      for (const [index,q] of fields.entries()) {
-        const answer = entries[q.id] ||= {choice:"",text:""};
-        box.appendChild(el("span",(fields.length > 1 ? (index+1)+". " : "") + q.title,"td-question"));
-        for (const value of q.options || []) {
-          const row = el("label",undefined,"td-choice"), radio = el("input");
-          radio.name = "question-"+msg.id+"-"+index;
-          radio.type = "radio";
-          radio.checked = answer.choice === value;
-          radio.onchange = ()=>{answer.choice=value;refresh();};
-          row.append(radio,el("span",value));
-          box.appendChild(row);
+      const group = draft.answers?.[msg.id] || (block && ["unknown","unconfirmed"].includes(sent) &&
+        deskAnswerGroup(draft,tid,block,fields,desktop));
+      if (group && fields.length && (!sent || ["unknown","unconfirmed"].includes(sent))) {
+        const values = group.rows.map(deskAnswerText).filter(Boolean);
+        if (values.length) {
+          const copy = el("button","复制未确认的草稿","btn small ghost"), note = el("span",undefined,"td-qa-label");
+          copy.type = "button";
+          copy.onclick = ()=>deskCopyAnswers(values.join("\n"),note,false);
+          box.append(copy,note);
         }
-        if (q.options?.length) {
-          const row = el("label",undefined,"td-choice"), radio = el("input");
-          radio.name = "question-"+msg.id+"-"+index;
-          radio.type = "radio";
-          radio.checked = !answer.choice && !!answer.text;
-          radio.onchange = ()=>{answer.choice="";refresh();input.focus();};
-          row.append(radio,el("span","自己填写"));
-          box.appendChild(row);
-        }
-        const input = el("textarea");
-        input.value = answer.text;
-        input.placeholder = q.options?.length ? "补充说明，或直接填写答案…" : "输入回答…";
-        input.setAttribute("aria-label","回答第 "+(index+1)+" 个问题");
-        input.maxLength = 4000;
-        input.oninput = ()=>{answer.text=input.value;refresh();};
-        box.appendChild(input);
-      }
-      const bar = el("div",undefined,"td-qa-submit");
-      bar.append(el("span",state==="running" ? "发送到本轮" : "原回合已结束"),submit);
-      box.appendChild(bar);
-      submit.onclick = ()=>{
-        if (submit.disabled || tid !== desk.id || !box.isConnected || draft !== desk.draft) return;
-        const answers = Object.fromEntries(fields.map(q=>[q.id,text(q)]));
-        deskWrite("answer",{message_id:msg.id,turn_id:block.turn_id,turn_state:state,answers},"回答已提交。");
-        refresh();
-      };
-      refresh();
+      } else if (group) deskForgetAnswers(tid,String(msg.id));
     }
+    if (!pending.length) draft.answerId = undefined;
+    const chosen = pending.find(b=>b.entry.id === draft.answerId) ||
+      (draft.answerId === undefined && pending.find(b=>b.entry.id === desk.restoredQuestion));
+    if (pending.length) desk.restoredQuestion = null;
+    const writing = draft.text || draft.photos?.length || draft.reading || draft.answerId === null ||
+      document.activeElement === $("#tdText");
+    const selected = chosen || (!writing && pending[0]);
+    if (selected) draft.answerId = selected.entry.id;
+    deskShowAnswer(selected);
     const jump = $("#tdQuestions");
     // A new question can arrive while the user is reading a non-overlapping
     // history page. Show the shortcut without discarding their reading position.
@@ -7792,7 +8012,7 @@
       const block = blocks.get(String(m.id));
       return block && !block.submitted && block.turn_id === current.turn_id;
     });
-    const first = pending[0]?.entry || unseen;
+    const first = selected?.entry || pending[0]?.entry || unseen;
     jump.hidden = !first;
     const count = pending.length || (unseen ? 1 : 0);
     jump.textContent = count > 1 ? "待回答 "+count : first?.reply_via === "desktop" ? "查看提问" : "待回答";
@@ -7801,8 +8021,12 @@
       if (draft !== desk.draft || tid !== desk.id) return;
       deskTab("progress");
       if (!pending.length && unseen && draft.latest) $("#tdLatest").click();
-      const box = pending[0] || Array.from($("#tdFeed").querySelectorAll(".td-qa"))
+      const box = chosen || pending[0] || Array.from($("#tdFeed").querySelectorAll(".td-qa"))
         .find(node=>node.entry.id === unseen?.id);
+      if (box?.replyPanel) {
+        draft.answerId = box.entry.id;
+        deskShowAnswer(box);
+      }
       box?.scrollIntoView({block:"start",behavior:"instant"});
       box?.querySelector("input,textarea,a,summary")?.focus({preventScroll:true});
     };
@@ -8069,7 +8293,7 @@
     } else if (first || follow) {
       deskRestore();
       if (follow && !$("#tdQuestions").hidden && desk.tab === "progress" &&
-          added.some(m=>m.reply_via === "desktop" && m.questions)) {
+          added.some(m=>m.questions)) {
         feed.querySelector(".td-qa:has(.td-plan-state strong)")?.scrollIntoView({block:"start",behavior:"instant"});
       }
     }
@@ -8118,7 +8342,7 @@
     desk.receiptsSig = signature;
     const states = {queued:"已排队",accepted:"已插入本轮",cancelled:"已撤回",unknown:"送达未确认",sending:"发送中",
       started:"已启动",running:"运行中",completed:"已完成",interrupted:"已中断",failed:"执行失败",confirming:"等待启动确认",
-      unconfirmed:"未确认启动",changed:"回合变化，未发送"};
+      unconfirmed:"未确认启动",changed:"回合变化，未发送",not_sent:"未连接，回答未发送"};
     const liveQids = new Set((data.queue || []).map(q=>q.queued_id).filter(Boolean));
     receipts.textContent = histList.textContent = "";
     let histCount = 0;
@@ -8220,6 +8444,7 @@
   async function deskWrite(action,body,feedback) {
     if (!desk.id || desk.busy) return;
     const id = desk.id, draft = desk.draft;
+    const answer = action === "answer" && draft.answers?.[body.message_id];
     stopDeskPoll();
     desk.pending.set(id,action);
     desk.readError = false;
@@ -8242,7 +8467,10 @@
           deskAttachments();
         }
       }
-      if (action === "answer" && draft.answers) delete draft.answers[body.message_id];
+      if (answer) {
+        answer.sent = result.state || "accepted";
+        deskForgetAnswers(id,String(body.message_id));
+      }
       if (action === "model" && id === desk.id && desk.data) {
         if (Object.hasOwn(body,"model")) {
           desk.data.model = result.model ?? (body.model || null);
@@ -8263,6 +8491,7 @@
         result.state === "deferred" ? "已保存，等待下次 Switcher 续跑时应用。" : feedback, !!result.failed);
     } catch(err) {
       report(err.message,true);
+      if (answer) answer.error = err.message;
       if (action === "model" && ["model_changed","invalid_effort","invalid_model"].includes(err.data?.error)) {
         desk.modelLoaded = 0;
       }
@@ -8272,6 +8501,7 @@
         if (id === desk.id && desk.data) deskRender(desk.data);
       }
     } finally {
+      if (answer) answer.sending = false;
       desk.pending.delete(id);
       if (desk.id === id) {
         if (action === "model") deskModels();
@@ -8318,6 +8548,7 @@
           resumeRequests.delete(id);
           resumeQueueExpanded.delete(id);
           desk.previews.delete(id);
+          deskForgetAnswers(id);
           desk.drafts.delete(id);
           desk.selected.delete(id);
         });
@@ -8645,6 +8876,7 @@
       desk.feedReady = desk.readError = false;
       desk.draft = desk.drafts.get(id) || {text:"",mode:"queue",turn:null};
       desk.drafts.set(id,desk.draft);
+      deskShowAnswer(null);
       $("#tdText").value = desk.draft.text;
       $("#tdQuestions").hidden = true;
       deskAttachments();
@@ -8758,6 +8990,8 @@
     desk.candidates = candidates;
     deskBatchRender();
     const prior = candidates.find(row=>row.thread_id === (desk.id || desk.preferred));
+    const reopenAnswer = !desk.id && prior && prior.thread_id === desk.answerPreferred;
+    if (candidates.length) desk.answerPreferred = null;
     if (candidates.length) desk.preferred = null;
     const selected = prior || (!desk.holdSelection && candidates[0]);
     if (desk.mobile && desk.detail && !prior) deskBack();
@@ -8770,6 +9004,10 @@
       $("#tdFeed").textContent = $("#tdControls").textContent = $("#tdHeader").textContent = "";
       return;
     }
+    if (reopenAnswer && desk.mobile) {
+      deskSelect(prior);
+      return;
+    }
     if (desk.mobile && !desk.detail) {
       if (prior) desk.item = prior;
       return;
@@ -8777,6 +9015,27 @@
     deskSelect(selected,false);
   }
   function initTaskDesk() {
+    deskStoreAnswers(deskStoredAnswers());
+    // Restore the question that was actually on screen, including a card the
+    // user hadn't started filling. Never open an unrelated, older draft.
+    const focusKey = answerStorageKey+".focus";
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(focusKey) || "null");
+      sessionStorage.removeItem(focusKey);
+      if (typeof saved?.thread === "string" && Date.now()-saved.at < answerTTL &&
+          !desk.preferred && window.location?.hash === "#resumeQueue") {
+        desk.preferred = desk.answerPreferred = saved.thread;
+        desk.restoredQuestion = saved.message;
+      }
+    } catch {}
+    window.addEventListener?.("pagehide",()=>{
+      try {
+        if (activePage === "resumeQueue" && (!desk.mobile || desk.detail) && desk.tab === "progress" &&
+            desk.draft?.answerId != null && !$("#tdReply").hidden) {
+          sessionStorage.setItem(focusKey,JSON.stringify({thread:desk.id,message:desk.draft.answerId,at:Date.now()}));
+        } else sessionStorage.removeItem(focusKey);
+      } catch {}
+    });
     const narrow = window.matchMedia?.("(max-width: 760px)");
     desk.mobile = !!narrow?.matches;
     narrow?.addEventListener("change",event=>{
@@ -8805,6 +9064,12 @@
       renderResumeQueue();
     });
     $("#tdBack").addEventListener("click",deskBack);
+    $("#tdWriteMessage").addEventListener("click",()=>{
+      if (!desk.draft) return;
+      desk.draft.answerId = null;
+      deskShowAnswer(null);
+      $("#tdText").focus({preventScroll:true});
+    });
     $("#tdFeed").addEventListener("scroll",()=>{
       if (!desk.draft || !desk.data || desk.tab !== "progress" || !$("#tdFeed").clientHeight) return;
       deskRemember();
@@ -10363,7 +10628,10 @@
         const response = await fetch("/api/updates/"+action,{headers,cache:"no-store",signal:controller.signal,
           ...(write ? {method:"POST",body:JSON.stringify({confirm:true,...body})} : {})});
         const result = await response.json();
-        if (response.status === 401 && result.error === "remote_denied") location.replace("/");
+        if (response.status === 401 && result.error === "remote_denied") {
+          deskStoreAnswers([]);
+          location.replace("/");
+        }
         if (!response.ok || !result.ok) {
           const error = new Error(result.message || "当前操作不可用，请刷新后重试。");
           error.declined = response.status >= 400 && response.status < 500;

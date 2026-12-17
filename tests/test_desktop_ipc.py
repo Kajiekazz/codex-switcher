@@ -2,8 +2,9 @@
 import json
 import struct
 import unittest
+from unittest.mock import patch
 
-from codex_switcher.desktop_ipc import DesktopControl, DesktopIpcError
+from codex_switcher.desktop_ipc import DesktopControl, DesktopIpcError, DesktopNotSent, WindowsPipe
 
 
 class FakePipe:
@@ -47,6 +48,29 @@ class FakePipe:
 
 
 class DesktopControlTests(unittest.TestCase):
+    def test_steer_availability_does_not_open_a_connection(self):
+        with patch.object(WindowsPipe, "available", return_value=False), patch.object(WindowsPipe, "__init__") as open_pipe:
+            self.assertFalse(DesktopControl().can_steer())
+            self.assertTrue(DesktopControl(FakePipe).can_steer())
+            open_pipe.assert_not_called()
+
+    def test_only_errors_before_writing_the_action_are_known_to_be_unsent(self):
+        def disconnected():
+            raise DesktopIpcError("desktop_ipc_unavailable")
+
+        for factory in (disconnected, lambda: FakePipe(owner_error="not-found")):
+            with self.assertRaises(DesktopNotSent):
+                DesktopControl(factory).steer("chat", "turn", "hi", "client", check_turn=lambda: True)
+
+        class LostReply(FakePipe):
+            def read(self, size, deadline):
+                if any(row.get("method") == "thread-follower-steer-turn" for row in self.messages):
+                    raise DesktopIpcError("desktop_ipc_unavailable")
+                return super().read(size, deadline)
+        with self.assertRaises(DesktopIpcError) as raised:
+            DesktopControl(LostReply).steer("chat", "turn", "hi", "client", check_turn=lambda: True)
+        self.assertNotIsInstance(raised.exception, DesktopNotSent)
+
     def test_stop_discovers_owner_and_targets_only_the_confirmed_turn(self):
         pipe = FakePipe()
         result = DesktopControl(lambda: pipe).interrupt("chat", "turn")

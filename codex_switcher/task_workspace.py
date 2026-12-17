@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 
 from . import config, dpapi, task_images
 from .appserver import AppServerError
-from .desktop_ipc import DesktopIpcError
+from .desktop_ipc import DesktopIpcError, DesktopNotSent
 from .goals import held_thread_ids
 from .model_access import thread_settings
 from .queue_watch import queue_row_present, thread_archived, thread_queue_items
@@ -273,10 +273,21 @@ class TaskWorkspace:
         pending = preference.get("pending_effort") or {}
         page = self.progress.read(tid)
         questions = pending_questions(page, current)
+        can_steer = None
         for block in questions:
+            if block.get("reply_via") == "desktop":
+                continue
+            if current["state"] == "running":
+                block["can_queue"] = True
+                if can_steer is None:
+                    probe = getattr(self.service._desktop_control, "can_steer", None)
+                    can_steer = probe is None or probe() is not False
+                block["can_steer"] = can_steer
             key = self._answer_key(tid, block)
             sent = next((a for a in actions if a.get("request_id") == key), None)
-            if sent and sent.get("state") not in {"cancelled", "changed"}:
+            if sent and sent.get("state") == "not_sent":
+                block["not_sent"] = True
+            elif sent and sent.get("state") not in {"cancelled", "changed"}:
                 block["submitted"] = self._action_state(sent)
         return {"ok": True, "thread_id": tid, **page, "execution": current,
                 "pending_questions": questions,
@@ -629,8 +640,13 @@ class TaskWorkspace:
                    "answer": _text(answers[q["id"]], 4000)} for q in block["questions"]]
         key = self._answer_key(tid, block)
         active = state["state"] == "running"
-        return self.message(tid, {"mode": "steer" if active else "queue",
-                                  "turn_id": turn if active else None, "observed_turn": turn if active else None,
+        # Queueing can start a paid turn. Only an explicit choice or an
+        # acknowledged ended turn permits it. Never fall back on IPC errors.
+        mode = data.get("mode", "steer" if active else "queue")
+        if mode not in ("steer", "queue") or (not active and mode != "queue"):
+            raise TaskError("invalid_mode", "请重新选择回答方式。")
+        return self.message(tid, {"mode": mode, "turn_id": turn if mode == "steer" else None,
+                                  "observed_turn": turn if active else None,
                                   "request_id": key, "text": reply_text(values)}, check_question=lambda: locate() == block)
 
     def message(self, tid, data, *, check_question=None):
@@ -654,7 +670,7 @@ class TaskWorkspace:
 
         with self.lock:
             existing = next((a for a in self.actions if a["request_id"] == key), None)
-            if existing and check_question and existing["state"] in {"changed", "cancelled"}:
+            if existing and check_question and existing["state"] in {"changed", "cancelled", "not_sent"}:
                 self.actions.remove(existing)
                 existing = None
             if existing:
@@ -725,6 +741,9 @@ class TaskWorkspace:
                 self._finish(row, state="changed")
             raise
         except (DesktopIpcError, AppServerError, OSError) as exc:
+            if check_question and mode == "steer" and isinstance(exc, DesktopNotSent):
+                self._finish(row, state="not_sent")
+                raise TaskError("answer_not_sent", "未连接到原会话，回答没有发出。可重试或选择下一轮。") from exc
             # A failure to refresh the tracker after a successful queue/add
             # must not erase the id required to withdraw that message.
             if row.get("queued_id"):
