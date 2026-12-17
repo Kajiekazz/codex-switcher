@@ -19,6 +19,7 @@ from .goals import held_thread_ids
 from .model_access import thread_settings
 from .queue_watch import queue_row_present, thread_archived, thread_queue_items
 from .resume_execution import rollout_cursor
+from .shared_input import SharedInput, Unavailable, Unconfirmed
 from .task_progress import ProgressReader, StaleCursor, display_text, pending_questions, reply_text, _answers
 
 
@@ -82,6 +83,7 @@ class TaskWorkspace:
         self.catalog = None
         self.catalog_generation = 0
         self.progress = ProgressReader()
+        self.shared_input = SharedInput()
         self.preferences = {}
         self.actions = []
         self.broken = False
@@ -274,10 +276,9 @@ class TaskWorkspace:
         page = self.progress.read(tid)
         questions = pending_questions(page, current)
         can_steer = None
+        plan = next((b for b in reversed(questions) if b.get("reply_via") == "desktop"), None)
         for block in questions:
-            if block.get("reply_via") == "desktop":
-                continue
-            if current["state"] == "running":
+            if block.get("reply_via") != "desktop" and current["state"] == "running":
                 block["can_queue"] = True
                 if can_steer is None:
                     probe = getattr(self.service._desktop_control, "can_steer", None)
@@ -289,6 +290,10 @@ class TaskWorkspace:
                 block["not_sent"] = True
             elif sent and sent.get("state") not in {"cancelled", "changed"}:
                 block["submitted"] = self._action_state(sent)
+            if block is plan and current.get("waiting_for_input") and not block.get("submitted"):
+                token = self.shared_input.preview(tid, block)
+                if token:
+                    block["answer_token"] = token
         return {"ok": True, "thread_id": tid, **page, "execution": current,
                 "pending_questions": questions,
                 "model": preference.get("model"), "current_model": settings.get("model"),
@@ -624,14 +629,21 @@ class TaskWorkspace:
             current = self._current(tid)
             if current.get("turn_id") != turn or current.get("state") != state.get("state"):
                 return None
-            return next((b for b in pending_questions(self.progress.read(tid), current)
-                         if b["id"] == message), None)
+            pending = pending_questions(self.progress.read(tid), current)
+            block = next((b for b in pending if b["id"] == message), None)
+            if block and block.get("reply_via") == "desktop":
+                if block is not next(b for b in reversed(pending) if b.get("reply_via") == "desktop"):
+                    return None
+                if state.get("waiting_for_input") and not current.get("waiting_for_input"):
+                    return None
+            return block
         block = locate()
         if not block:
             raise TaskError("question_changed", "问题已回答或已失效，请查看最新对话。")
-        if block.get("reply_via") == "desktop":
-            # A plan prompt expects a response to a server-initiated RPC on
-            # the owning connection. A steer or queued turn cannot resolve it.
+        plan = block.get("reply_via") == "desktop"
+        token = data.get("answer_token")
+        if plan and (data.get("mode") != "plan" or not state.get("waiting_for_input")
+                     or not isinstance(token, str) or not re.fullmatch(r"[a-f0-9]{64}", token)):
             raise TaskError("desktop_answer_required", "请在 Codex 原会话回答这组计划问题。")
         answers = data.get("answers")
         if not isinstance(answers, dict) or set(answers) != {q["id"] for q in block["questions"]}:
@@ -639,6 +651,8 @@ class TaskWorkspace:
         values = [{"questionItemId": q["id"], "question": q["title"],
                    "answer": _text(answers[q["id"]], 4000)} for q in block["questions"]]
         key = self._answer_key(tid, block)
+        if plan:
+            return self._plan_answer(tid, key, block, token, [q["answer"] for q in values], locate)
         active = state["state"] == "running"
         # Queueing can start a paid turn. Only an explicit choice or an
         # acknowledged ended turn permits it. Never fall back on IPC errors.
@@ -648,6 +662,58 @@ class TaskWorkspace:
         return self.message(tid, {"mode": mode, "turn_id": turn if mode == "steer" else None,
                                   "observed_turn": turn if active else None,
                                   "request_id": key, "text": reply_text(values)}, check_question=lambda: locate() == block)
+
+    def _plan_answer(self, tid, key, block, token, values, locate):
+        # Only an RPC response on the owning service can resolve a plan
+        # prompt. Neither a steer nor a queued user message is a fallback.
+        fingerprint = digest(json.dumps(values))
+        duplicate = self._duplicate(tid, key, "plan", fingerprint, question=True)
+        if duplicate:
+            return duplicate
+        row = {"request_id": key, "thread_id": tid, "turn_id": block["turn_id"],
+               "state": "sending", "mode": "plan", "at": _now(), "message_digest": fingerprint}
+        self._reserve(row)
+        try:
+            self.shared_input.submit(tid, block, token, values, lambda: locate() == block)
+        except Unavailable as exc:
+            self._finish(row, state="not_sent")
+            raise TaskError("answer_not_sent", "未能核对原题，回答未发出。请刷新或回 Codex 确认。") from exc
+        except Unconfirmed as exc:
+            self._finish(row, state="unknown")
+            raise TaskError("delivery_unknown", "尚未确认原会话收到回答，未自动重发。请先核对对话。") from exc
+        self._finish(row, state="accepted")
+        return {"ok": True, "state": "accepted"}
+
+    def _duplicate(self, tid, key, mode, fingerprint, *, question):
+        with self.lock:
+            existing = next((a for a in self.actions if a["request_id"] == key), None)
+            if existing and question and existing["state"] in {"changed", "cancelled", "not_sent"}:
+                self.actions.remove(existing)
+                return None
+            if existing:
+                if (existing.get("thread_id") != tid or existing.get("mode") != mode
+                        or existing.get("message_digest") != fingerprint):
+                    raise TaskError("request_conflict", "消息标识已使用，请重新确认内容。")
+                if existing["state"] == "changed":
+                    raise TaskError("turn_changed", "原回合已变化，请核对后重新发送。")
+                if existing["state"] in ("sending", "unknown"):
+                    raise TaskError("delivery_unknown", "上次发送尚未确认，已阻止重复提交。请先核对对话。")
+                return {"ok": True, "state": existing["state"], "duplicate": True}
+
+    def _reserve(self, row):
+        with self.lock:
+            # Preserve the ability to withdraw outstanding messages across a restart.
+            if len(self.actions) >= 200:
+                keep = [a for a in self.actions[:-100] if self._action_state(a) == "queued"]
+                self.actions = keep + self.actions[-100:]
+                if len(self.actions) >= 200:
+                    raise TaskError("queue_full", "待执行消息过多，请先处理队列。")
+            self.actions.append(row)
+            try:
+                self._save()
+            except TaskError:
+                self.actions.remove(row)
+                raise
 
     def message(self, tid, data, *, check_question=None):
         try:
@@ -668,20 +734,9 @@ class TaskWorkspace:
             return bool(expected and current.get("state") == "running" and current.get("turn_id") == expected
                         and not current.get("archived") and (not check_question or check_question()))
 
-        with self.lock:
-            existing = next((a for a in self.actions if a["request_id"] == key), None)
-            if existing and check_question and existing["state"] in {"changed", "cancelled", "not_sent"}:
-                self.actions.remove(existing)
-                existing = None
-            if existing:
-                if (existing.get("thread_id") != tid or existing.get("mode") != mode
-                        or existing.get("message_digest") != fingerprint):
-                    raise TaskError("request_conflict", "消息标识已使用，请重新确认内容。")
-                if existing["state"] == "changed":
-                    raise TaskError("turn_changed", "原回合已变化，请核对后重新发送。")
-                if existing["state"] in ("sending", "unknown"):
-                    raise TaskError("delivery_unknown", "上次发送尚未确认，已阻止重复提交。请先核对对话。")
-                return {"ok": True, "state": existing["state"], "duplicate": True}
+        duplicate = self._duplicate(tid, key, mode, fingerprint, question=bool(check_question))
+        if duplicate:
+            return duplicate
         if mode == "steer" and not same_turn():
             raise TaskError("turn_changed", "原回合已结束或变化，消息未发送。可以排到下一轮。")
         def queue_snapshot():
@@ -702,15 +757,7 @@ class TaskWorkspace:
             if not observed["observed_turn"]:
                 self.apply_pending_effort(tid)
             row.update(observed)
-        with self.lock:
-            # Preserve the ability to withdraw outstanding messages across a restart.
-            if len(self.actions) >= 200:
-                keep = [a for a in self.actions[:-100] if self._action_state(a) == "queued"]
-                self.actions = keep + self.actions[-100:]
-                if len(self.actions) >= 200:
-                    raise TaskError("queue_full", "待执行消息过多，请先处理队列。")
-            self.actions.append(row)
-            self._save()
+        self._reserve(row)
         try:
             if mode == "steer":
                 accepted = self.service._desktop_control.steer(

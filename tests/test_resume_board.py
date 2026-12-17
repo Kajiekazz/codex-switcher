@@ -15,6 +15,7 @@ from codex_switcher.appserver import AppServerError
 from codex_switcher.goal_resume import GoalResumeError, GoalResumeService, auto_resume_ids, set_auto_resume
 from codex_switcher.resume_queue import build_queue
 from codex_switcher.task_workspace import TaskError, digest
+from codex_switcher.shared_input import Unavailable, Unconfirmed
 from test_goal_resume import FakeSession, NullDesktop, _FakeClock
 
 STAMP = "2026-11-02T10:00:00Z"
@@ -849,6 +850,84 @@ class PauseTests(unittest.TestCase):
             service.workspace.write("answer", dict(data, turn_state="ended"))
         service._desktop_control.steer.assert_not_called()
         self.assertFalse(self.queue)
+
+    def shared_fixture(self):
+        service, page, data = self.question_fixture()
+        self.states["ordinary"]["waiting_for_input"] = True
+        page["messages"][0]["reply_via"] = "desktop"
+        shared = service.workspace.shared_input = mock.Mock()
+        shared.preview.return_value = "d"*64
+        data.update(mode="plan", answer_token=shared.preview.return_value)
+        return service, shared, page, data
+
+    def test_shared_plan_accepts_only_the_live_question_and_never_queues(self):
+        service, shared, page, data = self.shared_fixture()
+        block, = service.workspace.detail("ordinary")["pending_questions"]
+        self.assertEqual(block["answer_token"], data["answer_token"])
+        self.assertNotIn("can_queue", block)
+        self.assertNotIn("can_steer", block)
+        for changes in ({"mode":"steer"}, {"mode":"queue"}, {"confirm":False},
+                        {"answer_token":None}, {"turn_id":"other"}, {"answers":{}}):
+            with self.assertRaises(TaskError):
+                service.workspace.write("answer", dict(data, **changes))
+        shared.submit.assert_not_called()
+        self.assertEqual(service.workspace.write("answer", data)["state"], "accepted")
+        self.assertTrue(service.workspace.write("answer", data)["duplicate"])
+        shared.submit.assert_called_once()
+        tid, original, token, values, check = shared.submit.call_args.args
+        self.assertEqual((tid, original["id"], token, values), ("ordinary", "100", "d"*64, ["One"]))
+        self.assertTrue(check())
+        block, = service.workspace.detail("ordinary")["pending_questions"]
+        self.assertEqual(block["submitted"], "accepted")
+        self.assertNotIn("answer_token", block)
+        self.assertNotIn("One", service.workspace.path.read_text())
+        self.assertNotIn(token, service.workspace.path.read_text())
+        page["messages"].clear()
+        self.assertFalse(check())
+        service._desktop_control.steer.assert_not_called()
+        self.assertFalse(self.queue)
+
+    def test_shared_plan_disconnect_before_and_after_write_survives_reload(self):
+        service, shared, page, data = self.shared_fixture()
+        shared.submit.side_effect = [Unavailable(), Unconfirmed()]
+        for code in ("answer_not_sent", "delivery_unknown"):
+            with self.assertRaises(TaskError) as err:
+                service.workspace.write("answer", data)
+            self.assertEqual(err.exception.code, code)
+            block, = service.workspace.detail("ordinary")["pending_questions"]
+            if code == "answer_not_sent":
+                self.assertTrue(block["not_sent"])
+                self.assertIn("answer_token", block)
+            else:
+                self.assertEqual(block["submitted"], "unknown")
+                self.assertNotIn("answer_token", block)
+        restored = type(service.workspace)(service)
+        restored.progress.read = mock.Mock(return_value=page)
+        restored.shared_input = shared
+        with self.assertRaises(TaskError) as repeat:
+            restored.write("answer", data)
+        self.assertEqual(repeat.exception.code, "delivery_unknown")
+        self.assertEqual(shared.submit.call_count, 2)
+        service._desktop_control.steer.assert_not_called()
+        self.assertFalse(self.queue)
+
+    def test_shared_plan_ignores_old_request_and_inactive_turn(self):
+        service, shared, page, data = self.shared_fixture()
+        page["messages"].append(dict(page["messages"][0], id="201", questions=[dict(id="fresh",title="Next?")]))
+        old, new = service.workspace.detail("ordinary")["pending_questions"]
+        self.assertNotIn("answer_token", old)
+        self.assertIn("answer_token", new)
+        with self.assertRaises(TaskError) as stale:
+            service.workspace.write("answer", data)
+        self.assertEqual(stale.exception.code, "question_changed")
+        page["messages"].pop()
+        self.states["ordinary"].pop("waiting_for_input")
+        with self.assertRaises(TaskError):
+            service.workspace.write("answer", data)
+        shared.submit.assert_not_called()
+        self.states["ordinary"].update(turn_id="new", waiting_for_input=True)
+        self.assertFalse(service.workspace.detail("ordinary")["pending_questions"])
+        shared.preview.assert_called_once()
 
     def test_qa_ended_turn_queues_once_and_never_crosses_into_replacement(self):
         service, page, data = self.question_fixture()

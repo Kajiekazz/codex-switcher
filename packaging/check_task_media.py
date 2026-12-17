@@ -38,6 +38,7 @@ def run(output):
     url = "data:image/webp;base64," + base64.b64encode(picture("WEBP")).decode()
     writes, errors, sizes = [], [], []
     retries = []
+    shared_writes = []
 
     def intercept(route):
         req = route.request
@@ -63,6 +64,17 @@ def run(output):
         elif path in ("/api/tasks/answer", "/api/tasks/message"):
             assert req.headers["x-switcher-task"] == "dashboard"
             body = req.post_data_json
+            if body.get("mode") == "plan":
+                assert path.endswith("/answer") and body["thread_id"] == a and body["confirm"] is True
+                assert body["message_id"] == plan["id"] and body["turn_id"] == turn
+                assert body["turn_state"] == "running" and body["answer_token"] == plan["answer_token"]
+                shared_writes.append(body)
+                if len(shared_writes) == 1:
+                    plan.pop("answer_token")
+                    plan["not_sent"] = True
+                    return route.fulfill(status=409, json=dict(error="answer_not_sent", message="原题已断开，未发出。"))
+                plan["submitted"] = "accepted"
+                return route.fulfill(json=dict(ok=True, state="accepted"))
             if body["thread_id"] == b:
                 assert path.endswith("/answer") and body["confirm"] is True
                 retries.append(body)
@@ -240,6 +252,36 @@ def run(output):
             expect(loc("#tdReply")).to_contain_text("尚未提交")
             assert page.evaluate("window.testCopy") == "1. 电脑\n2. 自定义排版\n3. 保留单位"
             assert len(writes) == 3
+            # Live capability can disappear and return during a plan prompt.
+            # Never submit just because the page was reloaded or reconnected.
+            plan["answer_token"] = "a"*64
+            page.reload(wait_until="domcontentloaded")
+            expect(loc("#tdReply")).to_contain_text("提交到原题")
+            expect(loc("#tdReply select,#tdReply a")).to_have_count(0)
+            expect(loc(".td-qa-submit button")).to_have_text("提交回答")
+            expect(loc(".td-qa-submit button")).to_be_in_viewport()
+            expect(loc(".td-qa textarea").nth(1)).to_have_value("自定义排版")
+            assert not shared_writes
+            loc(".td-qa-submit button").click()
+            expect(loc(".td-qa-submit button")).to_have_text("复制回答")
+            expect(loc(".td-qa textarea").last).to_have_value("保留单位")
+            assert len(shared_writes) == 1
+            plan["answer_token"] = "b"*64
+            loc("#tdRefresh").click()
+            expect(loc(".td-qa-submit button")).to_have_text("提交回答")
+            expect(loc("#tdReply")).to_contain_text("上次未发出")
+            loc(".td-qa textarea").first.fill("任意屏幕")
+            expect(loc(".td-qa input:checked")).to_have_count(0)
+            page.reload(wait_until="domcontentloaded")
+            expect(loc(".td-qa textarea").first).to_have_value("任意屏幕")
+            loc(".td-qa-submit button").evaluate("(b)=>{b.click();b.click()}")
+            expect(loc(".td-qa")).to_contain_text("回答已提交")
+            assert len(shared_writes) == 2 and shared_writes[-1]["answers"] == {
+                "p1":"任意屏幕", "p2":"自定义排版", "p3":"保留单位"}
+            assert page.evaluate("sessionStorage.getItem('cs.task.answers.v1')") is None
+            plan.pop("answer_token")
+            plan.pop("submitted")
+            plan.pop("not_sent")
             page.set_viewport_size(dict(width=1366,height=866))
             page.goto("http://127.0.0.1:38177/#resumeQueue", wait_until="domcontentloaded")
             expect(loc("#tdReply a")).to_have_attribute("href","codex://threads/"+a)

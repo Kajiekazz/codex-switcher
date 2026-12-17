@@ -7743,8 +7743,11 @@
   function deskAnswerText(a) {
     return a.choice ? [a.choice,a.note && a.text.trim()].filter(Boolean).join("\n") : a.text.trim();
   }
-  function deskPlanHistory(box, msg, answered) {
-    box.appendChild(el("span","计划提问 · "+(answered ? "已回答" : "历史提问"),"td-qa-label"));
+  function deskPlanHistory(box, msg, answered, sent) {
+    const status = answered ? "已回答" : ["unknown","unconfirmed"].includes(sent) ?
+      "送达待确认，请核对原会话。未自动重发。" : sent === "sending" ? "正在提交" :
+      sent === "accepted" ? "回答已提交" : "历史提问";
+    box.appendChild(el("span","计划提问 · "+status,"td-qa-label"));
     for (const [index,q] of msg.questions.entries()) {
       const part = el(q.options?.length ? "details" : "div",undefined,"td-plan");
       part.appendChild(el(q.options?.length ? "summary" : "b",
@@ -7835,16 +7838,19 @@
     const ready = el("span",undefined,"td-qa-count"), note = el("div",undefined,"td-qa-label");
     const feedback = el("div",undefined,"td-qa-feedback"), bar = el("div",undefined,"td-qa-submit");
     const submit = el("button",undefined,"btn primary small"), head = el("div",undefined,"td-plan-state");
+    const shared = desktop && state === "running" && /^[0-9a-f]{64}$/.test(block.answer_token || "");
+    const handoff = desktop && !shared;
+    if (shared && block.not_sent && group.errorCode === "answer_not_sent") group.error = "";
     const queue = !desktop && state === "running" && block.can_queue === true;
     const offline = queue && block.can_steer === false;
     const local = ["127.0.0.1","localhost","[::1]"].includes(location.hostname);
     const mode = el("select");
     submit.type = "button";
     feedback.setAttribute("role","status");
-    head.append(el("strong",desktop ? "计划提问 · 原会话确认" : "待回答"),ready);
+    head.append(el("strong",handoff ? "计划提问 · 原会话确认" : shared ? "计划提问 · 待回答" : "待回答"),ready);
     box.appendChild(head);
-    if (desktop) {
-      note.textContent = "可在这里选填和复制草稿。请在电脑上的 Codex 原会话提交，确认后自动同步。";
+    if (handoff) {
+      note.textContent = "未连接到这道题。可先填写并复制回答，再到电脑上的 Codex 原会话确认。";
       box.appendChild(note);
     }
     const changed = ()=>{
@@ -7865,8 +7871,10 @@
       mode.value = group.mode || "steer";
       mode.onchange = ()=>{ group.mode = mode.value; group.error = ""; refresh(); };
       bar.appendChild(mode);
-    } else if ((desktop || offline) && local) {
+    } else if ((handoff || offline) && local) {
       bar.appendChild(queueChatLink(tid,"在 Codex 中回答"));
+    } else if (shared) {
+      bar.appendChild(el("span","提交到原题"));
     } else if (!desktop && !offline) bar.appendChild(el("span",state === "running" ? "发送到本轮" : "原回合已结束"));
     bar.appendChild(submit);
     const panel = box.replyPanel = el("div");
@@ -7880,21 +7888,22 @@
     const refresh = box.updateButton = ()=>{
       const busy = desk.busy, bad = invalid();
       const done = group.rows.filter(a=>deskAnswerText(a) && deskAnswerText(a).length <= 4000).length;
-      const disabled = !desktop && (!goalState.enabled || goalState.backendCompatible === false);
+      const disabled = !handoff && (!goalState.enabled || goalState.backendCompatible === false);
       const queued = offline || queue && mode.value === "queue";
-      ready.textContent = (desktop ? "已填 " : "已答 ")+done+"/"+fields.length;
-      panel.caption = (desktop ? "计划草稿" : "回答提问")+" "+done+"/"+fields.length+" · "+fields[0].title;
+      ready.textContent = (handoff ? "已填 " : "已答 ")+done+"/"+fields.length;
+      panel.caption = (handoff ? "计划草稿" : "回答提问")+" "+done+"/"+fields.length+" · "+fields[0].title;
       if (panel.isConnected) $("#tdReplyTitle").textContent = panel.caption;
       submit.disabled = busy || disabled || !!group.sent;
       submit.textContent = group.sent ? (group.sent === "queued" ? "已排队" : "回答已提交") :
         group.sending ? "提交中…" : bad >= 0 ? "去第 "+(bad+1)+" 题" :
-        desktop ? "复制回答" : state === "ended" ? "回答并开始下一轮" : queued ? "排到下一轮" : "提交回答";
+        handoff ? "复制回答" : state === "ended" ? "回答并开始下一轮" : queued ? "排到下一轮" : "提交回答";
       submit.classList.toggle("primary",bad < 0);
       submit.classList.toggle("ghost",bad >= 0);
       const issue = bad < 0 ? "" : deskAnswerText(group.rows[bad]) ? "第 "+(bad+1)+" 题超过 4000 字" :
         "第 "+(bad+1)+" 题还没回答";
       const hint = disabled ? "会话操作暂不可用，请检查服务状态。" : group.error || issue ||
         (offline ? "无法插入本轮。排队后将在本轮结束时发送。" :
+        shared && block.not_sent ? "已重新连接原题，上次未发出。请确认后提交。" :
         !desktop && block.not_sent && !queued ? "上次连接失败，未发出。可重试或选择下一轮。" :
         queued ? "本轮结束后发送，将开始下一轮。" : "");
       feedback.textContent = [group.volatile ? "浏览器无法暂存，请勿刷新" : group.restored ? "已恢复草稿" : "",
@@ -7916,12 +7925,13 @@
         return;
       }
       const values = group.rows.map(deskAnswerText);
-      if (desktop) {
+      if (handoff) {
         const value = values.length === 1 ? values[0] : values.map((v,i)=>(i+1)+". "+v).join("\n");
         return deskCopyAnswers(value,feedback);
       }
       const answers = Object.fromEntries(fields.map((q,i)=>[q.id,values[i]]));
       const body = {message_id:id,turn_id:block.turn_id,turn_state:state,answers};
+      if (shared) Object.assign(body,{mode:"plan",answer_token:block.answer_token});
       if (queue) body.mode = offline ? "queue" : mode.value;
       group.error = "";
       group.sending = true;
@@ -7931,7 +7941,7 @@
       // A poll can change a live question to a new-turn action. Require an
       // explicit button click for that transition, never repurpose a hotkey.
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing &&
-          !desktop && !offline && state === "running") {
+          !handoff && !offline && state === "running") {
         event.preventDefault();
         event.stopPropagation();
         submit.click();
@@ -7949,7 +7959,7 @@
       const keep = groups.filter(g=>{
         if (g.thread !== tid) return true;
         const b = blocks.get(g.message);
-        return g.turn === current.turn_id && b && (!b.submitted || ["unknown","unconfirmed"].includes(b.submitted));
+        return g.turn === current.turn_id && b && (!b.submitted || ["sending","unknown","unconfirmed"].includes(b.submitted));
       });
       if (keep.length !== groups.length) deskStoreAnswers(keep);
     }
@@ -7967,7 +7977,7 @@
         fields.every((q,i)=>q.id === block.questions[i].id);
       if (active) pending.push(box);
       const sig = JSON.stringify([desktop,!!active,current.state,block?.turn_id,sent,block?.not_sent,
-        block?.can_queue,block?.can_steer,fields.map(q=>q.id)]);
+        block?.can_queue,block?.can_steer,block?.answer_token,fields.map(q=>q.id)]);
       if (box.signature === sig) { box.updateButton?.(); continue; }
       box.signature = sig;
       box.replaceChildren();
@@ -7976,12 +7986,12 @@
         deskQuestionForm(box,block,fields,desktop,current.state);
         continue;
       }
-      if (desktop) deskPlanHistory(box,msg,!fields.length);
+      if (desktop) deskPlanHistory(box,msg,!fields.length,sent);
       else {
         for (const q of msg.questions) box.appendChild(el("span",q.title,"td-question"));
         box.appendChild(el("span",!fields.length ? "已回答" :
           ["unknown","unconfirmed"].includes(sent) ? "送达待确认，请先核对对话和队列，未自动重发。" :
-          sent === "queued" ? "回答已排到下一轮" :
+          sent === "sending" ? "正在提交" : sent === "queued" ? "回答已排到下一轮" :
           sent ? "回答已提交" : "历史提问","td-qa-label"));
       }
       const group = draft.answers?.[msg.id] || (block && ["unknown","unconfirmed"].includes(sent) &&
@@ -7994,7 +8004,7 @@
           copy.onclick = ()=>deskCopyAnswers(values.join("\n"),note,false);
           box.append(copy,note);
         }
-      } else if (group) deskForgetAnswers(tid,String(msg.id));
+      } else if (group && sent !== "sending") deskForgetAnswers(tid,String(msg.id));
     }
     if (!pending.length) draft.answerId = undefined;
     const chosen = pending.find(b=>b.entry.id === draft.answerId) ||
@@ -8349,7 +8359,8 @@
     for (const entry of data.actions || []) {
       if (entry.state === "queued" && liveQids.has(entry.queued_id)) continue;
       const row = el("div",undefined,"td-bar");
-      const text = [entry.at && new Date(entry.at).toLocaleString(), entry.mode === "queue" ? "排队发送" : "插入本轮",
+      const text = [entry.at && new Date(entry.at).toLocaleString(),
+        entry.mode === "plan" ? "回答计划提问" : entry.mode === "queue" ? "排队发送" : "插入本轮",
         states[entry.state] || "待核对", entry.request_id && "消息 " + shortId(entry.request_id), (entry.turn_id || entry.observed_turn) && "回合 " + shortId(entry.turn_id || entry.observed_turn),
         entry.state === "unknown" && "不会自动重发"].filter(Boolean).join(" · ");
       row.appendChild(el("span",text));
@@ -8491,7 +8502,10 @@
         result.state === "deferred" ? "已保存，等待下次 Switcher 续跑时应用。" : feedback, !!result.failed);
     } catch(err) {
       report(err.message,true);
-      if (answer) answer.error = err.message;
+      if (answer) {
+        answer.error = err.message;
+        answer.errorCode = err.data?.error;
+      }
       if (action === "model" && ["model_changed","invalid_effort","invalid_model"].includes(err.data?.error)) {
         desk.modelLoaded = 0;
       }

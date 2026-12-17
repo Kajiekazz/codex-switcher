@@ -238,7 +238,7 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 
 任务详情与操作要求本机同源管理页或已授权的远程设备，并携带 X-Switcher-Task 请求头，值为 dashboard。POST 请求使用 JSON，须传 confirm=true 和 thread_id。
 
-计划模式等待用户输入时，`execution[thread_id].waiting_for_input` 为 `true`，回合保持 `running`。详情里的计划提问消息和 `pending_questions` 对应条目带有 `reply_via: "desktop"`。选项说明 `descriptions` 与 `options` 按下标对应。仅在原窗口确认，回答同步到对话后或原回合结束时，待答提示消失。
+计划模式等待用户输入时，`execution[thread_id].waiting_for_input` 为 `true`，回合保持 `running`。详情里的计划提问消息和 `pending_questions` 对应条目带有 `reply_via: "desktop"`。选项说明 `descriptions` 与 `options` 按下标对应。当本机 Codex 服务已加载会话且能核对原题时，当前题组另有 `answer_token`。它只标识这一次提问，刷新不触发提交。没有该字段时请回到原窗口确认。回答同步到对话后或原回合结束时，待答提示消失。
 
 普通提问在回合运行期间通过 `can_queue` 标示能否选择下一轮。若 `can_steer` 为 `false`，当前没有可插入本轮的桌面连接。连接建立前失败返回 `answer_not_sent`，详情保留 `not_sent: true`，可在核对题目后重试。写入后丢失回执返回 `delivery_unknown`，详情显示 `submitted: "unknown"`，更换发送方式也无法重复提交。
 
@@ -248,7 +248,7 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 | GET | `/api/tasks/models` | 各模型返回可选思考档位 `efforts` 和默认值 `default_effort`。可用 `force=1` 刷新 |
 | POST | `/api/tasks/manage` | `thread_ids` 最多 50 个。`action` 取 `add`、`detach`、`mode`、`cancel_retry` 或 `follow_turn`。前两项只加入或移出管理，移出同时关闭自动恢复。模式取 `mode:"once"` 或 `mode:"continuous"`。取消重试只接受一个会话，`failure` 须匹配当前的 `retry_failure`。`follow_turn` 仅登记一个当前运行的新回合，须传 `turn_id` 和原暂停的 `paused_at` |
 | GET | `/api/tasks/image` | 传 `thread_id`、消息 `images` 中的临时标识 `id`，可选 `size=large`。返回 WebP 数据 URL，不接收文件名或图片地址 |
-| POST | `/api/tasks/answer` | 根据详情的 `pending_questions` 提交 `message_id`、`turn_id`、`turn_state` 和 `answers`。以每题的 `id` 为键、回答文本为值。运行时 `mode` 默认 `steer`，指定 `queue` 可排到下一轮。原回合已结束时仅支持 `queue`。问题已回答或原回合变化时拒绝投递。计划提问返回 `desktop_answer_required`，不会插入消息或排队 |
+| POST | `/api/tasks/answer` | 根据详情的 `pending_questions` 提交 `message_id`、`turn_id`、`turn_state` 和 `answers`。以每题的 `id` 为键、回答文本为值。运行时 `mode` 默认 `steer`，指定 `queue` 可排到下一轮。原回合已结束时仅支持 `queue`。问题已回答或原回合变化时拒绝投递。计划题需要 `mode:"plan"` 和详情返回的 `answer_token`，否则返回 `desktop_answer_required`。后端再次核对原请求，收到原回合的答案记录才返回 `accepted`。不会插入消息或排队 |
 | POST | `/api/tasks/message` | `text`、`request_id`、`mode`。可选 `images` 为 PNG、JPEG、WebP 或静态 GIF 的 Base64 数据 URL 数组，最多 4 张，原始字节合计不超过 4 MiB。有图片时允许空文本。`steer` 另需 `turn_id`。`queue` 可传 `observed_turn` 核对此时的活动回合，空闲传 `null` |
 | POST | `/api/tasks/withdraw` | 传 `request_id` 撤回指定补充消息，传 `source:"resume"` 和 `queued_id` 撤回续跑消息。`all_owned:true` 撤回本会话中 Switcher 创建的全部待发消息 |
 | POST | /api/tasks/registration | action 取 pause、unpause、unregister 或 stop。stop 另需 turn_id |
