@@ -149,11 +149,11 @@ def _send_html(handler: BaseHTTPRequestHandler, status: int, html: str) -> None:
     handler.wfile.write(body)
 
 
-def _read_json(handler: BaseHTTPRequestHandler) -> dict:
+def _read_json(handler: BaseHTTPRequestHandler, *, limit=MAX_BODY_BYTES) -> dict:
     length = int(handler.headers.get("Content-Length") or "0")
     if length <= 0:
         return {}
-    if length > MAX_BODY_BYTES:
+    if length > limit:
         raise ValueError("request body too large")
     raw = handler.rfile.read(length)
     try:
@@ -380,6 +380,14 @@ def make_handler(
         auto_switch.required_models = goal_resume.required_models
     onboarding = onboarding or Onboarding(store, auth_path=auth_path)
     restarting_desktop = threading.Event()
+    from .updater import UpdateManager
+    from .update_guard import ActivityGate
+    from .update_release import identifier
+    guard = getattr(app_runtime, "update_guard", None)
+    updates = UpdateManager(app_runtime, guard=guard if isinstance(guard, ActivityGate) else None)
+    if auto_switch is not None:
+        auto_switch.update_guard = updates.guard
+    goal_resume.capacity_recovery.update_guard = updates.guard
 
     class Handler(BaseHTTPRequestHandler):
         server_version = f"CodexSwitcher/{__version__}"
@@ -400,7 +408,7 @@ def make_handler(
             self.send_response(204)
             path = self.path.split("?", 1)[0]
             if (path != ACCOUNT_CREDENTIALS_PATH and not path.startswith(ACCOUNT_TRASH_PATH)
-                    and not path.startswith(("/api/remote/", "/api/tasks/"))):
+                    and not path.startswith(("/api/remote/", "/api/tasks/", "/api/updates/"))):
                 _cors_headers(self)
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -455,7 +463,16 @@ def make_handler(
                 if write:
                     if self.headers.get_content_type() != "application/json":
                         return reject(415, "json_required")
-                    return send(200, workspace.write(action, _read_json(self)))
+                    from .task_images import MAX_BODY
+                    if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
+                        return reject(400, "invalid_request")
+                    limit = MAX_BODY if action == "message" else MAX_BODY_BYTES
+                    if int(self.headers["Content-Length"]) > limit:
+                        return reject(413, "body_too_large")
+                    return send(200, workspace.write(action, _read_json(self, limit=limit)))
+                if action == "image":
+                    return send(200, workspace.image(query.get("thread_id", [""])[0], query.get("id", [""])[0],
+                                                     large=query.get("size") == ["large"]))
                 if action == "detail":
                     tid = query.get("thread_id", [""])[0]
                     if "before" in query:
@@ -471,6 +488,39 @@ def make_handler(
             except Exception:
                 return send(500, {"ok": False, "error": "internal_error", "message": "任务暂时不可用。"})
 
+        def _update(self, path):
+            from .updater import RequestError
+            def send(code, body):
+                return _send_json(self, code, body, cors=False)
+
+            write = self.command == "POST"
+            remote = getattr(self, "remote_request", False) is True
+            actor = getattr(self, "update_actor", "") if remote else None
+            if ((not remote and not self._local_dashboard(require_origin=write)) or (remote and not actor)
+                    or self.headers.get("X-Switcher-Update") != "dashboard"
+                    or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+                return send(403, {"ok": False, "error": "dashboard_required"})
+            action = path.removeprefix("/api/updates/")
+            if action == "status" and not write:
+                return send(200, updates.status(actor))
+            if not write or action not in {"check", "settings", "activity", "download", "install",
+                                               "cancel", "skip", "remind", "later"}:
+                return send(404, {"ok": False, "error": "not_found"})
+            if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
+                    or len(self.headers.get_all("Content-Length", [])) != 1):
+                return send(415, {"ok": False, "error": "json_required"})
+            try:
+                if not 0 < int(self.headers.get("Content-Length", 0)) <= 2048:
+                    raise ValueError()
+                data = _read_json(self)
+                return send(200, updates.command(action, data, actor))
+            except RequestError as exc:
+                return send(exc.status, {"ok": False, "error": "update_declined", "message": str(exc)})
+            except (TypeError, ValueError, RecursionError):
+                return send(400, {"ok": False, "error": "invalid_request", "message": "更新参数无效。"})
+            except OSError:
+                return send(503, {"ok": False, "error": "update_unavailable", "message": "更新记录暂时无法保存。"})
+
         def _remote(self, path):
             def send(status, **payload):
                 _send_json(self, status, payload, cors=False)
@@ -484,18 +534,20 @@ def make_handler(
             action = path.removeprefix("/api/remote/")
             if not write and action in {"status", "details"}:
                 return send(200, ok=True, **remote.status(details=action == "details"))
-            if not write or action not in {"start", "stop", "approve", "revoke"}:
+            if not write or action not in {"start", "stop", "approve", "revoke", "update-permission"}:
                 return send(404, ok=False, error="not_found")
             if self.headers.get_content_type() != "application/json":
                 return send(415, ok=False, error="json_required")
             try:
                 body = _read_json(self)
-                if body.get("confirm") is not True or not set(body) <= {"confirm", "minutes", "device_id"}:
+                if body.get("confirm") is not True or not set(body) <= {"confirm", "minutes", "device_id", "allow"}:
                     return send(400, ok=False, error="invalid_request", message="请在电脑上确认本次操作。")
                 if action == "start":
                     state = remote.start(body.get("minutes", 0))
                 elif action == "stop":
                     state = remote.stop()
+                elif action == "update-permission":
+                    state = remote.update_permission(body.get("device_id"), body.get("allow"))
                 else:
                     state = remote.decide(body.get("device_id"), allow=action == "approve")
             except ShareStorageError:
@@ -637,6 +689,8 @@ def make_handler(
             path = raw_path.split("?", 1)[0]
             query = parse_qs(raw_path.split("?", 1)[1]) if "?" in raw_path else {}
             try:
+                if path.startswith("/api/updates/"):
+                    return self._update(path)
                 if path.startswith("/api/remote/"):
                     return self._remote(path)
                 if path.startswith("/api/tasks/"):
@@ -700,6 +754,8 @@ def make_handler(
                         _send_json(self, 200, {
                             "ok": True, "service": "codex-switcher", "version": __version__,
                             "service_pid": os.getpid(), "desktop_launcher": app_runtime is not None,
+                            "build_id": identifier(updates.current), "commit": updates.current["commit"],
+                            "update_ready": bool(app_runtime and getattr(app_runtime, "ui_ready", False) is True),
                             "desktop_restarting": restarting_desktop.is_set(),
                         })
                         return
@@ -1023,6 +1079,17 @@ def make_handler(
 
         def do_POST(self):  # noqa: N802
             path = self.path.split("?", 1)[0]
+            if path.startswith("/api/updates/"):
+                return self._update(path)
+            activity = {"/api/switch": "正在切换账号", "/api/quota/reset": "正在使用重置券",
+                        "/api/desktop/restart": "正在重启桌面端"}.get(path, "正在完成管理操作")
+            with updates.guard.using(activity, user=True) as allowed:
+                if not allowed:
+                    return _send_json(self, 503, {"ok": False, "error": "update_in_progress",
+                                                "message": "正在交接更新，请稍后重试。"}, cors=False)
+                return self._post(path)
+
+        def _post(self, path):
             try:
                 if path.startswith("/api/remote/"):
                     return self._remote(path)
@@ -2231,6 +2298,7 @@ def make_handler(
                     {"ok": False, "error": "internal_error", "message": str(exc)},
                 )
 
+    Handler.updates = updates
     Handler.desktop_display_cache = desktop_display_cache
     return Handler
 
@@ -2300,6 +2368,7 @@ def create_server(
             super().server_bind()
 
         def server_close(self):
+            handler.updates.close()
             remote_access.close()
             handler.desktop_display_cache.close()
             dispose_desktop = getattr(type(desktop_client), "dispose", None)
@@ -2337,6 +2406,7 @@ def create_server(
     server.desktop_client = desktop_client  # type: ignore[attr-defined]
     server.goal_resume = goal_resume  # type: ignore[attr-defined]
     server.remote_access = remote_access  # type: ignore[attr-defined]
+    server.updates = handler.updates
     return server
 
 
@@ -2417,7 +2487,8 @@ def _run_service(app_runtime=None) -> None:
     )
     quota_service = QuotaService(store, config.auth_file())
     auto_switch = AutoSwitchMonitor(store, switch_manager, quota_service)
-    goal_resume = GoalResumeService(desktop_client=desktop_client)
+    goal_resume = GoalResumeService(desktop_client=desktop_client,
+                                    update_guard=getattr(app_runtime, "update_guard", None))
     server = create_server(
         store,
         config.auth_file(),
@@ -2491,12 +2562,27 @@ def _run_service(app_runtime=None) -> None:
     print("")
     if app_runtime is not None:
         app_runtime.attach(server)
-        app_runtime.start_background_tasks(server)
-    else:
-        auto_switch.start()
-    server.goal_resume.capacity_recovery.start()
-    try:
+
+    def activate():
+        if app_runtime is not None:
+            if getattr(app_runtime, "upgrade_id", None):
+                from .update_install import wait_for_result
+                if not wait_for_result(app_runtime.upgrade_id, app_runtime.stopped):
+                    app_runtime.stop()
+                    return
+            server.updates.start(server)
+            server.updates.guard.open()
+            app_runtime.start_background_tasks(server)
+        else:
+            auto_switch.start()
+        server.goal_resume.capacity_recovery.start()
         server.remote_access.restore()
+
+    try:
+        if getattr(app_runtime, "upgrade_id", None):
+            threading.Thread(target=activate, name="update-health", daemon=True).start()
+        else:
+            activate()
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping...")

@@ -77,8 +77,33 @@ class ShareStore:
                 except OSError:
                     pass
 
+    def update_permissions(self):
+        # Sidecar keeps the stable v1 link readable by old builds on rollback.
+        try:
+            with self.path.with_name("update-grants.dpapi").open("rb") as f:
+                raw = dpapi.unprotect(f.read(8192), entropy=b"CodexSwitcher/update-grants/v1")
+            ids = json.loads(raw)
+            if isinstance(ids, list) and len(ids) <= MAX_DEVICES:
+                return {value for value in ids if isinstance(value, str) and re.fullmatch("[0-9a-f]{24}", value)}
+        except (ValueError, RuntimeError, OSError, RecursionError):
+            pass
+        return set()
+
+    def save_update_permissions(self, ids):
+        from .update_install import atomic
+        try:
+            path = self.path.with_name("update-grants.dpapi")
+            if ids:
+                atomic(path, dpapi.protect(json.dumps(sorted(ids)).encode(),
+                                           entropy=b"CodexSwitcher/update-grants/v1"))
+            else:
+                path.unlink(missing_ok=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ShareStorageError() from exc
+
     def clear(self):
         try:
             self.path.unlink(missing_ok=True)
+            self.save_update_permissions(set())
         except OSError as exc:
             raise ShareStorageError() from exc

@@ -162,9 +162,21 @@ def _extract_payload(payload_json: str) -> tuple[str, str]:
     return text.strip(), client_id
 
 
+def _image_count(payload_json):
+    if not isinstance(payload_json, str) or not any(s in payload_json for s in ("image", "Image")):
+        return 0
+    try:
+        data = json.loads(payload_json)
+        body = data.get("UserInput", data)
+        return sum(1 for p in body.get("content", []) if isinstance(p, dict)
+                   and p.get("type") in ("image", "Image", "localImage", "local_image", "input_image"))
+    except (AttributeError, ValueError, TypeError, RecursionError):
+        return 0
+
+
 def _payload_is_resume(payload_json: str, message: str) -> bool:
     text, _ = _extract_payload(payload_json)
-    return bool(text) and text == message
+    return bool(text) and text == message and not _image_count(payload_json)
 
 
 def thread_queue_items(
@@ -211,6 +223,7 @@ def thread_queue_items(
                 "created_at": _iso(created / 1000.0) if created > 0 else None,
                 "client_message_id": client_id or None,
                 "text": text,
+                "image_count": _image_count(payload_json),
             }
         )
     return items
@@ -360,7 +373,9 @@ class QueueWatchdog:
         probe_interval: float = 60.0,
         archived=None,
         archived_interval: float = 60.0,
+        update_guard=None,
     ):
+        self.update_guard = update_guard
         self._wake = wake
         self._queue_db = Path(queue_db) if queue_db is not None else None
         self._state_path = Path(state_path) if state_path is not None else None
@@ -412,7 +427,10 @@ class QueueWatchdog:
             if self._stop.wait(self._interval):
                 return
             try:
-                self.tick()
+                from .update_guard import background
+                with background(self, "正在检查排队消息") as allowed:
+                    if allowed:
+                        self.tick()
             except Exception as exc:  # noqa: BLE001 - a watchdog must not die
                 self._log("error", f"队列看护出错: {exc}")
 

@@ -14,6 +14,7 @@ class ServicePortTests(unittest.TestCase):
     def create(self, port, auto_port=True):
         class Handler(BaseHTTPRequestHandler):
             desktop_display_cache = mock.Mock()
+            updates = mock.Mock()
         self.quota = mock.Mock()
         with mock.patch("codex_switcher.api.make_handler", return_value=Handler):
             return create_server(mock.Mock(), mock.Mock(), "127.0.0.1", port,

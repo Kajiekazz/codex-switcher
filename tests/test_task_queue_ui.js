@@ -43,6 +43,7 @@ class NodeEl {
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
   appendChild(child) { this.children.push(typeof child === 'string' ? new NodeEl('text', child) : child); return child; }
   append(...kids) { kids.forEach(k => this.appendChild(k)); }
+  replaceChildren(...kids) { this.textContent = ''; this.append(...kids); }
   add(opt) { this.options.push(opt); this.children.push(opt); }
   querySelector(sel) {
     if (sel === '[value="review"]') return this.options.find(o => o.value === 'review') || null;

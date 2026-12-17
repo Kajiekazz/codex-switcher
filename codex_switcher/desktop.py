@@ -1026,6 +1026,7 @@ class DesktopClient:
         deadline = started + max(1, self.timeout_seconds)
         exited = set()
         error = None
+        old_exited_at = None
         while True:
             after = self.status()
             exited.update(after.get("exited_pids") or [])
@@ -1036,6 +1037,8 @@ class DesktopClient:
         if after.get("ok") and not remaining and not after.get("running"):
             if not launched:
                 try:
+                    if previous:
+                        old_exited_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
                     launch = self._action_payload("launch")
                     launched = bool(launch.get("launched"))
                 except Exception as exc:
@@ -1054,7 +1057,7 @@ class DesktopClient:
         )
         return {
             "ok": confirmed, "skipped": False, "reason": reason,
-            "restart_confirmed": confirmed, "launched": launched,
+            "restart_confirmed": confirmed, "launched": launched, "old_exited_at": old_exited_at,
             "previous_pids": sorted(previous), "pids": after.get("pids") or [],
             "remaining": remaining, "exited_pids": sorted(exited),
             "remaining_processes": [p for p in after.get("process_details", []) if p.get("pid") in remaining],

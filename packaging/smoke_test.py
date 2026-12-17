@@ -86,6 +86,7 @@ def main():
                "CODEX_SWITCHER_QUEUE_DB": str(folder / "absent-queue.sqlite"),
                "CODEX_SWITCHER_PORT": str(port), "CODEX_SWITCHER_HOST": "127.0.0.1",
                "CODEX_SWITCHER_ENABLE_AUTO_SWITCH": "0", "CODEX_SWITCHER_ENABLE_AUTO_RESET": "0",
+               "CODEX_SWITCHER_ENABLE_LOGIN": "0", "CODEX_SWITCHER_AUTO_LOGIN_ON_IMPORT": "0",
                "CODEX_SWITCHER_AUTO_RESUME_AFTER_SWITCH": "0",
                "PATH": str(Path(os.environ["SystemRoot"]) / "System32")}
         base = "http://127.0.0.1:" + str(port)
@@ -181,6 +182,14 @@ def main():
             with urllib.request.urlopen(req, timeout=5) as response:
                 assert json.load(response) == {"ok": True, "phase": "idle"}
             result["remote_default_off"] = True
+            assert 'id="updateDialog"' in dashboard
+            request = urllib.request.Request(base + "/api/updates/status", headers={"X-Switcher-Update": "dashboard"})
+            with urllib.request.urlopen(request, timeout=5) as response:
+                update = json.load(response)
+            result["installed"] = update["installed"]
+            if env.get("GITHUB_RUN_NUMBER"):
+                assert update["enabled"] and update["installed"]["arch"] == architecture
+            assert not update["busy"] and update["settings"] == {"check": True, "download": False, "idle_install": False}
             assert 'id="remoteMinutes"' in dashboard and '<option value="0" selected>永久' in dashboard
             result["remote_unlimited_option"] = True
             result["account_pool_and_managed_tasks"] = True

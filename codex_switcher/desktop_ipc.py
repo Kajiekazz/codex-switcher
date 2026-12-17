@@ -83,13 +83,13 @@ class DesktopControl:
             raise DesktopIpcError(str(result["goalPauseError"])[:300])
         return {"stopped": True, "turn_id": turn_id, "evidence": "desktop_ipc"}
 
-    def steer(self, thread_id, turn_id, text, client_id, *, check_turn):
+    def steer(self, thread_id, turn_id, text, client_id, *, check_turn, images=()):
         """The owner performs turn/steer. Never retry an ambiguous delivery."""
-        if not thread_id or not turn_id or not text or not client_id:
+        if not thread_id or not turn_id or not (text or images) or not client_id:
             raise DesktopIpcError("confirmed_turn_required")
         response = self._owner(thread_id, "thread-follower-steer-turn", {
             "expectedTurnId": turn_id, "clientUserMessageId": client_id,
-            "input": [{"type": "text", "text": text, "text_elements": []}],
+            "input": ([{"type": "text", "text": text, "text_elements": []}] if text else []) + list(images),
             "attachments": [], "restoreMessage": {
                 "id": client_id, "text": text, "context": {"commentAttachments": []},
             },

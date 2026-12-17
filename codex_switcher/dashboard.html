@@ -501,6 +501,41 @@
   #remoteBtn.active { border-color: color-mix(in srgb, var(--good) 45%, var(--border)); color: var(--good); }
   #remoteBtn.active::after { content: ""; position: absolute; width: 7px; height: 7px; border-radius: 100%;
     top: -3px; right: -3px; background: var(--success); box-shadow: 0 0 0 2px var(--bg); }
+  #updateBadge { font:inherit; font-size:11px; vertical-align:middle; cursor:pointer; margin-inline:4px; }
+  #updateDialog { width:min(540px,calc(100% - 24px)); max-height:90dvh; color:var(--fg); overflow:auto; overscroll-behavior:contain; }
+  #updateDialog .hint { font-size:12px; line-height:1.65; }
+  #updateDialog .link { color:var(--muted-fg); font-size:12px; text-decoration:underline; text-underline-offset:3px; }
+  #updateDialog .link:hover { color:var(--fg); }
+  #updateDialog .update-summary, #updateDialog .update-line, #updateControls { display:flex; align-items:center; gap:10px; }
+  #updateDialog .update-summary { padding:8px 0; }
+  #updateDialog .update-brand { background:var(--primary); color:var(--primary-fg); font-weight:750; letter-spacing:-.04em; font-size:17px; display:grid; place-items:center; height:43px; width:43px; border-radius:13px; flex-shrink:0; }
+  #updateDialog .update-version, #updateDialog .update-space { flex:1; min-width:0; }
+  #updateDialog .update-version b { display:block; font-size:16px; }
+  #updateDialog .update-line { flex-wrap:wrap; justify-content:space-between; gap:5px; margin:5px 0; }
+  #updateRelease { margin:15px 0 10px; padding:12px 15px; border-radius:14px; background:var(--surface); border:1px solid var(--border); font-size:14px; }
+  #updateNotes { max-height:26dvh; overflow:auto; line-height:1.64; overflow-wrap:anywhere; font-size:13px; margin:8px 0; }
+  #updateNotes :is(p,li) { margin:4px 0; }
+  #updateNotes h4 { font-size:13px; margin:8px 0 4px; }
+  #updateNotes ul { padding-left:18px; margin:5px 0; }
+  #updateMeter { margin:16px 0; }
+  #updateBar { accent-color:var(--success); width:100%; height:8px; display:block; }
+  #updateNotice { font-size:13px; line-height:1.6; padding:3px 0; }
+  #updateHint:empty { display:none; }
+  #updateControls { flex-wrap:wrap; margin:15px 0; justify-content:flex-end; gap:7px; }
+  #updateDialog details { border-top:1px solid var(--border); padding-top:13px; margin-top:14px; font-size:13px; }
+  #updateDialog summary { cursor:pointer; font-weight:550; }
+  #updateDialog .update-event { padding-top:10px; word-break:break-word; }
+  @media(max-width:510px) {
+    #updateDialog { padding:17px; }
+    #updateDialog .update-brand { width:34px; height:34px; font-size:14px; border-radius:10px; }
+    #updateDialog .update-version b { font-size:14px; }
+    #updateDialog .update-summary { gap:7px; flex-wrap:wrap; }
+    #updateDialog .update-version { min-width:110px; }
+    #updateDialog .update-space { display:none; }
+    #updateDialog #updateControls .btn { flex:1 1 40%; justify-content:center; }
+    #updateDialog .hint { font-size:11px; }
+  }
+
   #remoteDialog { width: min(490px, calc(100% - 26px)); color: var(--fg); max-height: 92dvh; }
   #remoteDialog::backdrop { background: rgba(0,0,0,.4); backdrop-filter: blur(4px); }
   #remoteDialog p { line-height: 1.65; font-size: 12px; margin: 10px 0; color: var(--muted-fg); }
@@ -1142,6 +1177,38 @@
   #tdGoal .td-bar { margin-bottom:18px; }
   .td-compose { flex:none; border:1px solid var(--border); padding:8px 10px; border-radius:14px; background:var(--surface); margin-top:6px; }
   .td-compose:focus-within { border-color:var(--muted-fg); }
+  .td-compose.dragging { outline:2px dashed var(--success); }
+  .td-entry { display:flex; align-items:flex-start; gap:5px; }
+  #tdAttach { flex:none; padding:6px; height:32px; width:32px; border-radius:10px; }
+  .td-entry textarea { min-width:0; flex:1; }
+  .td-thumbs { display:flex; flex-wrap:wrap; gap:8px; margin:7px 0; }
+  #tdAttachments { flex-wrap:nowrap; overflow:auto; padding:3px; margin:0 0 4px; }
+  .td-thumb { position:relative; flex:none; width:108px; max-width:100%; height:76px; }
+  #tdAttachments .td-thumb { width:62px; height:48px; }
+  .td-photo { width:100%; height:100%; display:grid; place-items:center; border:1px solid var(--border); background:var(--bg); color:var(--muted-fg); font-size:11px; padding:0; overflow:hidden; border-radius:9px; cursor:zoom-in; }
+  .td-photo img { width:100%; height:100%; min-height:0; min-width:0; object-fit:cover; display:block; }
+  .td-photo:disabled { padding:6px; cursor:default; }
+  .td-remove-photo { position:absolute; right:1px; top:1px; width:21px; height:21px; padding:0; background:#16161ce6; color:#fff; border-radius:50%; border:0; cursor:pointer; font-size:16px; line-height:20px; }
+  #tdPhotoDialog { max-width:94vw; width:fit-content; max-height:94dvh; padding:12px; color:var(--fg); }
+  #tdPhotoDialog img { display:block; object-fit:contain; max-width:calc(94vw - 28px); max-height:calc(94dvh - 80px); margin:auto; cursor:zoom-out; border-radius:8px; }
+  #tdPhotoDialog .modal-head { margin:0 0 8px; gap:20px; }
+  #tdPhotoDialog .hint { margin:0; }
+  #tdQuestions { flex:none; color:var(--success); background:color-mix(in srgb,var(--success) 8%,transparent);
+    border:1px solid color-mix(in srgb,var(--success) 24%,transparent); padding:4px 9px; font-size:12px; }
+  #tdTabs:has(#tdQuestions:not([hidden])) { gap:clamp(8px,3vw,22px); }
+  .td-chat:has(.td-qa:focus-within) #tdLatest { display:none; }
+  .td-qa { scroll-margin-block:5px; }
+  .td-qa { background:var(--surface); padding:12px 14px; border:1px solid var(--border); border-radius:13px; font-size:13px; }
+  .td-qa .td-question { display:block; font-weight:600; line-height:1.65; margin:0 0 7px; white-space:pre-wrap; }
+  .td-qa .td-question:not(:first-child) { margin-top:12px; }
+  .td-qa .td-choice { display:flex; align-items:baseline; gap:9px; border:1px solid var(--border); padding:8px 10px; margin:5px 0; border-radius:9px; line-height:1.5; cursor:pointer; }
+  .td-qa .td-choice:has(:checked) { border-color:var(--success); background:color-mix(in srgb,var(--success) 7%,transparent); }
+  .td-qa .td-choice input { width:14px; height:14px; min-height:0; flex-shrink:0; margin:0; accent-color:var(--success); }
+  #tdPane .td-qa textarea { resize:vertical; line-height:1.5; min-height:38px; margin:0; height:42px; padding:8px 10px; }
+  .td-qa .td-qa-submit { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:9px; flex-wrap:wrap; }
+  .td-qa .td-qa-submit span, .td-qa-label { color:var(--muted-fg); font-size:12px; }
+  .td-qa-answer { white-space:pre-wrap; }
+  .td-qa-answer + .td-qa-label { margin-top:7px; }
   #tdPane #tdText { background:none; border:0; outline:none; min-height:38px; height:52px; padding:4px; margin-bottom:4px; font-size:14px; }
   .td-compose-foot { display:flex; gap:8px; align-items:center; }
   .td-compose-foot select { min-width:0; height:32px; font-size:12px; background:var(--surface-strong); color:var(--fg); border:1px solid var(--border); border-radius:9px; padding:4px 6px; }
@@ -1215,6 +1282,9 @@
     #tdTabs [data-tab] { padding-block:6px; }
     #tdSend { min-width:50px; padding:5px 10px; }
     .td-msg { margin-bottom:7px; }
+    #tdQuestions { padding:3px 6px; }
+    #tdAttachments .td-thumb { height:36px; width:48px; }
+    .td-qa { padding:9px 10px; }
   }
 </style>
 </head>
@@ -1253,7 +1323,7 @@
         <h1 id="pageTitle" tabindex="-1">账号池</h1>
         <span id="connBadge" class="pill"><span class="dot"></span><span id="connText">本地服务</span></span>
       </div>
-      <div class="page-caption">Codex Switcher <span id="version"></span> · <span id="poolCount" data-at="accounts">正在读取账号…</span><span id="pageSummary" hidden></span></div>
+      <div class="page-caption">Codex Switcher <span id="version"></span><button type="button" class="pill ok" id="updateBadge" hidden>有更新</button> · <span id="poolCount" data-at="accounts">正在读取账号…</span><span id="pageSummary" hidden></span></div>
     </div>
     <div class="page-actions">
       <div class="row-actions" data-at="accounts">
@@ -1482,6 +1552,7 @@
             <button type="button" data-tab="progress" aria-pressed="true">对话</button>
             <button type="button" data-tab="goal" aria-pressed="false">目标</button>
             <button type="button" data-tab="history" aria-pressed="false">记录</button>
+            <button id="tdQuestions" class="btn small ghost" type="button" hidden></button>
             <button type="button" class="btn small ghost" id="tdRefresh">刷新</button>
           </div>
           <div id="tdProgress">
@@ -1509,7 +1580,14 @@
                 <span>回合已变化，草稿已保留。请重新选择发送方式。</span>
                 <button type="button" id="tdReviewQueue" class="btn small ghost">改为下一轮</button>
               </div>
-              <textarea id="tdText" rows="2" maxlength="16000" placeholder="输入补充要求…" aria-label="补充消息"></textarea>
+              <div id="tdAttachments" class="td-thumbs" aria-label="待发送的图片" hidden></div>
+              <div class="td-entry">
+                <input id="tdFiles" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+                <button type="button" id="tdAttach" class="btn icon ghost" title="添加图片，也可以粘贴或拖放" aria-label="添加图片">
+                  <svg class="icon-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+                </button>
+                <textarea id="tdText" rows="2" maxlength="16000" placeholder="输入补充要求…" aria-label="补充消息"></textarea>
+              </div>
               <div class="td-compose-foot">
                 <span class="hint" id="tdModelHint"></span>
                 <select id="tdModel" aria-label="下一轮模型"><option value="">跟随 Codex</option></select>
@@ -1623,6 +1701,59 @@
   </section>
   <div id="snapshotsNotice" class="msg" aria-live="polite"></div>
 </main>
+
+<dialog class="modal" id="tdPhotoDialog" aria-label="图片预览">
+  <div class="modal-head"><span class="hint" id="tdPhotoHint">图片预览</span>
+    <button type="button" class="btn icon ghost" id="tdPhotoClose" aria-label="关闭图片"><svg class="icon-svg" aria-hidden="true"><use href="#i-x"></use></svg></button>
+  </div>
+  <img id="tdPhotoLarge" alt="会话图片">
+</dialog>
+
+<dialog class="modal" id="updateDialog" aria-labelledby="updateTitle">
+  <div class="modal-head">
+    <h3 id="updateTitle">关于与更新</h3>
+    <button id="updateClose" class="btn icon ghost" type="button" aria-label="关闭更新窗口"><svg class="icon-svg" aria-hidden="true"><use href="#i-x"></use></svg></button>
+  </div>
+  <section class="update-summary">
+    <div class="update-brand" aria-hidden="true">CS</div>
+    <div class="update-version"><b id="updateName">Codex Switcher</b>
+      <div class="hint" id="updateCurrent">正在读取版本…</div></div>
+    <button class="btn ghost small" id="updateCheck" type="button" disabled>检查更新</button>
+  </section>
+  <div class="update-line"><span id="updateLast" class="hint"></span>
+    <a class="link" href="https://github.com/Kajiekazz/codex-switcher/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 发布页 ↗</a>
+  </div>
+  <section id="updateRelease" hidden>
+    <div class="update-line"><strong id="updateTarget"></strong><span class="pill ok" id="updateKind"></span></div>
+    <div id="updateNotes"></div>
+    <div class="hint" id="updateTrust"></div>
+  </section>
+  <div id="updateMeter" hidden><progress id="updateBar" max="100" aria-label="下载进度"></progress><div class="update-line hint" id="updateBytes"></div></div>
+  <div id="updateNotice" class="msg" role="status" aria-live="polite"></div>
+  <div class="hint" id="updateHint"></div>
+  <div class="update-controls" id="updateControls" hidden>
+    <button type="button" class="btn ghost small" id="updateSkip">跳过本次</button>
+    <button type="button" class="btn ghost small" id="updateLater">明天提醒</button>
+    <span class="update-space"></span>
+    <button type="button" class="btn ghost" id="updateDownload">只下载</button>
+    <button type="button" class="btn primary" id="updateInstall">立即更新</button>
+    <button type="button" class="btn ghost" id="updateCancel">取消更新</button>
+    <button type="button" class="btn ghost" id="updateRetry" hidden>重新连接</button>
+    <button type="button" class="btn primary" id="updateReload" hidden>刷新页面</button>
+  </div>
+  <details id="updatePreferences" hidden>
+    <summary>更新偏好</summary>
+    <label class="quick-setting"><span>自动检查更新<small>启动后在后台检查，每 12 小时一次。</small></span>
+      <input class="slider" id="updateAutoCheck" data-pref="check" type="checkbox" role="switch"></label>
+    <label class="quick-setting"><span>自动下载<small>在电脑上提前准备安装包。</small></span>
+      <input class="slider" id="updateAutoDownload" data-pref="download" type="checkbox" role="switch"></label>
+    <label class="quick-setting"><span>空闲时自动安装<small>同时开启自动检查和下载，电脑空闲两分钟后更新。</small></span>
+      <input class="slider" id="updateAutoInstall" data-pref="idle_install" type="checkbox" role="switch"></label>
+  </details>
+  <details id="updateHistory" hidden>
+    <summary>更新记录</summary><div id="updateEvents"></div>
+  </details>
+</dialog>
 
 <dialog class="modal" id="remoteDialog" aria-labelledby="remoteTitle" aria-describedby="remoteInfo">
   <div class="modal-head">
@@ -1794,7 +1925,8 @@
   <div class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div class="modal-head">
       <h3 id="settingsModalTitle">设置</h3>
-      <button id="settingsClose" class="btn ghost small" type="button">关闭</button>
+      <div class="row-actions"><button id="updateSettings" type="button" class="btn ghost small">关于与更新</button>
+        <button id="settingsClose" class="btn ghost small" type="button">关闭</button></div>
     </div>
     <label class="settings-search"><svg class="icon-svg" aria-hidden="true" viewBox="0 0 24 24"><use href="#i-search"></use></svg><input id="settingsQuery" type="search" autocomplete="off" aria-label="搜索设置" placeholder="搜索设置，如「自动恢复」或「开机」"></label>
     <div class="settings-layout">
@@ -7314,7 +7446,8 @@
     const steer = $("#tdMode").value === "steer";
     const active = desk.data?.execution?.state === "running" && !!desk.data.execution.turn_id;
     const canSteer = active && desk.draft?.turn === desk.data.execution.turn_id;
-    $("#tdSend").disabled = !ready || !$("#tdText").value.trim() || (steer && !canSteer) ||
+    $("#tdAttach").disabled = !ready || !!desk.draft?.reading || (desk.draft?.photos?.length || 0) >= 4;
+    $("#tdSend").disabled = !ready || !!desk.draft?.reading || (!$("#tdText").value.trim() && !desk.draft?.photos?.length) || (steer && !canSteer) ||
       (desk.data?.execution?.state === "running" && !active) ||
       !["queue","steer"].includes($("#tdMode").value);
     $("#tdMode").disabled = !ready;
@@ -7327,6 +7460,7 @@
     $("#tdQueueClear").disabled = !ready;
     $("#tdReviewQueue").disabled = !ready;
     deskSyncMode(active);
+    for (const box of $("#tdFeed").querySelectorAll(".td-qa")) box.updateButton?.();
   }
   function deskRenderQueue(data) {
     const queue = data?.queue || [];
@@ -7512,6 +7646,271 @@
     return (value || "").replace(/\[([^\]\n]+)\]\((?:[^()\n]|\([^()\n]*\))+\)/g,"$1")
       .replace(/[*#\x60]+/g,"").replace(/\s+/g," ").trim().slice(0,130);
   }
+  function deskAnswerDraft(draft) {
+    return Object.values(draft?.answers || {}).some(group=>Object.values(group).some(a=>a.choice || a.text));
+  }
+  function deskQuestionCards() {
+    const draft = desk.draft, tid = desk.id, data = desk.data;
+    if (!data || !draft) return;
+    const current = data.execution || {};
+    const blocks = new Map((data.pending_questions || []).map(b=>[String(b.id),b]));
+    const answered = new Map((draft.messages || []).flatMap(m=>(m.answers||[]).map(a=>[a.id,a.answer])));
+    const pending = [];
+    for (const box of $("#tdFeed").querySelectorAll(".td-qa")) {
+      const msg = box.entry, block = blocks.get(String(msg.id));
+      const live = block?.turn_id && current.turn_id === block.turn_id && !current.archived;
+      const sent = block?.submitted;
+      const fields = msg.questions.filter(q=>!answered.has(q.id));
+      const active = live && fields.length && !sent && goalState.enabled &&
+        ["running","ended"].includes(current.state) && fields.length === block.questions?.length &&
+        fields.every((q,i)=>q.id === block.questions[i].id);
+      if (active) pending.push(box);
+      const sig = JSON.stringify([!!active,current.state,block?.submitted,fields.map(q=>q.id)]);
+      if (box.signature === sig) { box.updateButton?.(); continue; }
+      box.signature = sig;
+      box.replaceChildren();
+      box.updateButton = null;
+      if (!active) {
+        for (const q of msg.questions) box.appendChild(el("span",q.title,"td-question"));
+        box.appendChild(el("span", !fields.length ? "已回答" :
+          ["unknown","unconfirmed"].includes(block?.submitted) ? "送达待确认，请核对记录" :
+          sent ? "回答已提交" : "历史提问","td-qa-label"));
+        if (draft.answers?.[msg.id]) {
+          const saved = Object.values(draft.answers[msg.id]).map(a=>[a.choice, a.text].filter(Boolean).join("\n")).filter(Boolean);
+          if ((!sent || ["unknown","unconfirmed"].includes(sent)) && fields.length && saved.length) {
+            const copy = el("button","取回回答草稿","btn small ghost");
+            copy.type = "button";
+            copy.onclick = ()=>{
+              if (desk.busy || draft !== desk.draft) return;
+              $("#tdText").value = [draft.text,...saved].filter(Boolean).join("\n");
+              $("#tdText").dispatchEvent(new Event("input"));
+              delete draft.answers[msg.id];
+              copy.remove();
+              $("#tdText").focus();
+            };
+            box.appendChild(copy);
+          } else delete draft.answers[msg.id];
+        }
+        continue;
+      }
+      const state = current.state;
+      draft.answers ||= Object.create(null);
+      const entries = draft.answers[msg.id] ||= Object.create(null);
+      const submit = el("button", state === "running" ? "提交回答" : "回答并开始下一轮","btn primary small");
+      submit.type = "button";
+      const text = q => {
+        const a = entries[q.id];
+        return [a.choice,a.text.trim()].filter(Boolean).join("\n");
+      };
+      const refresh = box.updateButton = ()=>{
+        submit.disabled = desk.busy || fields.some(q=>!text(q) || text(q).length > 4000);
+        for (const field of box.querySelectorAll("textarea,input")) field.disabled = desk.busy;
+      };
+      for (const [index,q] of fields.entries()) {
+        const answer = entries[q.id] ||= {choice:"",text:""};
+        box.appendChild(el("span",(fields.length > 1 ? (index+1)+". " : "") + q.title,"td-question"));
+        for (const value of q.options || []) {
+          const row = el("label",undefined,"td-choice"), radio = el("input");
+          radio.name = "question-"+msg.id+"-"+index;
+          radio.type = "radio";
+          radio.checked = answer.choice === value;
+          radio.onchange = ()=>{answer.choice=value;refresh();};
+          row.append(radio,el("span",value));
+          box.appendChild(row);
+        }
+        if (q.options?.length) {
+          const row = el("label",undefined,"td-choice"), radio = el("input");
+          radio.name = "question-"+msg.id+"-"+index;
+          radio.type = "radio";
+          radio.checked = !answer.choice && !!answer.text;
+          radio.onchange = ()=>{answer.choice="";refresh();input.focus();};
+          row.append(radio,el("span","自己填写"));
+          box.appendChild(row);
+        }
+        const input = el("textarea");
+        input.value = answer.text;
+        input.placeholder = q.options?.length ? "补充说明，或直接填写答案…" : "输入回答…";
+        input.setAttribute("aria-label","回答第 "+(index+1)+" 个问题");
+        input.maxLength = 4000;
+        input.oninput = ()=>{answer.text=input.value;refresh();};
+        box.appendChild(input);
+      }
+      const bar = el("div",undefined,"td-qa-submit");
+      bar.append(el("span",state==="running" ? "发送到本轮" : "原回合已结束"),submit);
+      box.appendChild(bar);
+      submit.onclick = ()=>{
+        if (submit.disabled || tid !== desk.id || !box.isConnected || draft !== desk.draft) return;
+        const answers = Object.fromEntries(fields.map(q=>[q.id,text(q)]));
+        deskWrite("answer",{message_id:msg.id,turn_id:block.turn_id,turn_state:state,answers},"回答已提交。");
+        refresh();
+      };
+      refresh();
+    }
+    const jump = $("#tdQuestions");
+    jump.hidden = !pending.length;
+    jump.textContent = pending.length > 1 ? "待回答 "+pending.length : "待回答";
+    jump.title = "定位到 Codex 的提问";
+    jump.onclick = ()=>{
+      deskTab("progress");
+      pending[0]?.scrollIntoView({block:"start",behavior:"instant"});
+      pending[0]?.querySelector("input,textarea")?.focus({preventScroll:true});
+    };
+    const line = $("#tdGrid .td-select[aria-current=true] .td-line");
+    if (pending.length && line) {
+      const title = "待回答 · "+deskSummary(pending[0].entry.questions[0].title);
+      desk.previews.set(tid,title);
+      line.textContent=title;
+    }
+  }
+  async function deskPhoto(source,large=false) {
+    if (source.url) return source.url;
+    const query = new URLSearchParams({thread_id:source.thread,id:source.token,size:large ? "large" : "thumb"});
+    const data = await deskApi("image?"+query);
+    if (!/^data:image\/webp;base64,/.test(data.image)) throw new Error("图片不可用");
+    return data.image;
+  }
+  function deskThumb(source, remove) {
+    const wrap = el("div",undefined,"td-thumb"), button = el("button","加载中…","td-photo");
+    button.type = "button";
+    button.setAttribute("aria-label","查看图片");
+    wrap.appendChild(button);
+    const load = async()=>{
+      if (!button.isConnected) return;
+      try {
+        const url = await deskPhoto(source);
+        const img = el("img");
+        img.src=url;
+        img.alt=source.name || "对话图片";
+        button.replaceChildren(img);
+        button.onclick = async()=>{
+          const dialog=$("#tdPhotoDialog"), view=$("#tdPhotoLarge"), hint=$("#tdPhotoHint");
+          const seq=++desk.photoSeq;
+          view.src=url;
+          hint.textContent=source.name || "正在读取大图…";
+          dialog.showModal();
+          try {
+            const full=await deskPhoto(source,true);
+            if (seq !== desk.photoSeq || !dialog.open) return;
+            view.src=full;
+            hint.textContent=source.name || "对话图片";
+          } catch { if (seq === desk.photoSeq) hint.textContent="仅缩略图可用"; }
+        };
+      } catch {
+        button.textContent="图片不可用";
+        button.title="会话里没有可读取的副本，可在 Codex 中查看";
+        button.disabled=true;
+      }
+    };
+    if (remove) {
+      queueMicrotask(load);
+      const close = el("button","×","td-remove-photo");
+      close.type="button";
+      close.setAttribute("aria-label","移除图片");
+      close.onclick=remove;
+      wrap.appendChild(close);
+    } else {
+      button.loadPhoto = load;
+      desk.photoObserver.observe(button);
+    }
+    return wrap;
+  }
+  function deskAttachments() {
+    const draft = desk.draft, strip = $("#tdAttachments");
+    strip.replaceChildren();
+    strip.hidden = !draft?.photos?.length && !draft?.reading;
+    for (const photo of draft?.photos || []) {
+      strip.appendChild(deskThumb(photo,()=>{
+        if (draft !== desk.draft || desk.busy) return;
+        draft.photos = draft.photos.filter(item=>item!==photo);
+        draft.requestId = null;
+        deskAttachments();
+        deskButtons();
+      }));
+    }
+    if (draft?.reading) strip.appendChild(el("span","正在读取图片…","hint"));
+  }
+  async function deskAddImages(files) {
+    const draft=desk.draft;
+    if (!draft || desk.busy || draft.reading || !files.length || !desk.data || !goalState.enabled) return;
+    const current=draft.photos || [];
+    if (files.length+current.length > 4) return deskFeedback("每条消息最多添加 4 张图片。",true);
+    const formats = ["image/jpeg","image/png","image/webp","image/gif"];
+    if (files.some(f=>!formats.includes(f.type) || !f.size || f.size>20000000))
+      return deskFeedback("请选择小于 20 MB 的 PNG、JPEG、WebP 或静态 GIF 图片。",true);
+    draft.reading=true;
+    deskAttachments();
+    deskButtons();
+    try {
+      const photos=[];
+      const budget=4*1024*1024-current.reduce((n,p)=>n+p.size,0);
+      for (const file of files) {
+        let source=file;
+        const img = await createImageBitmap(file);
+        try {
+          if (img.width*img.height>20000000 || Math.max(img.width,img.height)>12000)
+            throw new Error("图片分辨率过高，请选择较小的图片。");
+          if (file.size > budget/files.length || Math.max(img.width,img.height)>3200) {
+            const scale=Math.min(1,2560/Math.max(img.width,img.height));
+            const canvas=el("canvas");
+            canvas.width=Math.max(1,Math.round(img.width*scale));
+            canvas.height=Math.max(1,Math.round(img.height*scale));
+            canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);
+            source=await new Promise(resolve=>canvas.toBlob(resolve,"image/webp",.9));
+            if (!source) throw new Error("无法准备图片。");
+          }
+        } finally { img.close(); }
+        const url=await new Promise((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve(reader.result);
+          reader.onerror=()=>reject(new Error("无法读取图片。"));
+          reader.readAsDataURL(source);
+        });
+        photos.push({name:file.name,size:source.size,url});
+      }
+      if (photos.reduce((n,p)=>n+p.size,0)>budget) throw new Error("图片合计超过 4 MB，请分批发送。");
+      draft.photos=current.concat(photos);
+      draft.requestId=null;
+      if (draft===desk.draft) deskFeedback("");
+    } catch(e) {
+      const text=e instanceof DOMException ? "读取图片失败，请检查图片格式。" : e.message;
+      if (draft===desk.draft) deskFeedback(text,true);
+      else draft.notice={text,error:true};
+    } finally {
+      draft.reading=false;
+      if (draft===desk.draft) {deskAttachments();deskButtons();}
+    }
+  }
+  function initDeskImages() {
+    desk.photoSeq=0;
+    desk.photoObserver = typeof IntersectionObserver === "undefined" ? {
+      observe(button) { queueMicrotask(()=>button.loadPhoto()); }, disconnect() {},
+    } : new IntersectionObserver(entries=>{
+      for (const item of entries) if (item.isIntersecting) {
+        desk.photoObserver.unobserve(item.target);
+        item.target.loadPhoto();
+      }
+    }, {root:$("#tdFeed"),rootMargin:"240px"});
+    const input=$("#tdFiles"), compose=$(".td-compose"), dialog=$("#tdPhotoDialog");
+    $("#tdAttach").onclick=()=>input.click();
+    input.onchange=()=>{const files=[...input.files]; input.value="";deskAddImages(files);};
+    $("#tdText").addEventListener("paste",event=>{
+      const files=[...event.clipboardData.files].filter(f=>f.type.startsWith("image/"));
+      if (files.length) {event.preventDefault();deskAddImages(files);}
+    });
+    compose.addEventListener("dragover",event=>{
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      compose.classList.add("dragging");
+    });
+    compose.addEventListener("dragleave",()=>compose.classList.remove("dragging"));
+    compose.addEventListener("drop",event=>{
+      event.preventDefault();
+      compose.classList.remove("dragging");
+      deskAddImages([...event.dataTransfer.files]);
+    });
+    $("#tdPhotoClose").onclick=$("#tdPhotoLarge").onclick=()=>dialog.close();
+    dialog.onclose=()=>{desk.photoSeq++;$("#tdPhotoLarge").removeAttribute("src");};
+  }
   function deskMessage(msg) {
     const user = msg.role === "user", progress = !user && msg.phase === "commentary";
     const row = el("article", undefined, "td-msg " + (user ? "user" : progress ? "commentary" : "assistant"));
@@ -7524,7 +7923,19 @@
       meta.appendChild(stamp);
     }
     row.appendChild(meta);
-    deskMarkdown(row,msg.text + (msg.truncated ? "…" : ""));
+    if (msg.questions?.length) {
+      const box = el("div",undefined,"td-qa");
+      box.dataset.question = msg.id;
+      box.entry = msg;
+      row.appendChild(box);
+    } else if (msg.answers?.length) {
+      for (const a of msg.answers) row.append(el("div",a.title,"td-qa-label"),el("div",a.answer,"td-qa-answer"));
+    } else if (msg.text) deskMarkdown(row,msg.text + (msg.truncated ? "…" : ""));
+    if (msg.images?.length) {
+      const strip = el("div",undefined,"td-thumbs");
+      for (const token of msg.images) strip.appendChild(deskThumb({token, thread:desk.id}));
+      row.appendChild(strip);
+    }
     return row;
   }
   function deskMessageKey(msg) { return msg.id ?? JSON.stringify([msg.at,msg.role,msg.phase,msg.text]); }
@@ -7570,6 +7981,7 @@
       }
     } else added = [];
     if (!desk.feedReady) {
+      desk.photoObserver?.disconnect();
       feed.textContent = "";
       const more = el("button", "加载更早消息", "td-earlier");
       more.type = "button";
@@ -7591,6 +8003,7 @@
       if (anchor) feed.insertBefore(row,anchor);
       else feed.appendChild(row);
     }
+    deskQuestionCards();
     if (older) {
       draft.follow = false;
       draft.top = Math.max(0, top + feed.scrollHeight - height);
@@ -7601,8 +8014,9 @@
       $("#tdLatest").textContent = "↓ 有新消息";
     }
     const last = (draft.latest?.messages || draft.messages).at(-1);
-    if (last && !older && (first || gap || added.length)) {
-      const text = deskSummary(last.text);
+    if (last && $("#tdQuestions").hidden && !older &&
+        (first || gap || added.length || desk.previews.get(desk.id)?.startsWith("待回答 · "))) {
+      const text = deskSummary(last.text || (last.images?.length ? "〔图片〕" : ""));
       desk.previews.set(desk.id, text);
       const line = $("#tdGrid .td-select[aria-current=true] .td-line");
       if (line) line.textContent = text;
@@ -7671,7 +8085,8 @@
     deskRenderQueue(data);
     deskReceipts(data);
     const mode = $("#tdMode"), turn = active ? current.turn_id : null;
-    if (draft.text && (draft.turn !== turn || draft.mode === "review")) {
+    const composing = draft.text || draft.photos?.length || draft.reading;
+    if (composing && (draft.turn !== turn || draft.mode === "review")) {
       draft.mode = "review";
       draft.requestId = null;
       if (!mode.querySelector('[value="review"]')) {
@@ -7679,7 +8094,7 @@
         option.disabled = true;
         mode.add(option);
       }
-    } else if (!draft.text && (!draft.modeChosen || draft.turn !== turn || draft.mode === "review")) {
+    } else if (!composing && (!draft.modeChosen || draft.turn !== turn || draft.mode === "review")) {
       draft.mode = active ? "steer" : "queue";
       draft.turn = turn;
       draft.modeChosen = false;
@@ -7756,8 +8171,13 @@
         draft.text = "";
         draft.modeChosen = false;
         draft.requestId = null;
-        if (id === desk.id) $("#tdText").value = "";
+        draft.photos = [];
+        if (id === desk.id) {
+          $("#tdText").value = "";
+          deskAttachments();
+        }
       }
+      if (action === "answer" && draft.answers) delete draft.answers[body.message_id];
       if (action === "model" && id === desk.id && desk.data) {
         if (Object.hasOwn(body,"model")) {
           desk.data.model = result.model ?? (body.model || null);
@@ -8161,6 +8581,8 @@
       desk.draft = desk.drafts.get(id) || {text:"",mode:"queue",turn:null};
       desk.drafts.set(id,desk.draft);
       $("#tdText").value = desk.draft.text;
+      $("#tdQuestions").hidden = true;
+      deskAttachments();
       $("#tdObjective").value = $("#tdNudge").value = "";
       $("#tdModel").value = $("#tdEffort").value = "";
       for (const key of ["tdReceipts","tdReceiptHistoryList","tdQueueList","tdModelHint","tdGoalHint","tdControls"]) {
@@ -8270,7 +8692,8 @@
     const candidates = [...matches,...recent].filter(row=>!row.temporary);
     desk.candidates = candidates;
     deskBatchRender();
-    const prior = candidates.find(row=>row.thread_id === desk.id);
+    const prior = candidates.find(row=>row.thread_id === (desk.id || desk.preferred));
+    if (candidates.length) desk.preferred = null;
     const selected = prior || (!desk.holdSelection && candidates[0]);
     if (desk.mobile && desk.detail && !prior) deskBack();
     $("#tdGrid").classList.toggle("split",!!selected);
@@ -8399,6 +8822,7 @@
       if (!window.confirm("撤回当前会话中 " + ownedCount + " 条由 Switcher 排队的待发消息？不会影响你在 Codex 桌面端排队的其他消息。")) return;
       deskWrite("withdraw", {all_owned: true}, "已清空待发队列。");
     });
+    initDeskImages();
     $("#tdText").addEventListener("input",event=>{
       desk.draft.text=event.target.value;
       desk.draft.requestId=null;
@@ -8408,7 +8832,8 @@
       if ($("#tdSend").disabled) return;
       const draft=desk.draft;
       draft.requestId ||= crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
-      return deskWrite("message",{text:draft.text,mode:draft.mode,turn_id:draft.turn,observed_turn:draft.turn,request_id:draft.requestId},
+      const photos = draft.photos?.length ? {images:draft.photos.map(p=>p.url)} : {};
+      return deskWrite("message",{text:draft.text,...photos,mode:draft.mode,turn_id:draft.turn,observed_turn:draft.turn,request_id:draft.requestId},
         draft.mode==="steer" ? "已插入当前回合。" : draft.turn ? "已排到下一轮。" :
           desk.item?.paused ? "已提交单独消息，保留暂停设置。" : "已提交，等待 Codex 接收。");
     });
@@ -9205,7 +9630,7 @@
     }
     function showDevices(devices) {
       const list = $("#remoteDevices");
-      const signature = JSON.stringify(devices.map(d => [d.id, d.state]));
+      const signature = JSON.stringify(devices.map(d => [d.id, d.state, d.can_update]));
       if (lastDevices === signature) return;
       lastDevices = signature;
       list.replaceChildren();
@@ -9221,6 +9646,15 @@
           btn.onclick = () => update(action, device.id);
           actions.append(btn);
         };
+        if (!pending && typeof device.can_update === "boolean") {
+          const grant = el("button", device.can_update ? "取消更新权限" : "允许更新", "btn small ghost");
+          grant.type = "button";
+          grant.onclick = () => {
+            if (!device.can_update && !window.confirm("允许此设备在电脑上安装 Switcher 签名更新？授权后无需电脑再次确认。")) return;
+            update("update-permission", device.id, !device.can_update);
+          };
+          actions.append(grant);
+        }
         control(pending ? "拒绝" : "撤销", "revoke", "ghost");
         if (pending) control("允许", "approve", "primary");
         row.append(info, actions);
@@ -9267,7 +9701,7 @@
       showDevices(devices);
       $("#remoteShare").hidden = copy.hidden = false;
     }
-    async function update(action, deviceId) {
+    async function update(action, deviceId, allow) {
       if (busy) return;
       clearTimeout(timer);
       const rev = ++revision;
@@ -9282,7 +9716,7 @@
         result.textContent = "";
         headers["Content-Type"] = "application/json";
         options.body = JSON.stringify(action === "start" ?
-          { confirm: true, minutes: Number($("#remoteMinutes").value) } : { confirm: true, device_id: deviceId });
+          { confirm: true, minutes: Number($("#remoteMinutes").value) } : { confirm: true, device_id: deviceId, allow });
       }
       let interval;
       try {
@@ -9294,7 +9728,7 @@
         else if (open) interval = 10000;
       } catch (error) {
         if (rev !== revision) return;
-        if (dialog.open && (action === "approve" || action === "revoke")) {
+        if (dialog.open && (action === "approve" || action === "revoke" || action === "update-permission")) {
           result.textContent = error.message || "操作未确认，请重试。";
           interval = 2500;
         } else if (dialog.open) {
@@ -9705,6 +10139,314 @@
   document.addEventListener("visibilitychange", checkExtensionOnReturn);
   renderExtension(null);
 
+  // The desktop service owns an update. A tab only remembers which job to
+  // follow, and never replays a POST when the service or tunnel reconnects.
+  function initUpdates() {
+    const node = name => $("#update" + name);
+    const dialog = node("Dialog");
+    const pendingKey = "cs.update.job", draftsKey = "cs.update.drafts";
+    const tab = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,"0")).join("");
+    const final = new Set(["updated","rolled_back","failed","cancelled","downloaded"]);
+    const time = n => n ? new Date(n * 1000).toLocaleString("zh-CN",{hour12:false}) : "";
+    const build = p => p.build ? "构建 " + p.build + "." + p.attempt : "源码运行";
+    const set = (id, value) => { if (node(id).textContent !== value) node(id).textContent = value; };
+    const show = (id, when) => { node(id).hidden = !when; };
+    function remember(key, value) {
+      try {
+        if (value) sessionStorage.setItem(key,JSON.stringify(value));
+        else sessionStorage.removeItem(key);
+        return true;
+      } catch { return false; }
+    }
+    function read(key) {
+      try { return JSON.parse(sessionStorage.getItem(key)); } catch { return null; }
+    }
+    let status = null, active = read(pendingKey), request = null, timer, failures = 0;
+    let completed = null, message = "", uiDirty = null, lastInput = 0, heartbeat;
+    const drafts = () => [...desk.drafts].filter(([,d]) => d.text || d.objective != null || d.nudge != null);
+    function edited() {
+      if ($("#settingsModal").classList.contains("open")) {
+        const changes = settingsChanges();
+        if (settingsBusy || Object.keys(changes.values).length || changes.clear.length) return true;
+      }
+      return !!document.querySelector("#accountModal.open,#setupModal.open,#loginModal.open,#longGoalModal[open],#goalPicker[open]") ||
+        [...document.querySelectorAll("textarea:not(#tdText,#tdObjective,#tdNudge,.td-qa textarea)")].some(n => n.offsetWidth && n.value);
+    }
+    function saveDrafts() {
+      // Persist only explicitly selected editable conversation fields, never
+      // complete chat objects, form fields, credentials, or login dialogs.
+      const entries = drafts().map(([id,d]) => [id, {text:d.text || "",mode:d.mode,turn:d.turn,
+        objective:d.objective,nudge:d.nudge,revision:d.revision,tab:d.tab,requestId:d.requestId}]);
+      return !entries.length ? remember(draftsKey,null) : remember(draftsKey,{entries,selected:desk.id,at:Date.now()});
+    }
+    const restored = read(draftsKey);
+    if (restored) {
+      remember(draftsKey,null);
+      if (Date.now()-restored.at < 30*60*1000 && Array.isArray(restored.entries)) {
+        for (const entry of restored.entries) {
+          if (!Array.isArray(entry) || typeof entry[0] !== "string" || typeof entry[1]?.text !== "string") continue;
+          desk.drafts.set(entry[0],entry[1]);
+        }
+        desk.preferred = restored.selected;
+      }
+    }
+    function reload() {
+      if ([...desk.drafts.values()].some(d=>d.photos?.length || d.reading || deskAnswerDraft(d))) {
+        return notify("尚有未发送的图片或回答，请先处理再刷新。",true);
+      }
+      if (edited()) return notify("请先保存当前输入，再刷新页面。",true);
+      if (!saveDrafts() && drafts().length) return notify("此浏览器无法暂存草稿，请先保存。",true);
+      remember(pendingKey,null);
+      location.reload();
+    }
+    function notify(value, warn=false) {
+      node("Notice").className = "msg" + (warn ? " warn" : "");
+      set("Notice",value);
+    }
+    function notes(value) {
+      const box = node("Notes");
+      if (box.notes === value) return;
+      box.notes = value;
+      box.replaceChildren();
+      let list;
+      for (const raw of value.split(/\r?\n/)) {
+        const line = raw.trim().replace(/\*\*|`/g,"").replace(/\[([^\]]+)\]\([^)]+\)/g,"$1");
+        if (!line) continue;
+        if (/^[-*] /.test(line)) {
+          if (!list) { list = el("ul"); box.appendChild(list); }
+          list.appendChild(el("li",line.slice(2)));
+        } else {
+          list = null;
+          box.appendChild(el(line.startsWith("#") ? "h4" : "p",line.replace(/^#+ */,"")));
+        }
+      }
+    }
+    function paint() {
+      if (!status) return;
+      const {installed:p, target:t, phase, busy, job, settings, downloaded, enabled, can_install} = status;
+      const local = !!settings, submitting = !!request && request !== "status";
+      const ready = t && !busy && !failures && !completed;
+      show("Badge",status.notify || busy && phase !== "checking" || completed);
+      set("Badge",completed ? "更新结果" : busy && phase !== "checking" ? "正在更新" :
+        downloaded ? "可安装" : t?.revision ? "有修订" : "有更新");
+      set("Name","Codex Switcher v" + p.version);
+      set("Current",[p.arch?.toUpperCase(),build(p),p.commit?.slice(0,7)].filter(Boolean).join(" · "));
+      set("Last",status.checked ? "最近检查 " + time(status.checked) : enabled ? "尚未检查更新" : "手动更新");
+      node("Check").disabled = !enabled || busy || submitting || !!failures;
+      set("Check",phase === "checking" ? "检查中…" : "检查更新");
+      show("Release",t);
+      if (t) {
+        set("Target","v"+t.version+" · "+build(t));
+        set("Kind",t.manual ? "需要手动安装" : downloaded ? "已验证安装包" : t.revision ? "修订更新" : "新版本");
+        notes(t.notes || "");
+        set("Trust","已验证发布签名 · Windows " + t.arch.toUpperCase() + " · " + componentBytes(t.size) + " · " + t.commit.slice(0,7));
+      }
+      const meter = !failures && t && (phase === "probing" || phase === "downloading");
+      show("Meter",meter);
+      if (meter) {
+        const {bytes,speed,source} = status.progress || {};
+        if (bytes != null) node("Bar").value = Math.min(100,100 * bytes / t.size);
+        else node("Bar").removeAttribute("value");
+        set("Bytes",bytes == null ? "" : [source,componentBytes(bytes)+" / "+componentBytes(t.size),
+          speed && componentBytes(speed)+"/s","剩余 "+componentBytes(Math.max(0,t.size-bytes))].filter(Boolean).join(" · "));
+      }
+      const detail = failures ? (active ? "连接已断开，正在重新连接电脑并核对更新结果…" : "暂时无法连接更新服务。") :
+        message || completed?.message || status.message || (t && !status.notify ? "已暂停这次更新的提醒。" : "");
+      notify(detail,failures || !!message || ["check_failed","failed","rolled_back"].includes(phase));
+      set("Hint",failures ? "电脑端任务可能仍在进行，请勿重复提交。若服务端口变化，请从托盘重新打开。" :
+        completed ? "可刷新页面加载新界面，当前会话草稿将暂存至本标签页。" :
+        t?.manual ? "请在电脑上下载完整安装包。" :
+        !enabled ? "" : !can_install ? "仅可检查。请在电脑的远程访问中为永久配对设备开启更新权限。" :
+        t ? "更新仅重启 Switcher。Codex 会话将继续运行，管理页会短暂断线。" : "");
+      show("Skip",local && ready);
+      set("Skip",status.notify ? "跳过本次" : "恢复提醒");
+      show("Later",local && ready && status.notify);
+      show("Install",ready && can_install && !t.manual);
+      set("Install",local ? (downloaded ? "立即安装" : "立即更新") : "更新电脑上的 Switcher");
+      show("Download",local && ready && !t.manual && !downloaded);
+      show("Cancel",status.can_cancel && !failures);
+      show("Retry",failures);
+      show("Reload",completed && !failures);
+      const buttons = [...node("Controls").querySelectorAll("button")];
+      for (const button of buttons) button.disabled = submitting;
+      show("Controls",buttons.some(b=>!b.hidden));
+      show("Preferences",local && enabled);
+      for (const field of node("Preferences").querySelectorAll("[data-pref]")) {
+        field.checked = !!settings?.[field.dataset.pref];
+        field.disabled = submitting || !!failures || ["handoff","installing","verifying"].includes(phase);
+      }
+      const events = status.history || [];
+      show("History",events.length);
+      if (node("Events").signature !== JSON.stringify(events)) {
+        node("Events").signature = JSON.stringify(events);
+        node("Events").replaceChildren();
+        for (const e of events) {
+          const box = el("div",undefined,"update-event");
+          box.append(el("div",e.message),el("div",e.from+" → "+e.target+" · "+e.by,"hint"),
+            el("div",time(e.started)+" 至 "+time(e.at),"hint"));
+          node("Events").appendChild(box);
+        }
+      }
+    }
+    async function send(action, body) {
+      const write = action !== "status";
+      const headers = {"X-Switcher-Update":"dashboard"};
+      if (write) headers["Content-Type"] = "application/json";
+      const controller = new AbortController();
+      const limit = setTimeout(()=>controller.abort(),12000);
+      try {
+        const response = await fetch("/api/updates/"+action,{headers,cache:"no-store",signal:controller.signal,
+          ...(write ? {method:"POST",body:JSON.stringify({confirm:true,...body})} : {})});
+        const result = await response.json();
+        if (response.status === 401 && result.error === "remote_denied") location.replace("/");
+        if (!response.ok || !result.ok) {
+          const error = new Error(result.message || "当前操作不可用，请刷新后重试。");
+          error.declined = response.status >= 400 && response.status < 500;
+          throw error;
+        }
+        return result;
+      } finally { clearTimeout(limit); }
+    }
+    function syncJob(data) {
+      const job = data.job;
+      if (data.busy && data.phase !== "checking" && job?.job) {
+        active = {job:job.job,target:job.target,at:Date.now()};
+        remember(pendingKey,active);
+      }
+      if (!active) return;
+      const done = [job,...(data.history || [])].find(e => e?.job && final.has(e.phase) &&
+        (active.job ? e.job === active.job : e.target === active.target && e.started >= active.started));
+      if (done) {
+        if (["updated","rolled_back"].includes(done.phase)) completed = done;
+        if (done.phase !== "downloaded") message = "";
+        active = null;
+        remember(pendingKey,null);
+      } else if (!data.busy && Date.now() - active.at > 120000) {
+        message = "未找到这次更新的最终结果，请核对版本和更新记录。";
+        active = null;
+        remember(pendingKey,null);
+      }
+    }
+    function schedule() {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const delay = failures ? [1000,2000,5000,10000,20000][Math.min(failures-1,4)] :
+        active || status?.busy ? 1100 : dialog.open ? 8000 : 60000;
+      timer = setTimeout(()=>run(),delay);
+    }
+    async function run(action="status", body={}) {
+      if (request) {
+        if (action !== "status" && request === "status") {
+          try { await reading; } catch { return; }
+          return run(action,body);
+        }
+        return;
+      }
+      request = action;
+      clearTimeout(timer);
+      if (action !== "status") {
+        message = "";
+        completed = null;
+        if (action === "install") {
+          active = {target:body.target,at:Date.now(),started:Math.floor(Date.now()/1000)-5};
+          remember(pendingKey,active);
+        }
+        paint();
+      }
+      try {
+        reading = send(action,body);
+        const data = await reading;
+        if (!data.installed) throw new Error();
+        failures = 0;
+        status = data;
+        syncJob(data);
+        if (action === "cancel") message = "正在取消更新…";
+        else if (message === "正在取消更新…" && !data.busy) message = "";
+      } catch (e) {
+        if (e.declined) {
+          message = e.message;
+          if (!active?.job) { active = null; remember(pendingKey,null); }
+        } else {
+          failures++;
+        }
+        if (!status) {
+          notify(message || "暂时无法连接更新服务。",true);
+          for (const button of node("Controls").querySelectorAll("button")) button.hidden = button.id !== "updateRetry";
+          show("Controls",true);
+        }
+      } finally {
+        request = null;
+        paint();
+        schedule();
+      }
+    }
+    let reading;
+    function open(check=false) {
+      if (!dialog.open) dialog.showModal();
+      paint();
+      run(check ? "check" : "status");
+    }
+    function activity(force=false) {
+      clearTimeout(heartbeat);
+      if (!status?.enabled || !status.settings) return;
+      const dirty = edited(), draft = !!drafts().length || [...desk.drafts.values()].some(d=>d.photos?.length || d.reading || deskAnswerDraft(d));
+      const state = dirty + "/" + draft;
+      const timeout = 25000 - (Date.now() - lastInput);
+      if (!force && state === uiDirty && timeout > 0) {
+        heartbeat = setTimeout(()=>activity(), timeout+20);
+        return;
+      }
+      uiDirty = state;
+      lastInput = Date.now();
+      send("activity",{tab,dirty,draft}).catch(()=>{});
+      if (dirty || draft) heartbeat = setTimeout(()=>activity(true),30000);
+    }
+    for (const event of ["input","pointerdown","keydown","change","close"]) {
+      document.addEventListener(event,()=>{
+        clearTimeout(heartbeat);
+        heartbeat = setTimeout(()=>activity(),200);
+      },true);
+    }
+    node("Close").onclick = ()=>dialog.close();
+    node("Settings").onclick = node("Badge").onclick = ()=>open();
+    node("Check").onclick = ()=>run("check");
+    node("Retry").onclick = ()=>{message="";run();};
+    node("Reload").onclick = reload;
+    node("Cancel").onclick = ()=>run("cancel",{job:status.job.job});
+    node("Skip").onclick = ()=>run(status.notify ? "skip" : "remind",{target:status.target.id});
+    node("Later").onclick = ()=>run("later",{target:status.target.id});
+    node("Download").onclick = ()=>run("download",{target:status.target.id});
+    node("Install").onclick = ()=>{
+      if (edited()) return notify("请先保存当前输入或关闭编辑窗口。",true);
+      const target = status.target;
+      const prompt = "将电脑上的 Codex Switcher 更新到 v"+target.version+"（"+build(target)+"）？\n\n"+
+        "安装前会等待登录、切号和消息投递结束。管理页将短暂断线，Codex 不会重启。"+
+        (drafts().length ? "\n当前会话草稿会留在本标签页。" : "");
+      if (window.confirm(prompt)) run("install",{target:target.id});
+    };
+    node("Preferences").onchange = event=>{
+      const field = event.target;
+      if (!field.dataset.pref) return;
+      if (field.dataset.pref === "idle_install" && field.checked &&
+          !window.confirm("同时启用自动检查和下载？电脑空闲两分钟且没有未保存的输入时，会自动安装更新。")) return paint();
+      run("settings",{values:{[field.dataset.pref]:field.checked}});
+    };
+    dialog.addEventListener("close",()=>{
+      if (location.hash === "#updates") history.replaceState(null,"","#"+activePage);
+      schedule();
+    });
+    function reconnect() {
+      if (!document.hidden) { run(); activity(true); }
+      else clearTimeout(timer);
+    }
+    document.addEventListener("visibilitychange",reconnect);
+    window.addEventListener("online",reconnect);
+    window.addEventListener("hashchange",()=>{ if (location.hash === "#updates") open(true); });
+    if (location.hash === "#updates" || active) open(!active);
+    else run();
+  }
+
+  initUpdates();
   initTaskDesk();
   renderResumeQueue.workspace = {list:deskList, render:deskBoard, align:deskAlign};
   showPage();

@@ -499,6 +499,52 @@ class RemoteApiTests(unittest.TestCase):
         self.assertTrue(self.proc.stopped.is_set())
         self.assertNotIn("url", self.remote.status(details=True))
 
+    def test_update_permission_is_opt_in_bound_to_a_permanent_device_and_revocable(self):
+        updates = self.server.updates
+        updates.enabled = True
+        updates._server = self.server
+        self.open(minutes=0)
+        headers = {"X-Switcher-Update": "dashboard"}
+        self.assertEqual(self.call("/api/updates/status", headers=headers)[0], 401)
+        device = self.pair()
+        def status():
+            code, value = self.call("/api/updates/status", headers=headers)
+            self.assertEqual(code, 200)
+            self.assertIsNone(value["settings"])
+            return value
+        self.assertFalse(status()["can_install"])
+        self.assertEqual(self.call("/api/updates/install", {"confirm": True, "target": "demo"}, headers=headers)[0], 403)
+        self.assertEqual(self.control("update-permission", device_id=device, allow="true")[0], 400)
+        self.assertEqual(self.control("update-permission", device_id=device, allow=True)[0], 200)
+        self.assertTrue(status()["can_install"])
+        self.assertEqual(self.remote._store.update_permissions(), {device})
+        self.assertNotIn(device.encode(), (self.remote._store.path.parent/"update-grants.dpapi").read_bytes())
+        for path in ("remote/update-permission", "updates/settings", "updates/download", "updates/activity", "app/exit"):
+            self.assertEqual(self.call("/api/"+path, {"confirm": True}, headers=headers)[0], 403)
+        for extra in ({"url": "https://example.invalid/"}, {"file": "demo.exe"}, {"args": []}, {"path": "demo"}):
+            self.assertEqual(self.call("/api/updates/install",
+                             {"confirm": True, "target": "demo", **extra}, headers=headers)[0], 400)
+        self.assertEqual(self.call("/api/updates/install", {"confirm": True, "target": "demo"}, headers=headers)[0], 409)
+        self.assertEqual(self.control("update-permission", device_id=device, allow=False)[0], 200)
+        self.assertFalse(status()["can_install"])
+        self.assertEqual(self.control("update-permission", device_id=device, allow=True)[0], 200)
+        self.assertEqual(self.control("revoke", device_id=device)[0], 200)
+        self.assertFalse(self.remote.authorized_updater(device))
+        self.assertFalse(self.remote._store.update_permissions())
+        self.assertEqual(self.call("/api/updates/status", headers=headers)[0], 401)
+
+    def test_only_dashboard_may_change_local_updates_and_timed_devices_cannot_install(self):
+        self.server.updates.enabled = True
+        self.server.updates._server = self.server
+        self.open(minutes=10)
+        device = self.pair()
+        headers = {"X-Switcher-Update": "dashboard"}
+        self.assertEqual(self.control("update-permission", device_id=device, allow=True)[0], 400)
+        self.assertFalse(self.call("/api/updates/status", headers=headers)[1]["can_install"])
+        self.assertTrue(self.call("/api/updates/status", local=True, headers=headers)[1]["can_install"])
+        for head in ({}, {**headers,"Origin": "null"}, {**headers,"Sec-Fetch-Site":"cross-site"}):
+            self.assertEqual(self.call("/api/updates/check", {"confirm": True}, local=True, headers=head)[0], 403)
+
     def test_same_html_and_real_handler_after_approval(self):
         self.open()
         self.assertEqual(self.remote.status()["minutes"], 0)

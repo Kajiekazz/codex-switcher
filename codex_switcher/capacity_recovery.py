@@ -76,7 +76,10 @@ class CapacityRecovery:
         delay = self.interval
         while not self._stop.wait(delay):
             try:
-                self.tick_once()
+                from .update_guard import background
+                with background(self, "正在处理模型重试") as allowed:
+                    if allowed:
+                        self.tick_once()
             except Exception:
                 with self._lock:
                     self._last_error = "capacity_recovery_unavailable"

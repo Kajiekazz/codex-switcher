@@ -37,8 +37,8 @@ python -m pip install -r packaging/requirements-build.txt
 |---|---|
 | `main` 或 `feature/remote-access` 相关代码变更 | 原生 x64、ARM64 构建和验证，保留 14 天的下载产物 |
 | Pull Request | 同样构建和测试，不发布 Release |
-| 手动 `Run workflow` | 对选定分支构建两种架构 |
-| `v*` 标签 | 两个架构都成功后，将安装包及校验文件上传到对应 Release |
+| 手动 `Run workflow` | 默认只构建两种架构。仅 `main` 可显式勾选 `republish` 补发同版本修订 |
+| `v*` 标签 | 校验版本、双架构安装与回滚报告后，签发清单并发布稳定版 |
 
 x64 使用 `windows-2025`，ARM64 使用 `windows-11-arm`，各自安装原生 Python、Playwright 和 PyInstaller。构建后校验主程序、Python DLL、Playwright Node 驱动及二维码解析扩展的机器类型；在清空开发工具 PATH 和空数据目录中验证启动、重复启动、引导、二维码导入和退出。二维码使用公开测试密钥。远程组件在回环地址上离线自检，同时验证启动时远程访问处于关闭状态。CI 不使用个人账号，不建立公网连接，不触发真实绑定、切号或续跑。
 
@@ -46,6 +46,12 @@ ARM64 包的应用、Python 和驱动为原生 ARM64。实际下载的浏览器�
 
 发布时同步修改 `codex_switcher/__init__.py` 和 `extension/manifest.json` 的版本，在 [更新日志](../CHANGELOG.md) 中添加形如 `## 0.7.8 — 2026-12-16` 的版本标题和说明，更新 README 下载链接，再创建对应的 `v<版本>` 标签。
 
-主分支构建只生成构建产物。标签构建在两个架构都通过验证后核对 SHA-256，随后上传两个安装包和校验文件。首次发布时，工作流从更新日志读取对应版本的中文说明，找不到时使用 GitHub 自动生成的说明。已有 Release 只更新附件，保留原文和发布状态。预建草稿需手动发布。
+### 发布清单与校验
 
-同一版本补发安装包时，先确认 Release 说明中的构建提交和校验值。GitHub 自动生成的 Source code 压缩包对应首次发布的标签。要复现补发的安装包，请使用说明中标明的源码提交及其双架构构建记录。
+- Windows 构建写入版本、架构、提交、工作流运行序号和重跑次数。保持同一工作流的构建序号连续。同版本按序号和重跑次数比较。
+- 两个 GitHub 托管的 Windows 运行器分别执行 `packaging/check_update.py`，用带临时验证公钥的旧版测试程序安装待发布的原始安装包，核对跨版本升级、同版本修订和启动校验失败后的回滚。正式包不信任临时密钥。
+- `release-signing` 环境仅放行主分支和版本标签。发布任务通过环境密钥 `SWITCHER_RELEASE_SIGNING_KEY` 签发 `switcher-update.json`。私钥只注入签名步骤，客户端预置对应 P-256 公钥。轮换前需先用旧密钥发布包含新公钥的版本。
+- 发布时逐项核对安装报告、两种架构、同一提交及运行次数、包大小和 SHA-256。上传安装包和校验文件后回读 GitHub 摘要，最后启用已签名的清单。缺失更新日志、任一架构失败或文件不符都会阻止发布。清单签名独立于 Windows Authenticode 代码签名。
+- 补发只更新最新正式版的附件和说明。原标签与 GitHub 生成的源码压缩包仍对应首次发布，修订版请根据发布说明中的实际提交和构建记录复现。
+
+本地测试使用 `python packaging/check_update.py --arch x64 --compiler "完整路径\ISCC.exe"`。需要带构建信息的测试包及同目录下的 `smoke-x64.json`。此模式另建隔离安装包，不写入正常安装目录、卸载注册项或快捷方式。

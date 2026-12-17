@@ -4,7 +4,7 @@
 
 ## 请求约定
 
-默认地址为 `http://127.0.0.1:8787`。请求体使用 JSON 对象，最大 1 MiB；普通 API 响应为 JSON，`GET /api/theme/events` 返回 SSE。服务允许 `GET`、`POST`、`OPTIONS` 跨域请求，未配置独立 API 身份认证，使用范围见[安全边界](reference.md#数据目录与安全边界)。
+默认地址为 `http://127.0.0.1:8787`。请求体使用 JSON 对象，默认最大 1 MiB。任务消息最大 6 MiB，更新请求最大 2 KiB。普通 API 响应为 JSON，`GET /api/theme/events` 返回 SSE。服务允许 `GET`、`POST`、`OPTIONS` 跨域请求，未配置独立 API 身份认证，使用范围见[安全边界](reference.md#数据目录与安全边界)。
 
 需要确认的接口必须传入 JSON 布尔值 `"confirm":true`，字符串 `"true"` 不等价。各 POST 的确认要求见下表。除 HTTP 状态外，还应检查 `ok`、嵌套结果和 `error`，部分上游失败仍以 HTTP 200 返回。
 
@@ -25,12 +25,29 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 | `/api/remote/stop` | POST | 断开连接、清除保存的链接并撤销所有设备授权 |
 | `/api/remote/approve` | POST | 允许 `device_id` 对应的待确认设备 |
 | `/api/remote/revoke` | POST | 拒绝待确认请求或撤销已授权设备，传 `device_id` |
+| `/api/remote/update-permission` | POST | 仅本机为永久配对设备设置更新权限，传 `device_id` 和布尔值 `allow` |
 
 永久连接返回 `minutes: 0`、`expires: null`。成功保存后返回 `persistent: true`，重启时自动尝试恢复。临时连接的 `expires` 是到期时间的 Unix 毫秒时间戳。首次开启和每台新设备的授权仍需本机确认。
 
 状态 `retrying` 表示原链接将自动重连。`address_changed` 表示隧道地址不匹配，`storage_error` 表示无法读取或保存配置，这两种状态均不会开放访问。`reset_failed` 表示当前连接已断开但持久记录尚未删除，应重试清除。
 
 已授权设备复用原管理页和业务接口，继续执行各接口的确认检查。[使用指南](usage.md#远程访问)列出了仅限本机的操作。
+
+## 应用内更新
+
+仅供管理页使用，要求同源和 `X-Switcher-Update: dashboard`。POST 使用 JSON 并传 `confirm:true`。安装版以外的环境显示版本信息和发布页链接。
+
+| 方法 | 路径 | 作用 |
+|---|---|---|
+| GET | `/api/updates/status` | 返回当前构建 `installed`、目标 `target`、阶段 `phase`、`job`、下载进度、最近记录和当前设备权限 |
+| POST | `/api/updates/check` | 后台检查正式发布，已配对的设备可用 |
+| POST | `/api/updates/settings` | 本机传 `values`。可选布尔字段为 `check`、`download`、`idle_install` |
+| POST | `/api/updates/download`、`/api/updates/skip`、`/api/updates/later`、`/api/updates/remind` | 本机传 `target`，取状态中的 `target.id`，分别只下载、跳过、延后一天、恢复提醒 |
+| POST | `/api/updates/install` | 传 `target`，由电脑执行下载、校验和安装。仅限本机和获更新授权的永久配对设备 |
+| POST | `/api/updates/cancel` | 传 `job`，取状态中的 `job.job`。交接前由本机或发起设备取消 |
+| POST | `/api/updates/activity` | 本机管理页通过 `tab`、`dirty`、`draft` 报告操作和草稿状态，不上传输入内容 |
+
+断线后只读状态和历史，按任务编号核对结果。不要重放安装请求。客户端不能指定包地址、目标目录、命令或参数。
 
 ## 状态与配置
 
@@ -226,7 +243,9 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 | GET | `/api/tasks/detail` | `thread_id` 指定已管理的会话，返回最新 32 条可见消息、目标版本、模型偏好、思考程度、待发队列和消息回执。带 `before` 时只返回更早的消息页 |
 | GET | `/api/tasks/models` | 各模型返回可选思考档位 `efforts` 和默认值 `default_effort`。可用 `force=1` 刷新 |
 | POST | `/api/tasks/manage` | `thread_ids` 最多 50 个。`action` 取 `add`、`detach`、`mode`、`cancel_retry` 或 `follow_turn`。前两项只加入或移出管理，移出同时关闭自动恢复。模式取 `mode:"once"` 或 `mode:"continuous"`。取消重试只接受一个会话，`failure` 须匹配当前的 `retry_failure`。`follow_turn` 仅登记一个当前运行的新回合，须传 `turn_id` 和原暂停的 `paused_at` |
-| POST | `/api/tasks/message` | `text`、`request_id`、`mode`。`steer` 另需 `turn_id`。`queue` 可传 `observed_turn` 核对此时的活动回合，空闲传 `null` |
+| GET | `/api/tasks/image` | 传 `thread_id`、消息 `images` 中的临时标识 `id`，可选 `size=large`。返回 WebP 数据 URL，不接收文件名或图片地址 |
+| POST | `/api/tasks/answer` | 根据详情的 `pending_questions` 提交 `message_id`、`turn_id`、`turn_state` 和 `answers`。以每题的 `id` 为键、回答文本为值。问题已回答或原回合变化时拒绝投递 |
+| POST | `/api/tasks/message` | `text`、`request_id`、`mode`。可选 `images` 为 PNG、JPEG、WebP 或静态 GIF 的 Base64 数据 URL 数组，最多 4 张，原始字节合计不超过 4 MiB。有图片时允许空文本。`steer` 另需 `turn_id`。`queue` 可传 `observed_turn` 核对此时的活动回合，空闲传 `null` |
 | POST | `/api/tasks/withdraw` | 传 `request_id` 撤回指定补充消息，传 `source:"resume"` 和 `queued_id` 撤回续跑消息。`all_owned:true` 撤回本会话中 Switcher 创建的全部待发消息 |
 | POST | /api/tasks/registration | action 取 pause、unpause、unregister 或 stop。stop 另需 turn_id |
 | POST | `/api/tasks/model` | 每次只传一项。`model` 设置模型。`effort` 设置思考档位。`cancel_pending_effort` 撤销指定待应用档位。后两项须附 `expected_model`。模型或思考档位传空字符串恢复跟随 Codex |

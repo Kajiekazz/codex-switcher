@@ -94,6 +94,16 @@ class DesktopControlTests(unittest.TestCase):
             DesktopControl(lambda: pipe).steer("chat", "turn", "hello", "client", check_turn=lambda: False)
         self.assertFalse(any(row.get("method") == "thread-follower-steer-turn" for row in pipe.messages))
 
+    def test_image_only_steer_uses_the_same_owner_and_exact_turn(self):
+        pipe = FakePipe(interrupt={"result": {"turnId": "turn"}})
+        control = DesktopControl(lambda: pipe)
+        images = [{"type":"image","url":"data:image/webp;base64,fixture"}]
+        control.steer("chat", "turn", "", "client", check_turn=lambda: True, images=images)
+        request = [row for row in pipe.messages if row["type"] == "request"][-1]
+        self.assertEqual(request["params"]["input"], images)
+        self.assertEqual(request["targetClientId"], "actual-owner")
+        self.assertEqual(request["params"]["expectedTurnId"], "turn")
+
     def test_update_changes_only_next_turn_model(self):
         pipe = FakePipe()
         control = DesktopControl(lambda: pipe)

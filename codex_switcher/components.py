@@ -268,6 +268,10 @@ class BrowserComponents:
         except Exception:
             self._catalog_error = "无法读取浏览器组件清单，请重新安装或更新 Switcher"
 
+    def busy(self) -> bool:
+        with self._lock:
+            return bool(self._active)
+
     def status(self) -> dict:
         with self._lock:
             ready = self._executable() is not None and not self._active and self._state != "failed"

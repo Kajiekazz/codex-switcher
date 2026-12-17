@@ -114,7 +114,7 @@ def run(folder, output, channel, data):
         # The test browser receives a secure origin without any DNS or outbound requests.
         target = remote._active.server.server_port
         headers = {k: v for k, v in request.all_headers().items()
-                   if k in ("origin", "content-type", "cookie", "user-agent", "sec-fetch-site", "x-switcher-task")}
+                   if k in ("origin", "content-type", "cookie", "user-agent", "sec-fetch-site", "x-switcher-task", "x-switcher-update")}
         headers["Host"] = parsed.netloc
         conn = http.client.HTTPConnection("127.0.0.1", target, timeout=8)
         try:

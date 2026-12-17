@@ -20,6 +20,11 @@ on:
       - 'switcher.pyw'
       - '.github/workflows/build-windows.yml'
   workflow_dispatch:
+    inputs:
+      republish:
+        description: 'Publish a tested revision of the latest release from main (keep its original tag)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,8 +34,8 @@ env:
   PYTHONIOENCODING: 'utf-8'
 
 concurrency:
-  group: windows-build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  group: windows-build-${{ github.ref }}-${{ inputs.republish || false }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') && !inputs.republish }}
 
 jobs:
   build:
@@ -87,6 +92,8 @@ jobs:
         run: ./packaging/build.ps1 -Architecture '${{ matrix.arch }}' -Iscc $env:ISCC_PATH
       - name: Verify native bundle without developer tools on PATH
         run: python packaging/smoke_test.py dist/CodexSwitcher/CodexSwitcher.exe --arch '${{ matrix.arch }}' --headless --output dist/smoke-${{ matrix.arch }}.json
+      - name: Verify actual installer, same-version revision and rollback
+        run: python packaging/check_update.py --arch '${{ matrix.arch }}'
       - name: Upload installer and verification result
         uses: actions/upload-artifact@v7.0.2
         with:
@@ -99,50 +106,37 @@ jobs:
           retention-days: 14
 
   release:
-    name: Publish tagged release
-    if: startsWith(github.ref, 'refs/tags/')
+    name: Sign and publish tested installers
+    if: >-
+      github.repository == 'Kajiekazz/codex-switcher' &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.republish))
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    timeout-minutes: 15
+    concurrency:
+      group: switcher-stable-release
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: CHANGELOG.md
-          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8.0.2
         with:
           pattern: CodexSwitcher-windows-*
           path: installers
           merge-multiple: true
-      - name: Publish both architectures
+      - name: Verify signing tools
+        run: /usr/bin/python3 -c 'from cryptography.hazmat.primitives.asymmetric import ec, utils'
+      - name: Verify both installation reports and sign the index
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          (
-            cd installers
-            for arch in x64 arm64; do
-              file="CodexSwitcher-${RELEASE_TAG#v}-windows-${arch}-Setup.exe"
-              test -s "$file"
-              test -s "$file.sha256"
-              tr -d '\r' < "$file.sha256" | sha256sum --check --strict -
-            done
-          )
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" installers/*-Setup.exe installers/*.sha256 --clobber
-          else
-            notes="$RUNNER_TEMP/notes.md"
-            awk -v tag="$RELEASE_TAG" '
-              /^## / { if (show) exit; show = ("v" $2 == tag); next }
-              show { print }
-            ' CHANGELOG.md > "$notes"
-            options=(--generate-notes)
-            if grep -q '[^[:space:]]' "$notes"; then
-              options=(--notes-file "$notes")
-            fi
-            gh release create "$RELEASE_TAG" installers/*-Setup.exe installers/*.sha256 --verify-tag "${options[@]}" --title "Codex Switcher $RELEASE_TAG"
-          fi
+          SWITCHER_RELEASE_SIGNING_KEY: ${{ secrets.SWITCHER_RELEASE_SIGNING_KEY }}
+        run: /usr/bin/python3 packaging/sign_update.py installers
+      - name: Publish binaries and verify digests before promoting the signed index
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPUBLISH: ${{ inputs.republish || false }}
+        run: /usr/bin/python3 packaging/publish_release.py installers

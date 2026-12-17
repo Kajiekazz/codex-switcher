@@ -159,9 +159,16 @@ class AutoSwitchMonitor:
         self.model_guard, self.required_models = model_guard, required_models
         self._recovery_path = self._log_path.with_suffix(".recovery.json")
         self._desktop_recovery = {}
+        self._switched_execution_signal: frozenset = frozenset()
         try:
             recovery = json.loads(self._recovery_path.read_text(encoding="utf-8"))
             self._waiting_email = self._restore_ref(str(recovery.get("profile_id") or recovery.get("email") or ""))
+            handled = recovery.get("handled_limits")
+            if isinstance(handled, dict):
+                self._switched_execution_signal = frozenset(
+                    (tid, turn) for tid, turn in handled.items()
+                    if isinstance(tid, str) and isinstance(turn, str) and tid and turn
+                )
             pending = recovery.get("desktop_restart")
             if isinstance(pending, dict) and pending.get("target_email"):
                 self._desktop_recovery = pending
@@ -215,7 +222,6 @@ class AutoSwitchMonitor:
         self._next_possible_at = 0.0
         self._switches: deque[float] = deque()
         self._cooldowns: dict[str, float] = {}
-        self._switched_execution_signal: frozenset = frozenset()
         self._last_switch: dict | None = None
         self._resets: deque[float] = deque()
         self._last_reset: dict | None = None
@@ -406,10 +412,17 @@ class AutoSwitchMonitor:
         while not self._stop.is_set():
             signal = self._read_recovery_signal()
             try:
-                self.tick_once()
+                from .update_guard import background
+                with background(self, "正在检查切号或用券") as allowed:
+                    if allowed:
+                        self.tick_once()
             except Exception as exc:  # noqa: BLE001 - keep the monitor alive
                 self._set_result("internal_error", str(exc)[:200])
                 self._event("internal_error", detail=str(exc)[:200])
+            # Candidate selection can take longer than another chat takes to
+            # finish on the old account. Do not wake again for those same turns.
+            with self._lock:
+                signal = tuple(set(signal) | self._switched_execution_signal)
             delay = min(10, max(1, self.interval_seconds)) if self._desktop_recovery else max(1, self.interval_seconds)
             if self._wait_for_check(delay, signal):
                 break
@@ -463,6 +476,7 @@ class AutoSwitchMonitor:
                 tmp = self._recovery_path.with_suffix(".tmp")
                 waiting = self._identity_fields({"email": self._waiting_email})
                 tmp.write_text(json.dumps({**waiting, "profile_id": self._waiting_email,
+                                           "handled_limits": dict(self._switched_execution_signal),
                                            "retry": self._recovery_retry, "desktop_restart": self._desktop_recovery}), encoding="utf-8")
                 tmp.replace(self._recovery_path)
         except OSError:
@@ -497,7 +511,11 @@ class AutoSwitchMonitor:
         now = self._clock()
         if retry.get("profile_id", "").lower() == email.lower() and now < retry.get("after", 0):
             return self._set_result("quota_recovery_pending", retry_at=_iso(retry["after"]))
-        self._remember_waiting(email)
+        # Already handled limits remain visible until the queue is consumed.
+        # A busy dispatcher in that interval must not arm an account-wide
+        # recovery which would also swallow a *new* failed turn.
+        if waiting or not signal or not set(signal).issubset(self._switched_execution_signal):
+            self._remember_waiting(email)
         if not self._current_matches(email):
             return self._set_result("account_changed")
         try:
@@ -639,8 +657,8 @@ class AutoSwitchMonitor:
                 if self.quota_recovery_signal is not None:
                     pre_switch_signal = tuple(self.quota_recovery_signal() or ())
                     if not pre_switch_signal:
-                        with self._lock:
-                            self._switched_execution_signal = frozenset()
+                        # A pending queue row temporarily hides a failed turn.
+                        # Its reappearance is not a new account failure.
                         execution_limited = False
                     else:
                         with self._lock:
@@ -720,6 +738,14 @@ class AutoSwitchMonitor:
                 "no_candidate", trigger=trigger, reset_gate=self._reset_gate_reason
             )
 
+        if execution_limited and self.quota_recovery_signal is not None:
+            # A queued recovery may have started during slow candidate probes.
+            # Never restart the desktop on the strength of an obsolete failure.
+            fresh = self._read_recovery_signal()
+            if not (set(fresh) - self._switched_execution_signal):
+                return self._set_result("quota_recovery_pending", "execution_limit_cleared")
+            pre_switch_signal = fresh
+
         target_email = candidate.get("email") or ""
         target_ref = profile_ref(candidate)
         # Candidate probes can take time. A manual switch during that work
@@ -770,7 +796,30 @@ class AutoSwitchMonitor:
             self._switches.append(now)
             self._prune_switches(now)
             self._consecutive_failures = 0
-            self._switched_execution_signal = frozenset(pre_switch_signal)
+            # The last authoritative snapshot belongs to the *old* account.
+            # Include chats that hit their limit while candidates were probed.
+            # A different turn in the same chat still triggers a normal switch.
+            context = getattr(switch_result, "resume_context", None)
+            handled = dict(pre_switch_signal)
+            if isinstance(context, dict):
+                if "limited_turns" in context:
+                    handled.update(context["limited_turns"] or {})
+                else:
+                    # Legacy snapshots did not distinguish a running chat
+                    # with a stale goal from a confirmed idle limit.
+                    for tid, reason in (context.get("eligible") or {}).items():
+                        turn = (context.get("captured_turns") or {}).get(tid)
+                        if reason == "usage_limited" and turn:
+                            handled[tid] = str(turn)
+                # A previous queue can still be settling during a later
+                # switch. Retain one handled identity per enrolled chat.
+                relevant = set(context.get("eligible") or {}) | {
+                    row.get("thread_id") for row in (context.get("skipped") or []) if isinstance(row, dict)
+                }
+                for tid, turn in self._switched_execution_signal:
+                    if tid in relevant:
+                        handled.setdefault(tid, turn)
+            self._switched_execution_signal = frozenset(handled.items())
             # Only park an exhausted account until its primary reset. A
             # non-exhausted account switched due to an execution limit should
             # only serve the regular cooldown window.

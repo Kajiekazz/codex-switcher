@@ -103,6 +103,13 @@ class StartupRecovery:
         self._set("cancelled", "开机恢复已停止", job_id=job_id, thread_ids=ids)
 
     def run(self):
+        from .update_guard import background
+        with background(self, "正在启动桌面端") as allowed:
+            if not allowed or not self._start_desktop():
+                return
+        self.resume_wait()
+
+    def _start_desktop(self):
         ready = False
         try:
             # Serialize the initial desktop activation before starting the
@@ -129,30 +136,36 @@ class StartupRecovery:
         if not ready:
             self._set("failed", "Codex 未完成启动，请手动打开后续跑")
             return
+        return True
 
+    def resume_wait(self, only=None):
+        from .update_guard import background
         while not self.stopped.is_set():
-            try:
-                plan = self._plan()
-                ids = plan["thread_ids"]
-                if not ids:
-                    self._finish_empty_plan(plan)
-                    return
-                state = usage_state(self.quota.current(force=True))
-                if state != "available":
-                    self._set("waiting_quota", "等待可用账号额度后恢复任务", thread_ids=ids)
-                else:
-                    if self.stopped.is_set():
-                        break
-                    outcome = self.goals.on_startup()
-                    if outcome.get("ok") and outcome.get("skipped") != "job_running":
-                        if outcome.get("skipped"):
-                            self._finish_empty_plan(self._plan())
-                        else:
-                            self._observe_dispatch(outcome, outcome.get("skipped_goals", plan.get("skipped", [])))
+            with background(self, "正在检查开机续跑") as allowed:
+                if not allowed:
+                    break
+                try:
+                    plan = self._plan()
+                    ids = [tid for tid in plan["thread_ids"] if only is None or tid in only]
+                    if not ids:
+                        self._finish_empty_plan(plan)
                         return
-                    self._set("waiting_dispatch", "等待当前续跑投递完成后恢复任务", thread_ids=ids)
-            except Exception:
-                self._set("waiting_retry", "开机恢复暂未就绪，稍后重试")
+                    state = usage_state(self.quota.current(force=True))
+                    if state != "available":
+                        self._set("waiting_quota", "等待可用账号额度后恢复任务", thread_ids=ids)
+                    else:
+                        if self.stopped.is_set():
+                            break
+                        outcome = self.goals.on_startup(only=only) if only is not None else self.goals.on_startup()
+                        if outcome.get("ok") and outcome.get("skipped") != "job_running":
+                            if outcome.get("skipped"):
+                                self._finish_empty_plan(self._plan())
+                            else:
+                                self._observe_dispatch(outcome, outcome.get("skipped_goals", plan.get("skipped", [])))
+                            return
+                        self._set("waiting_dispatch", "等待当前续跑投递完成后恢复任务", thread_ids=ids)
+                except Exception:
+                    self._set("waiting_retry", "开机恢复暂未就绪，稍后重试")
             if self.wait(30):
                 break
         self._set("cancelled", "开机恢复已停止")

@@ -11,6 +11,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
+from . import task_images
 from .execution import reverse_lines
 from .resume_execution import rollout_cursor
 
@@ -37,6 +38,76 @@ def display_text(value):
     return _PRIVATE.sub("〔已隐藏敏感内容〕", value.strip())
 
 
+_REPLY_START = "<send_user_message_question_reply>"
+_REPLY_END = "</send_user_message_question_reply>"
+
+
+def _questions(item):
+    key = item.get("id")
+    questions = item.get("questions")
+    if (not isinstance(key, str) or not re.fullmatch(r"[\w-]{1,160}", key, re.ASCII)
+            or not isinstance(questions, list) or not 1 <= len(questions) <= 10):
+        return []
+    result = []
+    for index, question in enumerate(questions):
+        if not isinstance(question, dict) or question.get("isSecret") or question.get("is_secret"):
+            return []
+        title = display_text(question.get("title") or question.get("question"))
+        if not title or len(title) > 2000:
+            return []
+        options = question.get("options")
+        choices = []
+        for option in (options[:20] if isinstance(options, list) else []):
+            value = option.get("label") if isinstance(option, dict) else option
+            if isinstance(value, str) and value.strip():
+                choices.append(display_text(value[:1000]))
+        result.append({"id": json.dumps(["request_user_input_async", key, index], separators=(",", ":")),
+                       "title": title, "options": choices})
+    return result
+
+
+def _answers(value):
+    if not value.startswith(_REPLY_START) or not value.endswith(_REPLY_END):
+        return []
+    try:
+        data = json.loads(value[len(_REPLY_START):-len(_REPLY_END)])
+        items = [data] if isinstance(data, dict) else data
+        if not isinstance(items, list) or len(items) > 10:
+            return []
+        answers = []
+        for item in items:
+            key = json.loads(item["questionItemId"])
+            if not (isinstance(key, list) and len(key) == 3 and key[0] == "request_user_input_async"
+                    and isinstance(key[1], str) and re.fullmatch(r"[\w-]{1,160}", key[1], re.ASCII)
+                    and type(key[2]) is int and 0 <= key[2] < 10):
+                return []
+            answers.append({"id": json.dumps(key, separators=(",", ":")),
+                            "title": display_text(item.get("question"))[:2000],
+                            "answer": display_text(item.get("answer"))[:4000]})
+        return answers
+    except (TypeError, KeyError, ValueError, RecursionError):
+        return []
+
+
+def reply_text(items):
+    return _REPLY_START + "\n" + json.dumps(items, ensure_ascii=False, separators=(",", ":")) + "\n" + _REPLY_END
+
+
+def pending_questions(page, current):
+    turn = current.get("turn_id")
+    if not turn or current.get("state") not in ("running", "ended") or current.get("archived"):
+        return []
+    answered = {a["id"] for m in page.get("messages", []) for a in m.get("answers", [])}
+    pending = []
+    for row in page.get("messages", []):
+        if row.get("turn_id") != turn:
+            continue
+        fields = [q for q in row.get("questions", []) if q["id"] not in answered]
+        if fields:
+            pending.append({"turn_id": turn, "id": row["id"], "questions": fields})
+    return pending
+
+
 def _visible(record):
     if not isinstance(record, dict) or record.get("type") != "event_msg":
         return None
@@ -44,17 +115,26 @@ def _visible(record):
     if not isinstance(payload, dict):
         return None
     kind = payload.get("type")
+    images = task_images.parts(record)
+    extra = {}
+    if images:
+        extra["_images"] = len(images)
     if kind in ("agent_message", "user_message"):
-        text = payload.get("message")
+        text = payload.get("message") or ""
         phase = payload.get("phase")
         role = "assistant" if kind == "agent_message" else "user"
+    elif images and (kind == "image_generation_end" or (
+            kind == "item_completed" and (payload.get("item") or {}).get("type") in ("ImageGeneration", "imageGeneration"))):
+        role, phase, text = "assistant", "final_answer", ""
     elif kind == "item_completed":
         item = payload.get("item")
         if not isinstance(item, dict) or item.get("type") not in ("UserMessage", "AgentMessage"):
             return None
         phase = item.get("phase")
         role = "assistant" if item["type"] == "AgentMessage" else "user"
-        content = item.get("content")
+        if role == "assistant" and (questions := _questions(item)):
+            extra.update(questions=questions, turn_id=payload.get("turn_id"))
+        content = item.get("content") or []
         if not isinstance(content, list):
             return None
         text = "\n".join(part["text"] for part in content if isinstance(part, dict)
@@ -67,12 +147,22 @@ def _visible(record):
     if text.lstrip().startswith(("<environment_context>", "<permissions instructions>", "<turn_aborted>",
                                 "<developer_instructions>", "<system-reminder>", "<app-context>")):
         return None
+    if role == "user" and text.strip().startswith(_REPLY_START):
+        if not (answers := _answers(text.strip())):
+            return None
+        extra.update(answers=answers)
+        text = "\n".join(a["answer"] for a in answers)
+    if images and role == "user" and text.lstrip().startswith("# Files mentioned by the user:"):
+        # Hide local clipboard paths when a prompt includes Codex's file block.
+        text = text.partition("## My request:")[2].strip() or "已附图片"
+    if extra.get("questions"):
+        text = "\n".join(q["title"] for q in extra["questions"])
     long = len(text) > 4000
     text = display_text(text[:8192])
-    if not text:
+    if not text and not extra:
         return None
     return {"role": role, "text": text[:4000], "truncated": long,
-            "at": record.get("timestamp"), "phase": phase}
+            "at": record.get("timestamp"), "phase": phase, **extra}
 
 
 class StaleCursor(ValueError):
@@ -86,9 +176,9 @@ def _read(path, size, *, after=0, older=()):
     next_end = None
     with path.open("rb") as stream:
         for distance, line in reverse_lines(stream, size, limit=min(size - after + 1, _MAX_BYTES),
-                                            max_line=512 * 1024):
+                                            max_line=task_images.MAX_ROW):
             if not line or b'"event_msg"' not in line[:256] or not any(
-                    key in line[:768] for key in (b'"item_completed"', b'"agent_message"', b'"user_message"')):
+                    key in line[:768] for key in (b'"item_completed"', b'"agent_message"', b'"user_message"', b'"image_generation_end"')):
                 continue
             try:
                 record = json.loads(line)
@@ -99,7 +189,11 @@ def _read(path, size, *, after=0, older=()):
                 continue
             pos = size - distance
             row.update(id=str(pos), _kind=record["payload"]["type"], _end=pos + len(line))
+            if row.get("_images"):
+                row["_fingerprint"] = hashlib.sha256(line).hexdigest()
             if _same_item(rows, row):
+                if row.get("questions") or row.get("_images") and not rows[-1].get("_images"):
+                    rows[-1] = row
                 continue
             if len(rows) == _MAX_MESSAGES:
                 next_end = row["_end"]
@@ -113,7 +207,7 @@ def _read(path, size, *, after=0, older=()):
             # The boundary may be inside a row. Include its end on the next
             # page, without re-reading visible rows above that boundary.
             stream.seek(end)
-            crossing = stream.readline(512 * 1024 + 1)
+            crossing = stream.readline(task_images.MAX_ROW + 1)
             next_end = end + len(crossing) if crossing.endswith(b"\n") else end
             next_end = min(next_end, size - 1)
     if after and next_end is None:
@@ -143,6 +237,12 @@ class ProgressReader:
     def _token(self, identity, end):
         marker = f"{identity!r}:{end}".encode()
         return f"{end:x}." + hmac.new(self._secret, marker, hashlib.sha256).hexdigest()[:24]
+
+    def image(self, tid, token, *, large=False):
+        cursor = rollout_cursor(tid)
+        if not cursor:
+            raise ValueError("unknown conversation")
+        return task_images.preview(Path(cursor["path"]), tid, self._secret, token, large=large)
 
     def read(self, tid, before=None):
         cursor = rollout_cursor(tid)
@@ -177,7 +277,9 @@ class ProgressReader:
             else:
                 rows, next_end, complete = _read(path, size)
             result = {
-                "messages": [{k: v for k, v in row.items() if not k.startswith("_")} for row in rows],
+                "messages": [{**{k: v for k, v in row.items() if not k.startswith("_")},
+                              **({"images": task_images.references(self._secret, identity, row)}
+                                 if row.get("_images") else {})} for row in rows],
                 "limited": bool(next_end),
                 "before": self._token(identity, next_end) if next_end else None,
             }

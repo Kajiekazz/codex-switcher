@@ -110,6 +110,7 @@ class TrayIcon:
     def __init__(self, open_dashboard, startup, exit_app, stop_event, icon_path=None):
         self.open_dashboard, self.startup, self.exit_app = open_dashboard, startup, exit_app
         self.stop_event, self.icon_path = stop_event, icon_path
+        self.on_ready = self.check_update = None
         self.hwnd = None
         self.user = ctypes.WinDLL("user32", use_last_error=True)
         self.shell = ctypes.WinDLL("shell32", use_last_error=True)
@@ -146,6 +147,8 @@ class TrayIcon:
         try:
             startup = self.startup.status()
             self.user.AppendMenuW(menu, 0, 1, "打开管理页")
+            if self.check_update:
+                self.user.AppendMenuW(menu, 0, 4, "检查更新")
             self.user.AppendMenuW(menu, (8 if startup["enabled"] else 0) |
                                   (1 if not startup["available"] else 0), 2, "开机自启")
             self.user.AppendMenuW(menu, 0x800, 0, None)
@@ -157,6 +160,8 @@ class TrayIcon:
             self.user.PostMessageW(self.hwnd, 0, 0, 0)
             if selected == 1:
                 self.open_dashboard()
+            elif selected == 4 and self.check_update:
+                self.check_update()
             elif selected == 2:
                 self.startup.set_enabled(not startup["enabled"])
             elif selected == 3:
@@ -222,6 +227,8 @@ class TrayIcon:
             self.user.DestroyWindow(self.hwnd)
             raise OSError("无法创建托盘图标")
         self.user.SetTimer(self.hwnd, 1, 500, None)
+        if self.on_ready:
+            self.on_ready()
         message = w.MSG()
         try:
             while True:

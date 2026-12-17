@@ -17,6 +17,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Remote access offline tests failed.' }
     & node remote/build.mjs
     if ($LASTEXITCODE -ne 0) { throw 'Remote access build failed.' }
+    $env:CS_TARGET_ARCH = $Architecture
     & $Python packaging\build_metadata.py
     if ($LASTEXITCODE -ne 0) { throw 'Build metadata failed.' }
     & $Python -m PyInstaller --noconfirm --distpath dist --workpath build packaging\CodexSwitcher.spec

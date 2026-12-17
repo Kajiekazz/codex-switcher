@@ -66,6 +66,17 @@ python -m unittest discover -s tests -p "test_resume_queue.py" -v
 
 现有切换和 API 测试使用临时路径、伪凭据及测试替身验证文件操作和上游交互。新增涉及账号、登录或续跑的测试时，沿用隔离目录和凭据路径的方式，不依赖个人账号。单元测试不等同于真实账号授权或切换验证。
 
+网页交互回归使用隔离浏览器、模拟会话与回环服务。先准备 Playwright 可用的浏览器及 `remote` 的 npm 依赖。
+
+```powershell
+python packaging/check_tasks.py
+python packaging/check_task_media.py
+python packaging/check_remote.py
+python packaging/check_update_ui.py
+```
+
+`check_task_media.py` 覆盖提问、图片、切换会话和回合变化。`check_update_ui.py` 模拟安装请求丢失响应、重新连接、设备权限和升级结果。安装器联测见[发布清单与校验](packaging.md#发布清单与校验)。
+
 ## 更新文档截图
 
 在仓库根目录运行以下命令，使用示例数据生成桌面管理页、手机账号池与对话、浏览器侧栏截图。

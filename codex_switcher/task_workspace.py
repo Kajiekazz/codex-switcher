@@ -12,14 +12,14 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from . import config, dpapi
+from . import config, dpapi, task_images
 from .appserver import AppServerError
 from .desktop_ipc import DesktopIpcError
 from .goals import held_thread_ids
 from .model_access import thread_settings
 from .queue_watch import queue_row_present, thread_archived, thread_queue_items
 from .resume_execution import rollout_cursor
-from .task_progress import ProgressReader, StaleCursor, display_text
+from .task_progress import ProgressReader, StaleCursor, display_text, pending_questions, reply_text, _answers
 
 
 def _now():
@@ -199,7 +199,13 @@ class TaskWorkspace:
                 source, source_label = "external", "Codex 桌面端"
                 can_withdraw = False
                 request_id = None
-            safe_full = display_text((item.get("text") or "")[:4000])
+            value = item.get("text") or ""
+            replies = _answers(value)
+            safe_full = ("回答问题 · " + " / ".join(a["answer"] for a in replies)
+                         if replies else display_text(value[:4000]))
+            count = item.get("image_count") or 0
+            if count:
+                safe_full = f"〔{count} 张图片〕" + safe_full
             one_line = re.sub(r"\s+", " ", safe_full).strip()
             preview = one_line[:160] + ("…" if len(one_line) > 160 else "")
             text = safe_full[:2000]
@@ -218,6 +224,14 @@ class TaskWorkspace:
                 }
             )
         return items
+
+    def image(self, tid, token, *, large=False):
+        self._require(tid)
+        try:
+            value = self.progress.image(tid, token, large=large)
+        except (ValueError, TypeError, OSError, KeyError, RecursionError, SyntaxError, OverflowError) as exc:
+            raise TaskError("image_unavailable", "这张图片没有可用的会话副本，请在 Codex 中查看。") from exc
+        return {"ok": True, "image": value}
 
     def detail(self, tid, *, before=None):
         self._require(tid)
@@ -257,7 +271,15 @@ class TaskWorkspace:
                              "current": current_action, "state": state, "can_cancel": state == "queued"})
         settings = thread_settings([tid]).get(tid, {})
         pending = preference.get("pending_effort") or {}
-        return {"ok": True, "thread_id": tid, **self.progress.read(tid), "execution": current,
+        page = self.progress.read(tid)
+        questions = pending_questions(page, current)
+        for block in questions:
+            key = self._answer_key(tid, block)
+            sent = next((a for a in actions if a.get("request_id") == key), None)
+            if sent and sent.get("state") not in {"cancelled", "changed"}:
+                block["submitted"] = self._action_state(sent)
+        return {"ok": True, "thread_id": tid, **page, "execution": current,
+                "pending_questions": questions,
                 "model": preference.get("model"), "current_model": settings.get("model"),
                 "current_effort": settings.get("effort"), "effort": preference.get("effort"),
                 "pending_effort": pending.get("value"), "pending_effort_model": pending.get("model"),
@@ -578,8 +600,42 @@ class TaskWorkspace:
             row.update(**updates)
             self._save()
 
-    def message(self, tid, data):
-        text = _text(data.get("text"), 16000)
+    @staticmethod
+    def _answer_key(tid, block):
+        return "qa-" + digest(json.dumps([tid, block["turn_id"], [q["id"] for q in block["questions"]]]))
+
+    def answer(self, tid, data):
+        turn, message = data.get("turn_id"), data.get("message_id")
+        state = self._current(tid)
+        if not turn or turn != state.get("turn_id") or state.get("state") != data.get("turn_state"):
+            raise TaskError("turn_changed", "回合已变化，回答未发送。请核对最新问题。")
+        def locate():
+            current = self._current(tid)
+            if current.get("turn_id") != turn or current.get("state") != state.get("state"):
+                return None
+            return next((b for b in pending_questions(self.progress.read(tid), current)
+                         if b["id"] == message), None)
+        block = locate()
+        if not block:
+            raise TaskError("question_changed", "问题已回答或已失效，请查看最新对话。")
+        answers = data.get("answers")
+        if not isinstance(answers, dict) or set(answers) != {q["id"] for q in block["questions"]}:
+            raise TaskError("question_changed", "请核对每一项问题并填写回答。")
+        values = [{"questionItemId": q["id"], "question": q["title"],
+                   "answer": _text(answers[q["id"]], 4000)} for q in block["questions"]]
+        key = self._answer_key(tid, block)
+        active = state["state"] == "running"
+        return self.message(tid, {"mode": "steer" if active else "queue",
+                                  "turn_id": turn if active else None, "observed_turn": turn if active else None,
+                                  "request_id": key, "text": reply_text(values)}, check_question=lambda: locate() == block)
+
+    def message(self, tid, data, *, check_question=None):
+        try:
+            images = task_images.inputs(data.get("images", []))
+        except Exception as exc:
+            raise TaskError("invalid_image", "请选择可读取的静态图片，最多 4 张，合计不超过 4 MB。") from exc
+        text = _text(data.get("text", ""), 16000, allow_empty=bool(images))
+        fingerprint = digest(text) if not images else digest(json.dumps([text, images], separators=(",", ":")))
         mode, expected = data.get("mode"), data.get("turn_id")
         key = data.get("request_id")
         if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{16,80}", key):
@@ -590,14 +646,19 @@ class TaskWorkspace:
         def same_turn():
             current = self._current(tid)
             return bool(expected and current.get("state") == "running" and current.get("turn_id") == expected
-                        and not current.get("archived"))
+                        and not current.get("archived") and (not check_question or check_question()))
 
         with self.lock:
             existing = next((a for a in self.actions if a["request_id"] == key), None)
+            if existing and check_question and existing["state"] in {"changed", "cancelled"}:
+                self.actions.remove(existing)
+                existing = None
             if existing:
                 if (existing.get("thread_id") != tid or existing.get("mode") != mode
-                        or existing.get("message_digest") != digest(text)):
+                        or existing.get("message_digest") != fingerprint):
                     raise TaskError("request_conflict", "消息标识已使用，请重新确认内容。")
+                if existing["state"] == "changed":
+                    raise TaskError("turn_changed", "原回合已变化，请核对后重新发送。")
                 if existing["state"] in ("sending", "unknown"):
                     raise TaskError("delivery_unknown", "上次发送尚未确认，已阻止重复提交。请先核对对话。")
                 return {"ok": True, "state": existing["state"], "duplicate": True}
@@ -606,13 +667,15 @@ class TaskWorkspace:
         def queue_snapshot():
             current = self._current(tid)
             observed = current.get("turn_id") if current.get("state") == "running" else None
+            if check_question and not check_question():
+                raise TaskError("turn_changed", "问题已变化，请查看最新对话。")
             if "observed_turn" in data and (observed != data["observed_turn"]
                                             or (current.get("state") == "running" and not observed)):
                 raise TaskError("turn_changed", "回合已变化，未排队。请核对发送方式。")
             return {"observed_turn": observed, "observed_idle": None if observed else current.get("turn_id")}
 
         row = {"request_id": key, "client_message_id": str(uuid.uuid4()), "thread_id": tid,
-               "mode": mode, "state": "sending", "at": _now(), "message_digest": digest(text),
+               "mode": mode, "state": "sending", "at": _now(), "message_digest": fingerprint,
                "turn_id": expected if mode == "steer" else None}
         if mode == "queue":
             observed = queue_snapshot()
@@ -630,7 +693,9 @@ class TaskWorkspace:
             self._save()
         try:
             if mode == "steer":
-                accepted = self.service._desktop_control.steer(tid, expected, text, row["client_message_id"], check_turn=same_turn)
+                accepted = self.service._desktop_control.steer(
+                    tid, expected, text, row["client_message_id"], check_turn=same_turn,
+                    **({"images": images} if images else {}))
                 if not isinstance(accepted, dict) or accepted.get("turn_id") != expected:
                     raise DesktopIpcError("desktop_steer_not_confirmed")
                 self._finish(row, state="accepted")
@@ -640,7 +705,8 @@ class TaskWorkspace:
                 if "observed_turn" in data and queue_snapshot() != {
                         key: row[key] for key in ("observed_turn", "observed_idle")}:
                     raise TaskError("turn_changed", "会话已进入其他回合，未排队。请核对发送方式。")
-                queued = self.service._queue_resume(session, tid, row["client_message_id"], message=text)
+                queued = self.service._queue_resume(session, tid, row["client_message_id"], message=text,
+                                                    **({"images": images} if images else {}))
                 if (not queued.get("id") or queued.get("clientUserMessageId") not in (None, row["client_message_id"])):
                     raise AppServerError("unconfirmed")
                 self._finish(row, state="queued", queued_id=queued["id"])
@@ -735,11 +801,11 @@ class TaskWorkspace:
             self._require(tid, write=True)
             if action == "registration":
                 return self.registration_control(tid, data.get("action"), data.get("turn_id"))
-            if action == "message":
-                if (data.get("mode") == "queue" and self.service.running()
+            if action in {"message", "answer"}:
+                if ((action == "answer" or data.get("mode") == "queue") and self.service.running()
                         and tid in (self.service._job or {}).get("thread_ids", [])):
                     raise TaskError("job_running", "续跑正在投递，请稍后再追加排队消息。")
-                return self.message(tid, data)
+                return self.answer(tid, data) if action == "answer" else self.message(tid, data)
             if action == "withdraw":
                 if data.get("all_owned") is True:
                     return self.clear_owned_queue(tid)

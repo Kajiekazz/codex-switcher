@@ -161,6 +161,51 @@ class AutoResumeSwitchTests(AutoResumeEnv):
         self.assertEqual(service.on_quota_recovered("fixture@example.com")["skipped"], "no_armable_goal")
         self.assertEqual(session.methods(), [])
 
+    def test_queue_turn_starts_during_close_only_exact_interrupted_receipt_can_follow(self):
+        from types import SimpleNamespace
+        set_auto_resume(THREAD, True)
+        service, session = self._service([{"thread_id": THREAD, "status": "active"}])
+        state = {"turn_id": "old", "state": "ended", "usage_limited": True}
+        service._execution_provider = lambda ids: {THREAD: dict(state)}
+        plan = service.capture_before_switch()
+        self.assertEqual(plan["limited_turns"], {THREAD: "old"})
+        plan["at"] = "2026-12-17T04:06:08Z"
+        start = "2026-12-17T04:06:09.435Z"
+        restart = {"ok": True, "restart_confirmed": True, "launched": True,
+                   "old_exited_at": "2026-12-17T04:06:10.510Z"}
+        switch = SimpleNamespace(resume_context=plan, desktop_restart=restart)
+        state = {"turn_id": "queued-turn", "trigger": "queue", "state": "unknown", "evidence": "rollout",
+                 "reason": "writer_not_confirmed", "turn_started_at": start}
+        receipt = {"state": "started", "turn_id": "queued-turn", "started_at": start, "correlation": "client_message_id"}
+        result = {"owned_queue": True, "queued_id": "q", "client_message_id": "mine", "execution": receipt}
+        with mock.patch.object(service, "_last_resume_by_thread", return_value={THREAD: result}):
+            for obj, replacement in [(state, {"trigger": "user"}), (state, {"state": "running"}),
+                                     (state, {"state": "ended"}), (result, {"owned_queue": False}),
+                                     (receipt, {"correlation": "queue_turn_message"}), (receipt, {"turn_id": "later"}),
+                                     (restart, {"old_exited_at": "2026-12-17T04:06:09Z"}),
+                                     (restart, {"old_exited_at": None}), (result, {"cancelled": True})]:
+                with self.subTest(replacement=replacement), mock.patch.dict(obj, replacement):
+                    outcome = service.on_account_switched(switch)
+                    self.assertEqual(outcome["skipped_goals"][0]["reason"], "registration_turn_changed")
+            self.assertFalse(session.methods())
+            outcome = service.on_account_switched(switch)
+            self.assertEqual(outcome["thread_ids"], [THREAD])
+            self._wait(service)
+            self.assertEqual(session.methods().count("thread/queue/add"), 1)
+            self.assertEqual(service._job["recovery_turns"], {THREAD: "queued-turn"})
+
+    def test_multichat_watchdog_does_not_block_second_wake_on_first_confirmation(self):
+        service, session = self._service([])
+        service._queue_watch = mock.Mock()
+        job = {"thread_ids": [THREAD, PAUSED]}
+        session.request = mock.Mock(return_value={"data": [{"id": "q"}]})
+        with mock.patch.object(service, "_sleep") as sleep:
+            observed = {}
+            self.assertFalse(service._wait_queued_delivery(session, job, THREAD, "q", report=observed))
+            self.assertTrue(observed["observed"])
+            sleep.assert_not_called()
+            self.assertEqual(session.request.call_count, 1)
+
     def test_failed_restart_never_dispatches_even_a_usage_limited_goal(self):
         set_auto_resume(THREAD, True)
         service, session = self._service([{"thread_id": THREAD, "status": "usage_limited"}])
@@ -180,6 +225,17 @@ class AutoResumeSwitchTests(AutoResumeEnv):
             self.assertFalse(service.quota_recovery_needed())
         service._execution_provider = lambda ids: {tid: {"state": "running", "usage_limited": True} for tid in ids}
         self.assertFalse(service.quota_recovery_needed())
+
+    def test_quota_detection_never_combines_failed_turn_with_healthy_successor(self):
+        set_auto_resume(THREAD, True)
+        service, _ = self._service([{"thread_id": THREAD, "status": "active"}])
+        query = service._execution_provider = mock.Mock(side_effect=[
+            {THREAD: {"state":"ended", "turn_id":"limited", "usage_limited":True}},
+            {THREAD: {"state":"ended", "turn_id":"healthy"}},
+        ])
+        self.assertEqual(service.quota_recovery_signal(), ((THREAD, "limited"),))
+        query.assert_called_once()
+        self.assertFalse(service.quota_recovery_signal())
 
     def test_quota_signal_tracks_each_failed_turn_without_dispatching_or_unpausing(self):
         for tid in (THREAD, PAUSED):

@@ -979,6 +979,48 @@ class AutoSwitchMonitorTests(unittest.TestCase):
         self.assertLess(monitor._cooldowns["a@example.com"], 1000 + 18000)
         self.assertEqual(monitor._cooldowns["a@example.com"], 1000 + 900)
 
+    def test_second_limit_during_candidate_probe_survives_queue_and_service_restart(self):
+        # 12:05:31 one chat exhausted; the second failed at :36, before
+        # the final :53 snapshot but after the check which began switching.
+        manager = _FakeSwitchManager()
+        do_switch = manager.switch_to
+        def switch(*args, **kwargs):
+            result = do_switch(*args, **kwargs)
+            result.resume_context = {"eligible": {"a": "usage_limited", "b": "usage_limited"},
+                                     "captured_turns": {"a": "old-a", "b": "old-b"}}
+            return result
+        manager.switch_to = switch
+        quota = _FakeQuotaService(_quota_ok("a@example.com"),
+                                  {"b@example.com": _quota_ok("b@example.com"), "c@example.com": _quota_ok("c@example.com")})
+        store = _FakeStore([{"email": email, "expired": False, "saved_at": "2026-01-01T00:00:00+00:00"}
+                            for email in ("a@example.com", "b@example.com", "c@example.com")])
+        monitor = self._monitor(manager=manager, quota_service=quota, store=store)
+        monitor.quota_recovery_signal = lambda: (("a", "old-a"),)
+        self.assertEqual(monitor.tick_once()["action"], "switched")
+        self.assertEqual(manager.switched, ["b@example.com"])
+        self.clock.value += 40
+        quota.current_quota = _quota_ok(manager.email)
+        monitor.quota_recovery_signal = lambda: ()
+        self.assertEqual(monitor.tick_once()["action"], "quota_ok")
+        monitor = self._monitor(manager=manager, quota_service=quota, store=store)
+        monitor.on_quota_recovered = mock.Mock(return_value={"ok": True, "skipped": "job_running"})
+        monitor.quota_recovery_signal = lambda: (("a", "old-a"), ("b", "old-b"))
+        self.assertEqual(monitor.tick_once()["action"], "quota_recovery_pending")
+        monitor.on_quota_recovered.assert_called_once_with("b@example.com")
+        self.assertEqual(manager.switched, ["b@example.com"])
+        self.clock.value += 40
+        monitor.quota_recovery_signal = lambda: (("b", "new-b"),)
+        self.assertEqual(monitor.tick_once()["action"], "switched")
+        self.assertEqual(manager.switched, ["b@example.com", "c@example.com"])
+
+    def test_execution_limit_cleared_while_probing_should_not_restart_desktop(self):
+        manager = _FakeSwitchManager()
+        quota = _FakeQuotaService(_quota_ok("a@example.com"), {"b@example.com": _quota_ok("b@example.com")})
+        monitor = self._monitor(manager=manager, quota_service=quota)
+        monitor.quota_recovery_signal = mock.Mock(side_effect=[(("chat", "turn"),), ()])
+        self.assertEqual(monitor.tick_once()["error"], "execution_limit_cleared")
+        self.assertFalse(manager.switched)
+
     def test_stale_pre_switch_usage_limited_signal_recovers_without_cascading_switches(self):
         manager = _FakeSwitchManager()
         quota = _FakeQuotaService(

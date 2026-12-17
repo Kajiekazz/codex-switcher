@@ -195,6 +195,7 @@ class GoalResumeService:
         receipt_tracker=None,
         desktop_control=None,
         model_guard=None,
+        update_guard=None,
     ):
         self._lock = threading.RLock()
         self._control_lock = threading.RLock()
@@ -264,7 +265,7 @@ class GoalResumeService:
         self._queue_watch: QueueWatchdog | None = queue_watch
         if queue_watch is None and config.goal_resume_watchdog_enabled():
             self._queue_watch = QueueWatchdog(
-                wake=self._wake_for_watch,
+                wake=self._wake_for_watch, update_guard=update_guard,
                 queue_db=config.queue_db_path(),
                 state_path=config.data_dir() / "goal-resume-queue.json",
                 ttl_seconds=config.goal_resume_watch_ttl_seconds(),
@@ -1107,6 +1108,12 @@ class GoalResumeService:
                           else "idle_or_unconfirmed")
             skipped.append({"thread_id": tid, "status": status, "reason": reason})
         return {"eligible": eligible, "running_turns": running_turns, "skipped": skipped,
+                "limited_turns": {
+                    tid: str((execution.get(tid) or {}).get("turn_id")
+                             or (execution.get(tid) or {}).get("at") or "usage_limited")
+                    for tid, reason in eligible.items() if reason == "usage_limited"
+                    and (execution.get(tid) or {}).get("state") != "running"
+                },
                 "captured_turns": {tid: (execution.get(tid) or {}).get("turn_id") for tid in eligible},
                 "continuation_modes": {tid: self._recovery_mode(tid, goals.get(tid) or {}) for tid in eligible}, "at": _now_iso()}
 
@@ -1278,15 +1285,13 @@ class GoalResumeService:
             return ()
         if not getattr(self._desktop, "ready_for_resume", lambda: True)():
             return ()
-        context = self.capture_before_switch()
-        states = self._execution_provider(list(context["eligible"]))
+        # Read the failed state and its turn ID together. A second lookup can
+        # accidentally attach a previous failure to a successful successor.
+        limited = self.capture_before_switch()["limited_turns"]
+        if not limited:
+            return ()
         pending = self._pending_by_thread()
-        return tuple(sorted(
-            (tid, str((states.get(tid) or {}).get("turn_id") or (states.get(tid) or {}).get("at") or "usage_limited"))
-            for tid, reason in context["eligible"].items()
-            if reason == "usage_limited" and (states.get(tid) or {}).get("state") != "running"
-            and tid not in pending
-        ))
+        return tuple(sorted((tid, turn) for tid, turn in limited.items() if tid not in pending))
 
     def quota_recovery_needed(self) -> bool:
         """A real limited turn can disagree with the read-only usage endpoint."""
@@ -1440,12 +1445,16 @@ class GoalResumeService:
     def startup_recovery_ids(self) -> list[str]:
         return self.startup_recovery_plan()["thread_ids"]
 
-    def on_startup(self) -> dict:
+    def on_startup(self, *, only=None) -> dict:
         """Called only by Windows startup after the desktop and quota are ready."""
         if self.running():
             return {"ok": True, "skipped": "job_running"}
         plan = self.startup_recovery_plan()
         ids = plan["thread_ids"]
+        if only is not None:
+            ids = [tid for tid in ids if tid in only]
+            for key in ("continuation_modes", "paused_goals"):
+                plan[key] = {tid: value for tid, value in plan[key].items() if tid in ids}
         if not ids:
             return {"ok": True, "skipped": "no_armable_goal", "thread_ids": []}
         job = self._start_recovery(ids, dry_run=False, confirm=True, started_via="startup", skip_running=True,
@@ -1454,6 +1463,28 @@ class GoalResumeService:
                    "skipped_goals": plan["skipped"]}
         self._last_auto = {**outcome, "at": _now_iso(), "trigger": "startup"}
         return outcome
+
+    def _interrupted_delivery(self, tid, current, context, restart):
+        """An owned queue turn can start during the old desktop's close grace period."""
+        if not (isinstance(restart, dict) and restart.get("restart_confirmed")
+                and restart.get("launched") and restart.get("old_exited_at")
+                and current.get("turn_id") and current.get("trigger") == "queue"
+                and current.get("state") == "unknown" and current.get("reason") == "writer_not_confirmed"
+                and not current.get("archived") and current.get("evidence") == "rollout"):
+            return False
+        stamp = lambda value: self._goal_update_time({"updated_at": value})
+        snapshot, started, exited = (stamp(context.get("at")), stamp(current.get("turn_started_at")),
+                                     stamp(restart["old_exited_at"]))
+        if not (snapshot and started and exited and snapshot <= started < exited):
+            return False
+        self._receipt_tracker.reconcile()
+        request = self._last_resume_by_thread().get(tid) or {}
+        receipt = request.get("execution") or {}
+        return bool(request.get("owned_queue") and request.get("queued_id")
+                    and request.get("client_message_id") and not request.get("cancelled")
+                    and receipt.get("correlation") == "client_message_id"
+                    and receipt.get("turn_id") == current["turn_id"] and receipt.get("state") == "started"
+                    and not receipt.get("completed_at") and stamp(receipt.get("started_at")) == started)
 
     def _resume_after_switch(self, switch_result=None, *, started_via=None, cancel_stale=True) -> dict:
         cancelled_stale = False
@@ -1511,6 +1542,7 @@ class GoalResumeService:
                 "message": restart.get("message") or "桌面端重启未确认，已跳过自动续跑。",
                 "cancelled_stale_job": cancelled_stale,
             }
+        recovery_turns = {}
         current_states = self._execution_provider(list((context.get("eligible") or {}).keys()))
         for tid in wanted:
             reason = (context.get("eligible") or {}).get(tid)
@@ -1524,8 +1556,15 @@ class GoalResumeService:
             previous_turn = ((context.get("captured_turns") or {}).get(tid)
                              or (context.get("running_turns") or {}).get(tid))
             if reason and self._different_registered_turn(tid, current, previous_turn):
-                skipped_goals.append({"thread_id": tid, "reason": "registration_turn_changed"})
-                continue
+                if not (previous_turn and previous_turn != current.get("turn_id")
+                        and self._interrupted_delivery(tid, current, context, restart)):
+                    skipped_goals.append({"thread_id": tid, "reason": "registration_turn_changed"})
+                    continue
+                # Rebind only the confirmed interrupted queue turn. The worker
+                # checks this new identity again before putting anything back.
+                previous_turn = current["turn_id"]
+                reason = "running_before_switch"
+            recovery_turns[tid] = previous_turn
             if reason == "running_before_switch" and (
                 (current.get("state") == "ended" and not current.get("usage_limited")
                  and not current.get("capacity_limited")) or (
@@ -1560,8 +1599,7 @@ class GoalResumeService:
                 confirm=True,
                 started_via=started_via or (("switch:" + target) if target else "switch"),
                 continuation_modes={tid: (context.get("continuation_modes") or {}).get(tid, self.continuation_mode(tid)) for tid in pending},
-                recovery_turns={tid: (context.get("captured_turns") or {}).get(tid)
-                                or (context.get("running_turns") or {}).get(tid) for tid in pending},
+                recovery_turns={tid: recovery_turns[tid] for tid in pending},
             )
         except Exception as exc:  # noqa: BLE001 - switch already succeeded
             return {
@@ -2875,7 +2913,7 @@ class GoalResumeService:
             return result
 
     def _queue_resume(
-        self, session: AppServerSession, thread_id: str, client_id: str, *, message=RESUME_MESSAGE
+        self, session: AppServerSession, thread_id: str, client_id: str, *, message=RESUME_MESSAGE, images=()
     ) -> dict:
         """Put the resume nudge into the thread queue.
 
@@ -2887,13 +2925,7 @@ class GoalResumeService:
             "thread/queue/add",
             {
                 "threadId": thread_id,
-                "input": [
-                    {
-                        "type": "text",
-                        "text": message,
-                        "text_elements": [],
-                    }
-                ],
+                "input": ([{"type": "text", "text": message, "text_elements": []}] if message else []) + list(images),
                 "clientUserMessageId": client_id,
             },
             timeout=60,
@@ -3141,9 +3173,12 @@ class GoalResumeService:
         Absence confirms removal only: the desktop can also edit or delete a
         queued row without executing it. The return value does not prove a turn.
         """
-        deadline = self._clock() + float(
-            config.goal_resume_start_timeout_seconds()
-        )
+        # Check each row at least once, but never serially block the next
+        # chat for the entire confirmation window. The persistent watchdog
+        # and receipt tracker continue observing each outstanding row.
+        batch = job.get("thread_ids") or []
+        defer = self._queue_watch is not None and len(batch) > 1 and thread_id != batch[-1]
+        deadline = self._clock() + (0 if defer else float(config.goal_resume_start_timeout_seconds()))
         while True:
             # A cancelled job must not pretend the message vanished: the row is
             # already in the queue and the desktop app may still run it. Report

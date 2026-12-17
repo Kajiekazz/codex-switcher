@@ -143,7 +143,8 @@
 | `accounts.sqlite3` 的 `account_trash` 和 `trash_*` 表 | 垃圾箱记录和可恢复数据，沿用账号池的加密方式，移入后保留到手动恢复或彻底删除 |
 | `accounts.sqlite3` 的 `pending_totp` 表 | 已读取但尚未确认绑定成功的密钥，使用 DPAPI 加密；不作为已配置凭据返回 |
 | `onboarding.json` | 引导步骤、组件模式和本地账号勾选偏好，不保存密码或令牌 |
-| `auto-switch.recovery.json` | 当前等待额度恢复的账号，服务重启后继续检查 |
+| `auto-switch.recovery.json` | 等待额度恢复的工作区、已处理的额度错误回合和待重试的桌面端重启 |
+| `updates\` | 更新偏好、签名清单、安装包缓存、最近结果和用于回滚的程序备份。安装交接记录使用 DPAPI 加密 |
 | `resume-management.json` | 管理名单、加入时间、保留原目标暂停的标记及已取消重试的失败回合 |
 | `resume-modes.json` | 各会话的单次／持续续跑模式，切号和重启后保留 |
 | `resume-registrations.json` | 观察中的回合 ID、加入时间与此前的任务或暂停记录。首次实际续跑或移出管理后移除 |

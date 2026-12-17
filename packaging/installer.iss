@@ -14,7 +14,14 @@
 #endif
 
 [Setup]
+#ifdef UpdateFixture
+AppId={{CF85A2D8-5BE3-411A-95CE-0222AA79E320}
+CreateUninstallRegKey=no
+UsePreviousAppDir=no
+Uninstallable=no
+#else
 AppId={{5FF02B42-F086-411C-91AA-211FD77A948D}
+#endif
 AppName=Codex Switcher
 AppVersion={#AppVersion}
 AppPublisher=Kajiekazz
@@ -43,9 +50,10 @@ Name: "chinesesimp"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 [Files]
 Source: "{#AppSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
+#ifndef UpdateFixture
 [Icons]
-Name: "{autoprograms}\Codex Switcher"; Filename: "{app}\CodexSwitcher.exe"
-Name: "{autodesktop}\Codex Switcher"; Filename: "{app}\CodexSwitcher.exe"
+Name: "{autoprograms}\Codex Switcher"; Filename: "{app}\CodexSwitcher.exe"; Check: CreateSwitcherIcons
+Name: "{autodesktop}\Codex Switcher"; Filename: "{app}\CodexSwitcher.exe"; Check: CreateSwitcherIcons
 
 [Run]
 Filename: "{app}\CodexSwitcher.exe"; Description: "启动 Codex Switcher / Launch Codex Switcher"; Flags: nowait postinstall skipifsilent
@@ -53,11 +61,18 @@ Filename: "{app}\CodexSwitcher.exe"; Description: "启动 Codex Switcher / Launc
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "CodexSwitcher"; Flags: uninsdeletevalue
 
+#endif
+
 [Code]
 function CsFindWindow(ClassName, WindowName: String): HWND;
   external 'FindWindowW@user32.dll stdcall';
 function CsPostMessage(Window: HWND; Msg: Cardinal; WParam, LParam: Integer): Boolean;
   external 'PostMessageW@user32.dll stdcall';
+
+function CreateSwitcherIcons(): Boolean;
+begin
+  Result := ExpandConstant('{param:CSUPDATE|0}') <> '1';
+end;
 
 function StopRunningSwitcher(): Boolean;
 var
@@ -100,6 +115,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+  if ExpandConstant('{param:CSUPDATE|0}') = '1' then Exit;
   if not StopRunningSwitcher() then
     Result := 'Please exit Codex Switcher from the tray and retry. / 请先从托盘退出 Codex Switcher 后重试。';
 end;

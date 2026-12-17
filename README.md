@@ -2,9 +2,9 @@
 
 **Windows 版 Codex 桌面端的多账号与会话管理工具。** 额度耗尽时可自动切换工作区，在原会话继续未完成的任务。离开电脑后，也能用手机查看进度、补充要求、调整下一轮的模型和思考程度。
 
-**[下载 Windows x64](https://github.com/Kajiekazz/codex-switcher/releases/download/v0.7.11/CodexSwitcher-0.7.11-windows-x64-Setup.exe)** · **[下载 Windows ARM64](https://github.com/Kajiekazz/codex-switcher/releases/download/v0.7.11/CodexSwitcher-0.7.11-windows-arm64-Setup.exe)** · [v0.7.11 更新说明与 SHA-256](https://github.com/Kajiekazz/codex-switcher/releases/tag/v0.7.11)
+**[下载 Windows x64](https://github.com/Kajiekazz/codex-switcher/releases/download/v0.7.12/CodexSwitcher-0.7.12-windows-x64-Setup.exe)** · **[下载 Windows ARM64](https://github.com/Kajiekazz/codex-switcher/releases/download/v0.7.12/CodexSwitcher-0.7.12-windows-arm64-Setup.exe)** · [v0.7.12 更新说明与 SHA-256](https://github.com/Kajiekazz/codex-switcher/releases/tag/v0.7.12)
 
-Intel 和 AMD 电脑选 x64，Windows on Arm 设备选 ARM64。12 月 17 日更新沿用 v0.7.11，已安装旧包的用户可重新下载覆盖安装，保留账号和设置。
+Intel 和 AMD 电脑选 x64，Windows on Arm 设备选 ARM64。**v0.7.11 及更早版本需先覆盖安装一次**，后续可在「设置 → 关于与更新」直接升级。
 
 ![账号池按工作区列出剩余额度、重置时间和券数，右侧显示运行中、等待中和已暂停的会话](docs/dashboard.png)
 
@@ -16,8 +16,9 @@ Intel 和 AMD 电脑选 x64，Windows on Arm 设备选 ARM64。12 月 17 日更�
 | [额度与重置券](docs/usage.md#查看额度) | 按工作区查看剩余额度、下次恢复时间和券数。支持 Free、Plus、Pro 和 Team，可手动用券或配置[自动用券](docs/usage.md#额度重置券)。 |
 | [自动切号与续跑](docs/usage.md#切号后自动恢复) | 按额度和优先级[自动切换](docs/usage.md#自动切换)，可预览恢复范围、逐项查看结果。所有账号额度用尽时等待恢复，当前账号先恢复也能续跑。 |
 | [多会话管理](docs/usage.md#添加会话) | 「只跑一轮」或按长期目标「持续到完成」。可自定义目标和续跑消息，批量暂停、继续或移出。开启自动恢复后，模型繁忙时每 10 秒重试。 |
-| [对话与模型](docs/usage.md#查看进展与补充消息) | 查看历史和最新回复，把补充要求插入本轮或排到下一轮。每个会话可单独选择模型和思考程度，也可跟随 Codex。 |
+| [对话与模型](docs/usage.md#查看进展与补充消息) | 查看历史、回答 Codex 提问，把文字和图片插入本轮或排到下一轮。每个会话可单独选择模型和思考程度，也可跟随 Codex。 |
 | [手机远程访问](docs/usage.md#远程访问) | 手机扫码配对后，在浏览器使用同一管理页。永久模式可在重启和覆盖安装后沿用链接与配对，也可限时开放或撤销单台设备。 |
+| [应用内更新](docs/usage.md#应用内更新) | 电脑或获授权的手机可发起更新。支持同版本修订、签名校验、空闲安装和失败回滚，更新时保留 Codex 会话。 |
 
 <details>
 <summary>查看会话管理界面</summary>
@@ -60,7 +61,7 @@ Intel 和 AMD 电脑选 x64，Windows on Arm 设备选 ARM64。12 月 17 日更�
 
 | 文档 | 内容 |
 |---|---|
-| [使用指南](docs/usage.md) | 账号与 Team 工作区、重置券、会话恢复、对话控制与远程配对 |
+| [使用指南](docs/usage.md) | 升级、账号与工作区、重置券、会话恢复、对话控制与远程配对 |
 | [配置与数据](docs/reference.md) | 启动参数、设置优先级、环境变量、数据存储与安全 |
 | [浏览器扩展](extension/README.md) | Chrome 和 Edge 安装引导、侧栏、徽章与更新 |
 | [故障排查](docs/troubleshooting.md) | 服务、登录、额度、切换与续跑问题 |

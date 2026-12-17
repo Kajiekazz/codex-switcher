@@ -27,7 +27,7 @@ GET_ROUTES = frozenset({
     "/api/accounts", "/api/accounts/quotas", "/api/snapshots", "/api/accounts/trash",
     "/api/desktop/status", "/api/goals", "/api/auto-switch/status", "/api/theme",
     "/api/settings", "/api/setup/status", "/api/login/status", "/api/app/startup",
-    "/api/extension/status", "/api/tasks/detail", "/api/tasks/models",
+    "/api/extension/status", "/api/tasks/detail", "/api/tasks/models", "/api/tasks/image", "/api/updates/status",
 })
 POST_ROUTES = frozenset({
     "/api/theme", "/api/switch", "/api/desktop/restart", "/api/settings",
@@ -38,7 +38,8 @@ POST_ROUTES = frozenset({
     "/api/goals/resume", "/api/goals/register", "/api/goals/pause", "/api/goals/interrupt",
     "/api/goals/remove", "/api/goals/cancel-queued", "/api/goals/cancel", "/api/goals/auto-resume",
     "/api/goals/create", "/api/tasks/manage", "/api/tasks/registration", "/api/tasks/message", "/api/tasks/withdraw",
-    "/api/tasks/goal", "/api/tasks/nudge", "/api/tasks/model",
+    "/api/tasks/goal", "/api/tasks/nudge", "/api/tasks/model", "/api/tasks/answer",
+    "/api/updates/check", "/api/updates/install", "/api/updates/cancel",
 })
 REMOTE_SETTINGS = frozenset({
     "enable_auto_switch", "auto_switch_interval", "auto_switch_cooldown", "auto_switch_max_per_hour",
@@ -53,6 +54,10 @@ LOCAL_ONLY = "此操作需要在电脑本机完成。"
 
 
 def check_write(path, data):
+    if path.startswith("/api/updates/"):
+        keys = {"/api/updates/check": {"confirm"}, "/api/updates/install": {"confirm", "target"},
+                "/api/updates/cancel": {"confirm", "job"}}
+        return path in keys and set(data) == keys[path]
     if path == "/api/settings":
         values, clear = data.get("values", {}), data.get("clear", [])
         return (isinstance(values, dict) and isinstance(clear, list)
@@ -207,6 +212,12 @@ class AccessGate:
                 item["last"] = int(self._clock())
             return item["state"]
 
+    def device_id(self, token):
+        with self._lock:
+            self._prune()
+            row = self._devices.get(_fingerprint(token))
+            return row["id"] if row and row["state"] == "allowed" else ""
+
     def pending_code(self, token):
         with self._lock:
             self._prune()
@@ -337,6 +348,10 @@ class _RemoteHandler:
             self._remember = token
         if not write and re.fullmatch(r"/api/login/session/[a-zA-Z0-9_-]{1,80}", path):
             return True
+        if path.startswith("/api/updates/"):
+            self.update_actor = gate.device_id(token)
+            if not self.update_actor:
+                return self._deny(401)
         if path not in (POST_ROUTES if write else GET_ROUTES):
             return self._deny()
         return True

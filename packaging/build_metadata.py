@@ -1,5 +1,9 @@
 """Reuse existing icon pixels and stamp the executable with the package version."""
 from pathlib import Path
+import json
+import os
+import platform
+import re
 import struct
 import sys
 
@@ -9,6 +13,15 @@ from codex_switcher import __version__
 
 folder = root / "build"
 folder.mkdir(exist_ok=True)
+machine = platform.machine().lower()
+arch = os.getenv("CS_TARGET_ARCH") or ("arm64" if machine in ("aarch64", "arm64") else "x64")
+commit = os.getenv("GITHUB_SHA", "")
+if arch not in {"x64", "arm64"} or (commit and not re.fullmatch("[0-9a-f]{40}", commit)):
+    raise ValueError("Invalid build identity")
+metadata = dict(version=__version__, arch=arch, commit=commit,
+                build=int(os.getenv("GITHUB_RUN_NUMBER", "0")),
+                attempt=int(os.getenv("GITHUB_RUN_ATTEMPT", "1")))
+(folder / "build-info.json").write_text(json.dumps(metadata), encoding="utf8")
 icons = [(size, (root / "extension" / "icons" / f"icon{size}.png").read_bytes())
          for size in (16, 32, 48, 128)]
 offset = 6 + 16 * len(icons)

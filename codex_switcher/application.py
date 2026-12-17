@@ -55,7 +55,12 @@ def instance_info():
 
 
 class ApplicationRuntime:
-    def __init__(self, *, startup_launch=False):
+    def __init__(self, *, startup_launch=False, upgrade_id=None, headless=False):
+        from .update_guard import ActivityGate
+        self.update_guard = ActivityGate(closed=bool(upgrade_id))
+        self.upgrade_id = upgrade_id
+        self.headless = headless
+        self.ui_ready = headless
         self.ready = threading.Event()
         self.stopped = threading.Event()
         self.server = None
@@ -87,12 +92,25 @@ class ApplicationRuntime:
     def start_background_tasks(self, server):
         if not self.startup_launch:
             server.auto_switch.start()
+            if self.upgrade_id:
+                from . import update_install
+                pending = update_install.read(update_install.update_root() / "previous"
+                                              / self.upgrade_id / "quota-wait.json", {})
+                if pending.get("ids"):
+                    from .startup_recovery import StartupRecovery
+                    worker = StartupRecovery(server.desktop_client, server.goal_resume,
+                                             server.quota_service, server.auto_switch, self.stopped)
+                    self.startup_recovery = worker
+                    worker.update_guard = self.update_guard
+                    threading.Thread(target=worker.resume_wait, args=(set(pending["ids"]),),
+                                     name="update-quota-wait", daemon=True).start()
             return
         from .startup_recovery import StartupRecovery
         self.startup_recovery = StartupRecovery(
             server.desktop_client, server.goal_resume, server.quota_service,
             server.auto_switch, self.stopped,
         )
+        self.startup_recovery.update_guard = self.update_guard
         threading.Thread(target=self.startup_recovery.run, name="startup-recovery", daemon=True).start()
 
     def close(self):
@@ -127,7 +145,14 @@ def main(argv=None):
     # Headless lifecycle validation; normal installs always show a tray icon.
     parser.add_argument("--no-tray", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--diagnose", metavar="FILE", help=argparse.SUPPRESS)
+    parser.add_argument("--apply-update", help=argparse.SUPPRESS)
+    parser.add_argument("--recover-update", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.apply_update or args.recover_update:
+        from .update_install import run_helper
+        if not getattr(sys, "frozen", False):
+            return 2
+        return run_helper(args.apply_update or args.recover_update, recovering=bool(args.recover_update))
     os.environ.setdefault("CODEX_SWITCHER_ENABLE_LOGIN", "1")
     os.environ.setdefault("CODEX_SWITCHER_LOGIN_DRIVER", "playwright")
     if getattr(sys, "frozen", False):
@@ -160,6 +185,16 @@ def main(argv=None):
     except OSError as exc:
         message_box("无法独立启动 Switcher，请从桌面图标打开。\n" + str(exc))
         return 1
+    upgrade_id = os.environ.pop("CS_UPDATE_VERIFY", None) if getattr(sys, "frozen", False) else None
+    if getattr(sys, "frozen", False):
+        from .update_install import recover_or_wait
+        try:
+            if recover_or_wait(upgrade_id):
+                return 0
+        except Exception:
+            if not upgrade_id and not args.no_tray:
+                message_box("更新未能恢复，请重新运行官方安装包。")
+            return 1
     instance = SingleInstance(instance_name())
     runtime = None
     log = None
@@ -204,8 +239,9 @@ def main(argv=None):
         log = path.open("a", encoding="utf8", buffering=1)
         sys.stdout = sys.stderr = log
         print(f"[service] {time.strftime('%Y-%m-%d %H:%M:%S')} starting pid={os.getpid()} startup={args.startup}")
-        runtime = ApplicationRuntime(startup_launch=args.startup)
-        runtime.startup.upgrade_command()
+        runtime = ApplicationRuntime(startup_launch=args.startup, upgrade_id=upgrade_id, headless=args.no_tray)
+        if not args.no_tray and not upgrade_id:
+            runtime.startup.upgrade_command()
 
         def serve():
             try:
@@ -228,8 +264,11 @@ def main(argv=None):
                 runtime.stopped.wait()
             else:
                 icon = Path(__file__).with_name("app.ico")
-                TrayIcon(lambda: webbrowser.open(runtime.url), runtime.startup,
-                         runtime.stop, runtime.stopped, icon if icon.exists() else None).run()
+                tray = TrayIcon(lambda: webbrowser.open(runtime.url), runtime.startup,
+                                runtime.stop, runtime.stopped, icon if icon.exists() else None)
+                tray.check_update = lambda: webbrowser.open(runtime.url + "#updates")
+                tray.on_ready = lambda: setattr(runtime, "ui_ready", True)
+                tray.run()
         finally:
             runtime.stop()
             service.join(timeout=10)
@@ -238,7 +277,8 @@ def main(argv=None):
     except Exception as exc:
         if log:
             traceback.print_exc()
-        message_box(str(exc))
+        if not upgrade_id:
+            message_box(str(exc))
         return 1
     finally:
         if runtime:

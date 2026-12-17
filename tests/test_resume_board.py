@@ -794,6 +794,94 @@ class PauseTests(unittest.TestCase):
         self.assertTrue(self.service().is_paused("ordinary"))
         self.assertFalse(self.calls)
 
+    def question_fixture(self):
+        service = self.enrolled()
+        key = '["request_user_input_async","call_1",0]'
+        page = {"messages":[dict(id="100", turn_id="original",
+                                  questions=[{"id":key,"title":"Choose", "options":["One", "Two"]}])]}
+        service.workspace.progress.read = mock.Mock(return_value=page)
+        data = dict(thread_id="ordinary", confirm=True, message_id="100", turn_id="original",
+                    turn_state="running", answers={key:"One"})
+        return service, page, data
+
+    def test_qa_exactly_once_with_original_questions_and_confirmation(self):
+        service, page, data = self.question_fixture()
+        for change in ({"message_id":"99"}, {"turn_id":"later"}, {"turn_state":"ended"}, {"confirm":False},
+                       {"answers":{}}, {"answers":{"foreign":"value"}}, {"answers":dict.fromkeys(data["answers"], " ")}):
+            with self.assertRaises(TaskError):
+                service.workspace.write("answer", dict(data, **change))
+        self.assertTrue(service.workspace.detail("ordinary")["pending_questions"])
+        result = service.workspace.write("answer", dict(data, question="foreign"))
+        self.assertEqual(result["state"], "accepted")
+        self.assertEqual(service.workspace.detail("ordinary")["pending_questions"][0]["submitted"], "accepted")
+        self.assertTrue(service.workspace.write("answer", data)["duplicate"])
+        control = service._desktop_control.steer
+        control.assert_called_once()
+        text = control.call_args.args[2]
+        self.assertIn('"question":"Choose"', text)
+        self.assertIn('"answer":"One"', text)
+        self.assertNotIn("foreign", text)
+        self.assertNotIn("Choose", service.workspace.path.read_text())
+        page["messages"].append({"id":"102","answers":[{"id":next(iter(data["answers"]))}]})
+        self.assertFalse(control.call_args.kwargs["check_turn"]())
+        with self.assertRaises(TaskError):
+            service.workspace.write("answer", data)
+        self.assertFalse(service.workspace.detail("ordinary")["pending_questions"])
+        self.assertFalse(self.queue)
+
+    def test_qa_ended_turn_queues_once_and_never_crosses_into_replacement(self):
+        service, page, data = self.question_fixture()
+        self.states["ordinary"]["state"] = "ended"
+        data.update(turn_state="ended")
+        with mock.patch("codex_switcher.task_workspace.rollout_cursor",
+                        side_effect=lambda tid: self.states[tid].update(turn_id="replacement")):
+            with self.assertRaises(TaskError) as raised:
+                service.workspace.write("answer", data)
+        self.assertEqual(raised.exception.code, "turn_changed")
+        self.assertFalse(self.queue)
+        self.states["ordinary"]["turn_id"] = "original"
+        with mock.patch.object(service, "_wake_for_watch"), mock.patch.object(service, "_queue_watch"):
+            self.assertEqual(service.workspace.write("answer", data)["state"], "queued")
+            self.assertTrue(service.workspace.write("answer", data)["duplicate"])
+        self.assertEqual(len(self.queue), 1)
+        service._desktop_control.steer.assert_not_called()
+
+    def test_qa_unknown_delivery_does_not_fall_back_or_send_twice(self):
+        from codex_switcher.desktop_ipc import DesktopIpcError
+        service, page, data = self.question_fixture()
+        service._desktop_control.steer.side_effect = DesktopIpcError("desktop_ipc_unavailable")
+        for _ in range(2):
+            with self.assertRaises(TaskError) as raised:
+                service.workspace.write("answer", data)
+            self.assertEqual(raised.exception.code, "delivery_unknown")
+        self.assertEqual(service.workspace.detail("ordinary")["pending_questions"][0]["submitted"], "unknown")
+        service._desktop_control.steer.assert_called_once()
+        self.assertFalse(self.queue)
+
+    def test_images_only_or_with_text_keep_payload_out_of_receipts(self):
+        from test_task_media import sample
+        url = sample()
+        service = self.enrolled()
+        body = dict(thread_id="ordinary", confirm=True, mode="steer", text="", images=[url],
+                    request_id="client-images-000001", turn_id="original")
+        with self.assertRaises(TaskError) as invalid:
+            service.workspace.write("message", dict(body, images=["file:///path"]))
+        self.assertEqual(invalid.exception.code, "invalid_image")
+        self.assertEqual(service.workspace.write("message", body)["state"], "accepted")
+        self.assertTrue(service.workspace.write("message", body)["duplicate"])
+        with self.assertRaises(TaskError) as conflict:
+            service.workspace.write("message", dict(body, images=[sample("JPEG")]))
+        self.assertEqual(conflict.exception.code, "request_conflict")
+        service._desktop_control.steer.assert_called_once()
+        field = {"type":"image","url":url}
+        self.assertEqual(service._desktop_control.steer.call_args.kwargs["images"], [field])
+        body.update(mode="queue", request_id="client-images-000002", text="Look", observed_turn="original")
+        self.assertEqual(service.workspace.write("message", body)["state"], "queued")
+        params, = [v for k,v in self.calls if k == "thread/queue/add"]
+        self.assertEqual(params["input"][0]["text"], "Look")
+        self.assertEqual(params["input"][1], field)
+        self.assertNotIn(url, service.workspace.path.read_text())
+
     def test_messages_are_deduplicated_and_bound_to_managed_turn(self):
         service = self.enrolled()
         body = dict(thread_id="ordinary", confirm=True, mode="steer", text="synthetic instruction",

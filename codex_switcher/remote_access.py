@@ -91,6 +91,11 @@ class RemoteAccess:
                             waiting=sum(d["state"] == "pending" for d in devices))
                 if details:
                     data.update(run.ready)
+                    if run.gate.permanent():
+                        grants = self._store.update_permissions()
+                        for item in devices:
+                            if item["state"] == "allowed":
+                                item["can_update"] = item["id"] in grants
                     data["devices"] = devices
             return data
 
@@ -145,11 +150,37 @@ class RemoteAccess:
         timer.daemon = True
         timer.start()
 
+    def update_permission(self, device_id, allow):
+        with self._lock:
+            run = self._active
+            if not run or not run.gate.permanent() or type(allow) is not bool:
+                raise ValueError("请先开启永久远程访问。")
+            known = {row["id"] for row in run.gate.list() if row["state"] == "allowed"}
+            if device_id not in known:
+                raise ValueError("设备授权已失效。")
+            ids = self._store.update_permissions() & known
+            (ids.add if allow else ids.discard)(device_id)
+            self._store.save_update_permissions(ids)
+            return self.status(details=True)
+
+    def authorized_updater(self, device_id):
+        with self._lock:
+            run = self._active
+            if (not run or not run.gate.permanent()
+                    or device_id not in self._store.update_permissions()):
+                return ""
+            return next((row["name"] for row in run.gate.list() if row["state"] == "allowed"
+                         and row["id"] == device_id), "")
+
     def decide(self, device_id, *, allow):
         with self._lock:
             run = self._active
             if not run or not run.gate.decide(device_id, allow):
                 raise ValueError("该请求已失效。")
+            if not allow and run.gate.permanent():
+                ids = self._store.update_permissions()
+                if device_id in ids:
+                    self._store.save_update_permissions(ids - {device_id})
             return self.status(details=True)
 
     def _schedule(self, run, seconds, reason):
