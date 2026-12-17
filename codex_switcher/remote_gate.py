@@ -314,8 +314,22 @@ class _RemoteHandler:
             if len(self.headers.get_all("Content-Length", [])) != 1:
                 return self._deny(400)
         token = _cookie(self.headers)
+        pairing = write and path in {"/_switcher/pair", "/_switcher/check", "/_switcher/leave"}
+        if pairing:
+            # On Windows, closing a connection with unread POST bytes can
+            # discard the response. Read even a polling request's empty {}.
+            # Reject truncated frames before renewing or revoking a device.
+            try:
+                size = int(self.headers["Content-Length"])
+                if not 0 < size <= 512:
+                    return self._deny(400)
+                raw = self.rfile.read(size)
+                if len(raw) != size or not isinstance(data := json.loads(raw), dict):
+                    return self._deny(400)
+            except ValueError:
+                return self._deny(400)
         state = gate.check(token)
-        if write and path in {"/_switcher/pair", "/_switcher/check", "/_switcher/leave"}:
+        if pairing:
             if path == "/_switcher/leave":
                 try:
                     gate.leave(token)
@@ -329,12 +343,8 @@ class _RemoteHandler:
                     self._remember = token
                 return self._reply(200, {"state": state})
             try:
-                size = int(self.headers["Content-Length"])
-                if not 0 < size <= 512:
-                    return self._deny(400)
-                data = json.loads(self.rfile.read(size))
                 result = gate.request(data.get("invite"), self.headers.get("User-Agent", ""))
-            except (ValueError, AttributeError, TypeError):
+            except ValueError:
                 return self._deny(400)
             if result is None:
                 return self._deny(403, "链接无效、已过期或设备数量已达上限。")

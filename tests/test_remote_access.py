@@ -712,6 +712,34 @@ class RemoteApiTests(unittest.TestCase):
         self.assertFalse(self.cookie_lifetime)
         self.assertFalse(self.remote._store.path.exists())
 
+    def test_remote_pair_check_and_leave_read_split_post_before_replying(self):
+        self.open()
+        self.pair()
+
+        def split(path, body):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+            try:
+                connection.putrequest("POST", "/_switcher/" + path, skip_host=True)
+                connection.putheader("Host", HOST)
+                connection.putheader("Origin", "https://" + HOST)
+                connection.putheader("Content-Type", "application/json")
+                connection.putheader("Content-Length", str(len(body)))
+                connection.putheader("Cookie", self.cookie)
+                connection.endheaders()
+                time.sleep(.02)
+                connection.send(body)
+                reply = connection.getresponse()
+                return reply.status, json.loads(reply.read()).get("state")
+            finally:
+                connection.close()
+
+        self.assertEqual(split("check", b"{}"), (200, "allowed"))
+        self.assertEqual(split("pair", b"{}"), (200, "allowed"))
+        self.assertEqual(split("leave", b"{"), (400, None))
+        self.assertEqual(split("check", b"{}"), (200, "allowed"))
+        self.assertEqual(split("leave", b"{}"), (200, "invalid"))
+        self.assertEqual(split("check", b"{}"), (200, "invalid"))
+
     def test_server_close_terminates_share(self):
         self.open()
         self.pair()
