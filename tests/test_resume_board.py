@@ -960,6 +960,24 @@ class PauseTests(unittest.TestCase):
         service._desktop_control.steer.assert_called_once()
         self.assertFalse(self.queue)
 
+    def test_qa_after_turn_preserves_disabled_desktop_wake_including_retries(self):
+        service, _, data = self.question_fixture()
+        self.states["ordinary"]["state"] = "ended"
+        service._desktop = mock.Mock()
+        service._queue_watch = mock.Mock()
+        with mock.patch("codex_switcher.config.goal_resume_wake_enabled", return_value=False):
+            self.assertEqual(service.workspace.write("answer", dict(data, turn_state="ended"))["state"], "queued")
+            self.assertEqual(len(self.queue), 1)
+            service._queue_watch.track.assert_called_once()
+            skipped = {"ok": False, "skipped": True, "reason": "wake_disabled"}
+            self.assertEqual(service._queue_watch.track.call_args.kwargs["wake"], skipped)
+            self.assertEqual(service._wake_for_watch("ordinary"), skipped)
+            service._desktop.wake_thread.assert_not_called()
+        with mock.patch("codex_switcher.config.goal_resume_wake_enabled", return_value=True):
+            service._desktop.wake_thread.return_value = {"ok": True}
+            self.assertEqual(service._wake_for_watch("ordinary"), {"ok": True})
+            service._desktop.wake_thread.assert_called_once_with("ordinary")
+
     def test_qa_disconnected_before_send_preserves_explicit_retry_or_queue(self):
         from codex_switcher.desktop_ipc import DesktopNotSent
         service, _, data = self.question_fixture()

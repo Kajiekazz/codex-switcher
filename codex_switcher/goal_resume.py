@@ -3001,10 +3001,12 @@ class GoalResumeService:
         }
 
     def _wake_for_watch(self, thread_id: str) -> dict:
-        """Wake callback for the watchdog (there is no job to log against)."""
+        """Idle message delivery and later retries share the same wake setting."""
         with self._lock:
             if self._pauses.get(thread_id, {}).get("removed_job_id"):
                 return {"ok": False, "skipped": True, "reason": "removed"}
+        if not config.goal_resume_wake_enabled():
+            return {"ok": False, "skipped": True, "reason": "wake_disabled"}
         wake_fn = getattr(self._desktop, "wake_thread", None)
         if wake_fn is None:
             return {"ok": False, "skipped": True, "reason": "unsupported"}
