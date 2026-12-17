@@ -828,13 +828,22 @@ class ApiTests(unittest.TestCase):
     def test_rejected_task_post_survives_separate_header_and_body_writes(self):
         import http.client
         data = b'{"thread_ids":["a"],"action":"add","confirm":true}'
-        for status in (403, 415):
-            with self.subTest(status=status), mock.patch.object(self.goal_resume, "manage") as manage:
+        for path, header, status in (
+            ("/api/tasks/manage", "X-Switcher-Task", 403),
+            ("/api/tasks/answer", "X-Switcher-Task", 415),
+            ("/api/tasks/manage", "X-Switcher-Task", 415),
+            ("/api/updates/check", "X-Switcher-Update", 403),
+            ("/api/updates/check", "X-Switcher-Update", 415),
+            ("/api/accounts/credentials", None, 403),
+            ("/api/accounts/credentials", None, 415),
+        ):
+            with self.subTest(path=path, status=status), mock.patch.object(self.goal_resume, "manage") as manage:
                 conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
                 try:
-                    conn.putrequest("POST", "/api/tasks/manage")
+                    conn.putrequest("POST", path)
                     if status == 415:
-                        conn.putheader("X-Switcher-Task", "dashboard")
+                        if header:
+                            conn.putheader(header, "dashboard")
                         conn.putheader("Origin", self.base)
                     conn.putheader("Content-Type", "text/plain")
                     conn.putheader("Content-Length", str(len(data)))

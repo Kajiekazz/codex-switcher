@@ -424,51 +424,51 @@ def make_handler(
             return (ip_address(self.client_address[0]).is_loopback and host in local_hosts
                     and (origin == f"http://{host}" or (origin is None and not require_origin)))
 
+        def _reject_unread(self, status, error, **fields):
+            _send_json(self, status, {"ok": False, "error": error, **fields}, cors=False)
+            # A Windows TCP close with unread POST data can turn a valid
+            # 403/415 into a reset when headers arrive before the body.
+            # Discard only small, bounded frames. Never parse or act on them.
+            if (self.command != "POST" or getattr(self, "remote_request", False) is True
+                    or self.headers.get("Transfer-Encoding") or self.headers.get("Expect")):
+                return
+            self.close_connection = True
+            try:
+                remaining = int(self.headers.get("Content-Length") or "0")
+                deadline = time.monotonic() + .15
+                while 0 < remaining <= 65536:
+                    budget = deadline - time.monotonic()
+                    if budget <= 0:
+                        break
+                    self.connection.settimeout(budget)
+                    chunk = self.rfile.read1(remaining)
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except (OSError, ValueError):
+                pass
+
         def _task(self, path, query=None):
             def send(status, data):
                 _send_json(self, status, data, cors=False)
-
-            def reject(status, error):
-                send(status, {"ok": False, "error": error})
-                # A Windows TCP close with unread POST data can turn a valid
-                # 403/415 into a reset when headers arrive before the body.
-                # Discard only small, bounded frames. Never parse or act on them.
-                if (not write or getattr(self, "remote_request", False) is True
-                        or self.headers.get("Transfer-Encoding") or self.headers.get("Expect")):
-                    return
-                self.close_connection = True
-                try:
-                    remaining = int(self.headers.get("Content-Length") or "0")
-                    deadline = time.monotonic() + .15
-                    while 0 < remaining <= 65536:
-                        budget = deadline - time.monotonic()
-                        if budget <= 0:
-                            break
-                        self.connection.settimeout(budget)
-                        chunk = self.rfile.read1(remaining)
-                        if not chunk:
-                            break
-                        remaining -= len(chunk)
-                except (OSError, ValueError):
-                    pass
 
             write = self.command == "POST"
             if ((getattr(self, "remote_request", False) is not True and not self._local_dashboard(require_origin=write))
                     or self.headers.get("X-Switcher-Task") != "dashboard"
                     or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
-                return reject(403, "dashboard_required")
+                return self._reject_unread(403, "dashboard_required")
             action = path.removeprefix("/api/tasks/")
             try:
                 workspace = goal_resume.workspace
                 if write:
                     if self.headers.get_content_type() != "application/json":
-                        return reject(415, "json_required")
+                        return self._reject_unread(415, "json_required")
                     from .task_images import MAX_BODY
                     if self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1:
-                        return reject(400, "invalid_request")
+                        return self._reject_unread(400, "invalid_request")
                     limit = MAX_BODY if action == "message" else MAX_BODY_BYTES
                     if int(self.headers["Content-Length"]) > limit:
-                        return reject(413, "body_too_large")
+                        return self._reject_unread(413, "body_too_large")
                     return send(200, workspace.write(action, _read_json(self, limit=limit)))
                 if action == "image":
                     return send(200, workspace.image(query.get("thread_id", [""])[0], query.get("id", [""])[0],
@@ -499,7 +499,7 @@ def make_handler(
             if ((not remote and not self._local_dashboard(require_origin=write)) or (remote and not actor)
                     or self.headers.get("X-Switcher-Update") != "dashboard"
                     or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
-                return send(403, {"ok": False, "error": "dashboard_required"})
+                return self._reject_unread(403, "dashboard_required")
             action = path.removeprefix("/api/updates/")
             if action == "status" and not write:
                 return send(200, updates.status(actor))
@@ -508,7 +508,7 @@ def make_handler(
                 return send(404, {"ok": False, "error": "not_found"})
             if (self.headers.get_content_type() != "application/json" or self.headers.get("Transfer-Encoding")
                     or len(self.headers.get_all("Content-Length", [])) != 1):
-                return send(415, {"ok": False, "error": "json_required"})
+                return self._reject_unread(415, "json_required")
             try:
                 if not 0 < int(self.headers.get("Content-Length", 0)) <= 2048:
                     raise ValueError()
@@ -608,11 +608,9 @@ def make_handler(
                 _send_json(self, status, payload, cors=False)
 
             if not self._local_dashboard(require_origin=True):
-                respond(403, ok=False, error="local_origin_required", message="请从本机 Switcher 页面查看凭证。")
-                return
+                return self._reject_unread(403, "local_origin_required", message="请从本机 Switcher 页面查看凭证。")
             if self.headers.get_content_type() != "application/json":
-                respond(415, ok=False, error="json_required", message="请求格式无效。")
-                return
+                return self._reject_unread(415, "json_required", message="请求格式无效。")
             try:
                 body = _read_json(self)
             except ValueError:
