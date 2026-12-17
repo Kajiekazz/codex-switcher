@@ -68,13 +68,13 @@ python -m unittest discover -s tests -p "test_resume_queue.py" -v
 
 ## 更新文档截图
 
-在仓库根目录运行以下命令，使用示例数据生成管理页和浏览器侧栏截图。
+在仓库根目录运行以下命令，使用示例数据生成桌面管理页、手机账号池与对话、浏览器侧栏截图。
 
 ```powershell
 python packaging/capture_docs.py
 ```
 
-默认更新 `docs/dashboard.png`、`docs/overview.png`、`docs/resume-queue.png`、`docs/extension-setup.png` 和 `docs/sidepanel.png`。脚本同时检查页面跳转、详情展开、切换确认和窄屏布局。预览可追加 `--output work/docs-preview`。需要 Python Playwright 和已安装的 Chromium（项目登录组件下载的浏览器或系统 Chrome），脚本不会下载浏览器。
+默认更新 `docs/dashboard.png`、`docs/overview.png`、`docs/resume-queue.png`、`docs/mobile-accounts.png`、`docs/mobile-conversation.png`、`docs/extension-setup.png` 和 `docs/sidepanel.png`。脚本同时检查页面跳转、详情展开、切换确认和窄屏布局。预览可追加 `--output work/docs-preview`。需要 Python Playwright 和已安装的 Chromium（项目登录组件下载的浏览器或系统 Chrome），脚本不会下载浏览器。
 
 截图使用当前 HTML / JavaScript、固定时间和示例账号数据。脚本拦截全部网络请求，以预设响应替代 API，并拒绝写请求和未知请求；无需启动本地服务，不连接真实账号池或执行切换、续跑。
 

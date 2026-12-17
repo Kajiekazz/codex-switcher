@@ -223,15 +223,17 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 
 | 方法 | 路径 | 字段与用途 |
 | --- | --- | --- |
-| GET | `/api/tasks/detail` | `thread_id` 指定已管理的会话，返回最新 32 条可见消息、目标版本、模型偏好、待发队列和消息回执。带 `before` 时只返回更早的消息页 |
-| GET | /api/tasks/models | 获取 Codex 模型列表，可带 force=1 刷新 |
+| GET | `/api/tasks/detail` | `thread_id` 指定已管理的会话，返回最新 32 条可见消息、目标版本、模型偏好、思考程度、待发队列和消息回执。带 `before` 时只返回更早的消息页 |
+| GET | `/api/tasks/models` | 各模型返回可选思考档位 `efforts` 和默认值 `default_effort`。可用 `force=1` 刷新 |
 | POST | `/api/tasks/manage` | `thread_ids` 最多 50 个。`action` 取 `add`、`detach`、`mode`、`cancel_retry` 或 `follow_turn`。前两项只加入或移出管理，移出同时关闭自动恢复。模式取 `mode:"once"` 或 `mode:"continuous"`。取消重试只接受一个会话，`failure` 须匹配当前的 `retry_failure`。`follow_turn` 仅登记一个当前运行的新回合，须传 `turn_id` 和原暂停的 `paused_at` |
 | POST | `/api/tasks/message` | `text`、`request_id`、`mode`。`steer` 另需 `turn_id`。`queue` 可传 `observed_turn` 核对此时的活动回合，空闲传 `null` |
 | POST | `/api/tasks/withdraw` | 传 `request_id` 撤回指定补充消息，传 `source:"resume"` 和 `queued_id` 撤回续跑消息。`all_owned:true` 撤回本会话中 Switcher 创建的全部待发消息 |
 | POST | /api/tasks/registration | action 取 pause、unpause、unregister 或 stop。stop 另需 turn_id |
-| POST | /api/tasks/model | model 为目录中的模型 ID，空字符串恢复跟随 Codex |
+| POST | `/api/tasks/model` | 每次只传一项。`model` 设置模型。`effort` 设置思考档位。`cancel_pending_effort` 撤销指定待应用档位。后两项须附 `expected_model`。模型或思考档位传空字符串恢复跟随 Codex |
 | POST | /api/tasks/goal | objective 最多 400 字，goal_revision 用于核对修改前版本。传 discard=true 撤销待应用修改 |
 | POST | /api/tasks/nudge | text 最多 2000 字，留空恢复默认续跑消息 |
+
+`current_model` 和 `current_effort` 来自 Codex 会话记录。`model` 和 `effort` 是 Switcher 确认过的会话选择。若写入返回 `state="deferred"`，详情中的 `pending_effort` 和 `pending_effort_model` 表示尚未生效的档位及对应模型。下次由 Switcher 续跑或空闲发送前再尝试。已在 Codex 中改动模型或档位时，保留新的选择。
 
 消息页中的 `messages[].id` 用于在同一会话中合并分页和增量更新。`before` 为下一页游标，值为 `null` 时已到最早记录。单次最多读取 8 MiB，长段工具记录可能返回空页和非空游标。游标仅适用于原会话和当前服务实例。收到 `history_changed` 后请从最新一页重新加载。
 

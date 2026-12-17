@@ -167,7 +167,7 @@ def fixtures():
         '/api/goals': goals,
         '/api/tasks/detail': dict(ok=True, thread_id=threads[0]['thread_id'], actions=[],
             execution=threads[0]['execution'], objective=threads[0]['goal_objective'], goal_revision='demo',
-            current_model='示例模型',
+            current_model='示例模型', current_effort='high',
             messages=[dict(id='msg-1', role='user', text='请核对首页和移动端的布局，完成后跑一次测试。', at=ago(7)),
                       dict(id='msg-2', role='assistant', phase='commentary', at=ago(4),
                            text='首页布局已调整，正在检查窄屏下的导航和列表。'),
@@ -177,7 +177,8 @@ def fixtures():
                       dict(id='msg-4', role='user', text='也看一下手机横屏，保留现在的暗色风格。', at=ago(1)),
                       dict(id='msg-5', role='assistant', phase='commentary', at=ago(),
                            text='正在补充横屏测试，覆盖会话切换和草稿保留。')]),
-        '/api/tasks/models': dict(ok=True, models=[dict(id='demo', label='示例模型')]),
+        '/api/tasks/models': dict(ok=True, models=[
+            dict(id='示例模型', label='示例模型', efforts=['low','medium','high','persistent'], default_effort='medium')]),
         '/api/login/status': dict(ok=True, login_enabled=True, sessions=[], queue=[], history=[]),
         '/api/setup/status': dict(ok=True, show_guide=False, accounts=dict(total=len(accounts), ready=len(accounts)),
                                  local_account=dict(available=False)),
@@ -271,7 +272,28 @@ def main():
             expect(page.locator('#tdFeed')).to_contain_text('首页布局已调整')
             expect(page.locator('#resumeQueue')).to_contain_text('持续到完成')
             expect(page.locator('#tdMode')).to_have_value('steer')
+            expect(page.locator('#tdEffort')).to_be_enabled()
+            expect(page.locator('#tdModelHint')).to_contain_text('示例模型 · 高')
             page.screenshot(path=str(output / 'resume-queue.png'), animations='disabled')
+
+            # Open the same page in a phone viewport. No tunnel or real pairing is needed.
+            mobile = context.new_page()
+            mobile.on('pageerror', lambda error: errors.append(str(error)))
+            mobile.set_viewport_size(dict(width=412, height=915))
+            mobile.goto('http://docs-preview.test/#accounts', wait_until='domcontentloaded')
+            expect(mobile.locator('#accountsWrap .account-row')).to_have_count(5)
+            expect(mobile.locator('#taskPreview .task-preview')).to_have_count(3)
+            mobile.screenshot(path=str(output / 'mobile-accounts.png'), animations='disabled')
+            mobile.locator('.dock [href="#resumeQueue"]').click()
+            expect(mobile.locator('#tdPane')).to_be_hidden()
+            mobile.locator('#resumeQueueList .td-select').first.click()
+            expect(mobile.locator('#tdFeed')).to_contain_text('首页布局已调整')
+            expect(mobile.locator('#tdEffort')).to_be_enabled()
+            expect(mobile.locator('#tdModelHint')).to_contain_text('示例模型 · 高')
+            mobile.mouse.move(5, 5)
+            mobile.screenshot(path=str(output / 'mobile-conversation.png'), animations='disabled')
+            mobile.close()
+
             visit('overview', 860)
             page.locator('#trendChart path.line-5h').wait_for(state='attached')
             expect(page.locator('#statAvailable')).to_have_text('2 个')
@@ -347,7 +369,8 @@ def main():
     assert not errors, errors
     print(json.dumps(dict(version=__version__, example_data_only=True, mutations=mutations,
         unexpected_requests=unexpected, browser_errors=errors,
-        images=[str(output / name) for name in ('dashboard.png', 'overview.png', 'resume-queue.png', 'extension-setup.png', 'sidepanel.png')]),
+        images=[str(output / name) for name in ('dashboard.png', 'overview.png', 'resume-queue.png',
+            'mobile-accounts.png', 'mobile-conversation.png', 'extension-setup.png', 'sidepanel.png')]),
         ensure_ascii=False))
 
 
