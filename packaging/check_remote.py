@@ -53,6 +53,12 @@ def fixture_server(folder, data):
     goals.workspace.models.return_value = data["/api/tasks/models"]
 
     def write_task(action, body):
+        if action == "model":
+            task = data["/api/tasks/detail"]
+            assert body == dict(thread_id=task["thread_id"], confirm=True,
+                                expected_model=task["current_model"], effort="medium")
+            task.update(current_effort="medium", effort="medium")
+            return {"ok": True, "effort": "medium"}
         assert action == "manage" and body["action"] == "mode" and body["confirm"] is True
         item = data["/api/goals"]["resume_queue"]["items"][0]
         assert body["thread_ids"] == [item["thread_id"]]
@@ -204,6 +210,11 @@ def run(folder, output, channel, data):
         expect(other.locator("#tdFeed strong").filter(has_text="桌面布局已通过检查")).to_be_visible()
         expect(other.locator("#tdControls [data-action=pause]")).to_have_text("本轮后暂停")
         expect(other.locator("#tdSend")).to_have_text("发送")
+        expect(other.locator("#tdEffort")).to_be_enabled()
+        with other.expect_response(lambda r:r.url.endswith("/api/tasks/model") and r.request.method=="POST") as setting:
+            other.locator("#tdEffort").select_option("medium")
+        assert setting.value.ok
+        expect(other.locator("#tdModelHint")).to_contain_text("示例模型 · 中")
         other.screenshot(path=output/"shared-resume.png", animations="disabled")
         expect(other.locator("#tdRunMode")).to_have_value("continuous")
         with other.expect_response(lambda r:r.url.endswith("/api/tasks/manage") and r.request.method=="POST") as saved:

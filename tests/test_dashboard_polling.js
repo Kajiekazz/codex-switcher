@@ -451,6 +451,17 @@ test('the complete dashboard script remains valid JavaScript', () => {
   assert.doesNotThrow(() => new vm.Script(script));
 });
 
+test('combined dashboard status renders auto switching without a redundant poll', async () => {
+  const h=harness(url=>url==='/api/status' ? Promise.resolve(response({
+    auth:{logged_in:true,profile_id:'profile_a'},auto_switch:{enabled:true,interval:15}
+  })) : undefined);
+  await h.ctx.refresh();
+  assert.equal(h.calls.filter(r=>r.url==='/api/auto-switch/status').length,0);
+  assert.equal(h.values('auto').at(-1).interval,15);
+  await h.ctx.refreshAutoSwitch();
+  assert.equal(h.calls.filter(r=>r.url==='/api/auto-switch/status').length,1);
+});
+
 test('one minute of stable polling reduces profile reads without slowing quota or switch state', async () => {
   const h = harness();
   await h.ctx.refresh();

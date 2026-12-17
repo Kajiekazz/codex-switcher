@@ -918,7 +918,8 @@ class PauseTests(unittest.TestCase):
     def test_model_saved_only_upon_confirmation_and_can_be_cleared(self):
         service = self.enrolled()
         data = dict(thread_id="ordinary", confirm=True)
-        service._desktop_control.read_model.side_effect = ["base", "choice", "choice", "base"]
+        service._desktop_control.read_model_settings.side_effect = [
+            {"model": m} for m in ("base", "choice", "choice", "base")]
         with mock.patch.object(service.workspace, "models", return_value={"models": [{"id": "choice"}]}):
             with self.assertRaises(TaskError):
                 service.workspace.write("model", dict(data, model="invalid"))
@@ -926,8 +927,8 @@ class PauseTests(unittest.TestCase):
             self.assertEqual(service.required_models(), ["choice"])
             service.workspace.write("model", dict(data, model=""))
         self.assertFalse(service.workspace.preference("ordinary").get("model"))
-        self.assertEqual(service._desktop_control.update_model.call_args_list,
-                         [mock.call("ordinary", "choice"), mock.call("ordinary", "base")])
+        self.assertEqual(service._desktop_control.update_settings.call_args_list,
+                         [mock.call("ordinary", model="choice"), mock.call("ordinary", model="base")])
         self.assertFalse(self.calls)
 
     def test_same_registered_turn_recovers_after_quota_or_capacity_interruptions(self):

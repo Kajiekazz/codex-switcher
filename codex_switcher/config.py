@@ -14,6 +14,8 @@ from . import __version__
 
 import os
 import shutil
+import time
+from functools import lru_cache
 from pathlib import Path
 
 APP_NAME = "CodexSwitcher"
@@ -662,17 +664,25 @@ def browser_profile_dir() -> Path:
     return path
 
 
-def find_codex_exe() -> str | None:
-    """Locate the Codex CLI executable.
+@lru_cache(maxsize=1)
+def _desktop_cli(period: int) -> str | None:
+    # Amortize AppModel discovery across dashboard polls, including misses.
+    from .windows_packages import desktop_cli
+    try:
+        return desktop_cli()
+    except OSError:
+        return None
 
-    Priority:
-      1. CODEX_SWITCHER_CODEX_EXE
-      2. codex on PATH
-      3. newest %LOCALAPPDATA%/OpenAI/Codex/bin/*/codex.exe
-    """
+
+def find_codex_exe() -> str | None:
+    """Respect manual paths, then prefer the desktop's own model catalog and API."""
     override = _cfg("codex_exe", "CODEX_SWITCHER_CODEX_EXE")
     if override and Path(override).is_file():
         return str(Path(override))
+    if os.name == "nt":
+        bundled = _desktop_cli(int(time.monotonic() // 60))
+        if bundled and Path(bundled).is_file():
+            return bundled
     # Prefer the real executable over npm's codex.CMD wrapper: subprocess
     # cannot launch a .CMD directly without cmd.exe.
     local = os.environ.get("LOCALAPPDATA")

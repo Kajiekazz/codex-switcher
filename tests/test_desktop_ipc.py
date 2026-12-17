@@ -21,7 +21,7 @@ class FakePipe:
             return
         result = {"initialize": {"clientId": "switcher"}, "thread-owner-discovery": {"supportsUntrustedAppInput": True},
                   "thread-follower-steer-turn": self.interrupt_result,
-                  "thread-follower-read-model-settings": {"settings": {"model": "local-model"}},
+                  "thread-follower-read-model-settings": {"settings": {"model": "local-model", "reasoningEffort": "high"}},
                   "thread-follower-update-thread-settings": {"applied": True},
                   "thread-follower-interrupt-turn": self.interrupt_result}[message["method"]]
         reply = {"type": "response", "requestId": message["requestId"], "resultType": "success",
@@ -101,6 +101,16 @@ class DesktopControlTests(unittest.TestCase):
         control.update_model("chat", "next-model")
         request = next(r for r in pipe.messages if r.get("method") == "thread-follower-update-thread-settings")
         self.assertEqual(request["params"], {"conversationId": "chat", "threadSettings": {"model": "next-model"}})
+        self.assertEqual(request["version"], 2)
+
+    def test_effort_only_does_not_overwrite_model_or_other_thread_settings(self):
+        pipe = FakePipe()
+        control = DesktopControl(lambda: pipe)
+        self.assertEqual(control.read_model_settings("chat"), {"model": "local-model", "effort": "high"})
+        control.update_settings("chat", effort="persistent")
+        request = next(r for r in pipe.messages if r.get("method") == "thread-follower-update-thread-settings")
+        self.assertEqual(request["params"], {"conversationId": "chat", "threadSettings": {"effort": "persistent"}})
+        self.assertEqual(request["targetClientId"], "actual-owner")
         self.assertEqual(request["version"], 2)
 
     def test_missing_turn_does_not_connect(self):

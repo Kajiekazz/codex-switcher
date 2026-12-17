@@ -825,6 +825,29 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(status, 400)
             self.assertEqual(body["error"], expected)
 
+    def test_rejected_task_post_survives_separate_header_and_body_writes(self):
+        import http.client
+        data = b'{"thread_ids":["a"],"action":"add","confirm":true}'
+        for status in (403, 415):
+            with self.subTest(status=status), mock.patch.object(self.goal_resume, "manage") as manage:
+                conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+                try:
+                    conn.putrequest("POST", "/api/tasks/manage")
+                    if status == 415:
+                        conn.putheader("X-Switcher-Task", "dashboard")
+                        conn.putheader("Origin", self.base)
+                    conn.putheader("Content-Type", "text/plain")
+                    conn.putheader("Content-Length", str(len(data)))
+                    conn.endheaders()
+                    time.sleep(.01)
+                    conn.send(data)
+                    response = conn.getresponse()
+                    self.assertEqual(response.status, status)
+                    self.assertFalse(json.loads(response.read())["ok"])
+                    manage.assert_not_called()
+                finally:
+                    conn.close()
+
     def test_manager_and_mixed_dispatch_use_the_dashboard_contract(self):
         payload = {"thread_ids": ["a", "b"], "action": "add", "confirm": True}
         with mock.patch.object(self.goal_resume, "manage", return_value={"ok": True}) as manage:

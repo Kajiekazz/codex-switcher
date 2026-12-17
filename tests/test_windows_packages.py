@@ -1,10 +1,12 @@
 """Native package discovery checks registration and bounds every API buffer."""
 import ctypes as c
 import os
+from pathlib import Path
+import tempfile
 import unittest
 from unittest import mock
 
-from codex_switcher import windows_packages as packages
+from codex_switcher import config, windows_packages as packages
 
 
 FAMILY = packages.CODEX_PACKAGE_FAMILIES[0]
@@ -82,6 +84,56 @@ class PackageAPI:
 
 
 class WindowsPackageTests(unittest.TestCase):
+    def test_desktop_cli_is_taken_only_from_registered_main_application(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "app" / "resources" / "codex.exe"
+            exe.parent.mkdir(parents=True)
+            api = PackageAPI()
+            def path(name, count, buffer):
+                self.assertEqual(name, FULL)
+                put(count, len(tmp) + 1)
+                if buffer is None:
+                    return 122
+                buffer.value = tmp
+                return 0
+            api.GetPackagePathByFullName = path
+            self.assertIsNone(packages.desktop_cli(api=api))
+            exe.touch()
+            self.assertEqual(packages.desktop_cli(api=api), str(exe))
+            api.applications.clear()
+            self.assertIsNone(packages.desktop_cli(api=api))
+
+    def test_desktop_cli_path_size_is_bounded(self):
+        api = PackageAPI()
+        def oversize(name, count, buffer):
+            self.assertIsNone(buffer)
+            put(count, 2 ** 31)
+            return 122
+        api.GetPackagePathByFullName = oversize
+        self.assertIsNone(packages.desktop_cli(api=api))
+
+    @unittest.skipUnless(os.name == "nt", "Windows default CLI discovery")
+    def test_explicit_path_wins_then_registered_desktop_then_cached_cli(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"LOCALAPPDATA":tmp}):
+            manual, packaged = Path(tmp) / "manual.exe", Path(tmp) / "packaged.exe"
+            cached = Path(tmp) / "OpenAI" / "Codex" / "bin" / "old" / "codex.exe"
+            cached.parent.mkdir(parents=True)
+            for f in [manual, packaged, cached]:
+                f.touch()
+            config._desktop_cli.cache_clear()
+            self.addCleanup(config._desktop_cli.cache_clear)
+            with mock.patch.object(config, "_cfg", return_value=str(manual)) as override, mock.patch.object(
+                    packages, "desktop_cli", return_value=str(packaged)) as lookup:
+                self.assertEqual(config.find_codex_exe(), str(manual))
+                lookup.assert_not_called()
+                override.return_value = ""
+                for _ in range(2):
+                    self.assertEqual(config.find_codex_exe(), str(packaged))
+                lookup.assert_called_once()
+                packaged.unlink()
+                lookup.return_value = None
+                self.assertEqual(config.find_codex_exe(), str(cached))
+
     def test_current_user_registration_and_actual_main_application_are_required(self):
         api = PackageAPI()
         self.assertEqual(packages.codex_aumid(api=api), AUMID)

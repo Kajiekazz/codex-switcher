@@ -99,16 +99,26 @@ class DesktopControl:
             raise DesktopIpcError("desktop_steer_not_confirmed")
         return {"turn_id": turn_id, "evidence": "desktop_ipc"}
 
-    def read_model(self, thread_id):
+    def read_model_settings(self, thread_id):
         settings = self._owner(thread_id, "thread-follower-read-model-settings", {}, 1).get("settings")
         model = settings.get("model") if isinstance(settings, dict) else None
         if not isinstance(model, str) or not model:
             raise DesktopIpcError("desktop_model_not_confirmed")
-        return model
+        effort = settings.get("effort", settings.get("reasoningEffort"))
+        return {"model": model, "effort": effort if isinstance(effort, str) else None}
+
+    def read_model(self, thread_id):
+        return self.read_model_settings(thread_id)["model"]
 
     def update_model(self, thread_id, model):
+        self.update_settings(thread_id, model=model)
+
+    def update_settings(self, thread_id, *, model=None, effort=None):
+        changes = {k: v for k, v in (("model", model), ("effort", effort)) if v}
+        if not changes:
+            raise DesktopIpcError("desktop_settings_required")
         response = self._owner(thread_id, "thread-follower-update-thread-settings", {
-            "threadSettings": {"model": model},
+            "threadSettings": changes,
         }, 2)
         if response.get("applied") is not True:
             raise DesktopIpcError("desktop_model_not_confirmed")

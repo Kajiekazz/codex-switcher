@@ -171,6 +171,9 @@ def main():
             assert 'mode.id = "tdRunMode"' in dashboard
             assert "idle" in get("/api/goals")["resume_queue"]["display_counts"]
             result["conversation_manager"] = True
+            assert 'id="tdEffort"' in dashboard and 'aria-label="下一轮思考程度"' in dashboard
+            assert 'cancel_pending_effort' in dashboard
+            result["reasoning_control"] = True
             assert 'id="poolFilters"' in dashboard and 'id="poolSort"' in dashboard
             assert dashboard.index('id="accounts"') < dashboard.index('id="resumeQueue"')
             assert 'id="remoteBtn"' in dashboard and 'id="remoteDialog"' in dashboard

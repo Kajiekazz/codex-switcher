@@ -26,16 +26,27 @@ def access_error(value):
     ))
 
 
-def thread_models(thread_ids):
+def thread_settings(thread_ids):
+    """Read both values from one snapshot. Older Codex schemas only store model."""
     if not thread_ids or not config.state_db_path().exists():
         return {}
     try:
         with closing(sqlite3.connect(config.state_db_path().resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
-            return {row[0]: row[1] for row in db.execute(
-                "SELECT id,model FROM threads WHERE id IN (" + ",".join("?" for _ in thread_ids) + ")", thread_ids)
-                if isinstance(row[1], str) and row[1]}
+            suffix = " FROM threads WHERE id IN (" + ",".join("?" for _ in thread_ids) + ")"
+            try:
+                rows = db.execute("SELECT id,model,reasoning_effort" + suffix, thread_ids)
+            except sqlite3.OperationalError as exc:
+                if "no such column: reasoning_effort" not in str(exc):
+                    raise
+                rows = db.execute("SELECT id,model,NULL" + suffix, thread_ids)
+            return {tid: {"model": model, "effort": effort if isinstance(effort, str) else None}
+                    for tid, model, effort in rows if isinstance(model, str) and model}
     except sqlite3.Error:
         return {}
+
+
+def thread_models(thread_ids):
+    return {tid: settings["model"] for tid, settings in thread_settings(thread_ids).items()}
 
 
 def _catalog_environment(folder):

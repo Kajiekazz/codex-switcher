@@ -16,7 +16,7 @@ from . import config, dpapi
 from .appserver import AppServerError
 from .desktop_ipc import DesktopIpcError
 from .goals import held_thread_ids
-from .model_access import thread_models
+from .model_access import thread_settings
 from .queue_watch import queue_row_present, thread_archived, thread_queue_items
 from .resume_execution import rollout_cursor
 from .task_progress import ProgressReader, StaleCursor, display_text
@@ -56,6 +56,19 @@ def _text(value, limit, *, allow_empty=False):
     return value.strip()
 
 
+def _model_options(row):
+    def valid(value):
+        return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", value)
+
+    efforts = []
+    for option in row.get("supportedReasoningEfforts") or []:
+        value = option.get("reasoningEffort") if isinstance(option, dict) else option
+        if valid(value) and value not in efforts:
+            efforts.append(value)
+    default = row.get("defaultReasoningEffort")
+    return {"efforts": efforts, "default_effort": default if default in efforts else None}
+
+
 def _revision(goal):
     return digest((goal or {}).get("objective") or "")
 
@@ -67,6 +80,7 @@ class TaskWorkspace:
         self.lock = threading.RLock()
         self.catalog_lock = threading.Lock()
         self.catalog = None
+        self.catalog_generation = 0
         self.progress = ProgressReader()
         self.preferences = {}
         self.actions = []
@@ -241,8 +255,12 @@ class TaskWorkspace:
                              "at": row.get("at"), "mode": row.get("mode"), "turn_id": turn,
                              "observed_turn": row.get("observed_turn"),
                              "current": current_action, "state": state, "can_cancel": state == "queued"})
+        settings = thread_settings([tid]).get(tid, {})
+        pending = preference.get("pending_effort") or {}
         return {"ok": True, "thread_id": tid, **self.progress.read(tid), "execution": current,
-                "model": preference.get("model"), "current_model": thread_models([tid]).get(tid),
+                "model": preference.get("model"), "current_model": settings.get("model"),
+                "current_effort": settings.get("effort"), "effort": preference.get("effort"),
+                "pending_effort": pending.get("value"), "pending_effort_model": pending.get("model"),
                 "objective": display_text(goal.get("objective")), "goal_revision": _revision(goal),
                 "goal_status": goal.get("status"), "pending_goal": _unseal(preference.get("pending_goal")),
                 "nudge": _unseal(preference.get("nudge")), "actions": messages,
@@ -251,8 +269,10 @@ class TaskWorkspace:
 
     def models(self, *, force=False):
         with self.catalog_lock:
-            if not force and self.catalog and self.catalog[0] > time.monotonic():
-                return self.catalog[1]
+            with self.lock:
+                generation = self.catalog_generation
+                if not force and self.catalog and self.catalog[0] > time.monotonic():
+                    return self.catalog[1]
             with self._session() as session:
                 cursor, models = None, {}
                 for _ in range(6):
@@ -264,69 +284,191 @@ class TaskWorkspace:
                         model = row.get("model") or row.get("id")
                         if isinstance(model, str) and re.fullmatch(r"[\w.:/-]{1,180}", model):
                             models[model] = {"id": model, "label": str(row.get("displayName") or model)[:160],
-                                             "default": row.get("isDefault") is True}
+                                             "default": row.get("isDefault") is True, **_model_options(row)}
                     cursor = (result or {}).get("nextCursor")
                     if not cursor:
                         break
             if not models:
                 raise TaskError("models_unavailable", "Codex 暂未返回可选模型，可以稍后刷新。")
             reply = {"ok": True, "models": list(models.values())}
-            self.catalog = (time.monotonic() + 90, reply)
-            return reply
+            with self.lock:
+                if generation != self.catalog_generation:
+                    raise TaskError("model_changed", "账号已变化，请刷新模型列表。")
+                self.catalog = (time.monotonic() + 90, reply)
+                return reply
 
     def invalidate_models(self):
-        self.catalog = None
+        # Account switching must not wait on a model/list subprocess.
+        with self.lock:
+            self.catalog_generation += 1
+            self.catalog = None
 
-    def _change_model(self, tid, target, *, restore_from=None):
+    def _change_settings(self, tid, prepare):
+        """Write through the owner, or briefly load a confirmed idle, unowned chat."""
         control = self.service._desktop_control
         try:
-            current = control.read_model(tid)
+            current = control.read_model_settings(tid)
         except DesktopIpcError:
             current = None
         if current:
-            if restore_from and current != restore_from:
-                return current  # a later choice in Codex takes precedence
-            if target != current:
-                control.update_model(tid, target)
-                if control.read_model(tid) != target:
-                    raise TaskError("model_unconfirmed", "桌面端未确认模型变更，请在 Codex 中核对。")
+            changes = prepare(current)
+            if changes:
+                control.update_settings(tid, **changes)
+                self._verify_settings(current, changes, control.read_model_settings(tid))
             return current
-        # A separate app-server cannot update a loaded thread. Only open a
-        # confirmed idle chat after excluding any pending input/active goal.
-        def idle():
-            return self._current(tid).get("state") in ("ended", "interrupted") and tid not in held_thread_ids()
-        unavailable = TaskError("model_owner_unavailable", "请在 Codex 中打开该会话后重试。原模型保持不变。")
-        if not idle():
-            raise unavailable
+
+        # Never open a second writer, activate a goal, or consume queued input.
+        observed = self._current(tid)
+        def idle(*, loaded=False):
+            state = self._current(tid)
+            return (state.get("state") in ("ended", "interrupted") and not state.get("archived")
+                    and state.get("turn_id") == observed.get("turn_id")
+                    and (loaded or tid not in held_thread_ids()))
+        if observed.get("state") not in ("ended", "interrupted") or not idle():
+            raise TaskError("model_owner_unavailable", "暂时无法连接这个会话，请在 Codex 中打开会话后重试。")
         with self._session() as session:
             queued = session.request("thread/queue/list", {"threadId": tid, "limit": 1}, timeout=10)
             goal = session.request("thread/goal/get", {"threadId": tid}, timeout=10)
             if (not isinstance(queued, dict) or queued.get("data") != [] or not isinstance(goal, dict)
                     or (goal.get("goal") or {}).get("status") == "active" or not idle()):
-                raise unavailable
+                raise TaskError("model_owner_unavailable", "会话仍在使用或有排队消息，暂时无法修改设置。")
             response = session.request("thread/resume", {"threadId": tid, "excludeTurns": True}, timeout=15)
-            current = (response or {}).get("model")
-            if not current or (response.get("thread") or {}).get("id") != tid:
-                raise unavailable
-            if target != current and (not restore_from or current == restore_from):
-                session.request("thread/settings/update", {"threadId": tid, "model": target}, timeout=12)
+            thread = (response or {}).get("thread") or {}
+            if not response or not response.get("model") or thread.get("id") != tid or not idle(loaded=True):
+                raise TaskError("model_unconfirmed", "会话状态已变化，请刷新后核对。")
+            current = {"model": response["model"],
+                       "effort": response.get("reasoningEffort") or thread.get("reasoningEffort")}
+            changes = prepare(current)
+            if changes:
+                session.request("thread/settings/update", {"threadId": tid, **changes}, timeout=12)
+                result = session.request("thread/read", {"threadId": tid, "includeTurns": False}, timeout=8)
+                after = (result or {}).get("thread") or {}
+                if after.get("id") != tid:
+                    raise TaskError("model_unconfirmed", "无法核对会话设置，请在 Codex 中确认。")
+                self._verify_settings(current, changes, {"model": after.get("model"),
+                                                         "effort": after.get("reasoningEffort")})
             return current
+
+    @staticmethod
+    def _verify_settings(current, changes, after):
+        expected = {"model": current["model"], **changes}
+        if any(after.get(key) != value for key, value in expected.items()):
+            raise TaskError("model_unconfirmed", "Codex 未确认模型或思考程度，请刷新后核对。")
+
+    def _catalog(self):
+        return {m["id"]: m for m in self.models()["models"]}
 
     def set_model(self, tid, model):
         if not isinstance(model, str) or len(model) > 180:
             raise TaskError("invalid_model", "请选择模型或跟随 Codex。")
-        if model and not any(m["id"] == model for m in self.models()["models"]):
-            raise TaskError("invalid_model", "模型列表已变化，请刷新后重新选择。")
         old = self.preference(tid)
         target = model or old.get("previous_model")
         if not target:
             return {"ok": True, "model": None}
+        catalog = self._catalog()
+        if model and model not in catalog:
+            raise TaskError("invalid_model", "模型列表已变化，请刷新后重新选择。")
+        options = catalog.get(target, {})
+        reset = False
+
+        def prepare(current):
+            nonlocal reset
+            if (not model and current["model"] != old.get("model")) or current["model"] == target:
+                return {}  # A later manual selection in Codex takes precedence.
+            changes = {"model": target}
+            if (current.get("effort") and options.get("efforts")
+                    and current["effort"] not in options["efforts"]):
+                if not options.get("default_effort"):
+                    raise TaskError("invalid_effort", "新模型不支持当前思考程度，请先选择兼容档位。")
+                changes["effort"] = options["default_effort"]
+                reset = True
+            return changes
+
         try:
-            previous = self._change_model(tid, target, restore_from=old.get("model") if not model else None)
+            current = self._change_settings(tid, prepare)
         except (DesktopIpcError, AppServerError) as exc:
             raise TaskError("model_unconfirmed", "无法确认会话模型，请在 Codex 中核对后重试。") from exc
-        self._update(tid, model=model or None, previous_model=(old.get("previous_model") or previous) if model else None)
-        return {"ok": True, "model": model or None}
+        manual = bool(old.get("model") and old["model"] != current["model"])
+        original = current["model"] if manual else old.get("previous_model") or current["model"]
+        values = {}
+        if current["model"] != target or manual:
+            values.update(pending_effort=None, previous_effort=None)
+            if reset or old.get("effort") != current.get("effort") or manual:
+                values["effort"] = None
+        self._update(tid, model=model or None, previous_model=original if model else None, **values)
+        return {"ok": True, "model": model or None, "effort_reset": reset}
+
+    def set_effort(self, tid, effort, expected_model, *, applying=None):
+        if not isinstance(effort, str) or len(effort) > 64:
+            raise TaskError("invalid_effort", "请选择思考程度或跟随 Codex。")
+        old = self.preference(tid)
+        if not effort and not old.get("effort"):
+            if old.get("pending_effort"):
+                self._update(tid, pending_effort=None)
+            return {"ok": True, "effort": None}
+        if not isinstance(expected_model, str) or not expected_model:
+            raise TaskError("model_changed", "请刷新后确认当前会话的模型。")
+        option = self._catalog().get(expected_model, {})
+        choices = option.get("efforts", [])
+        if effort and effort not in choices:
+            raise TaskError("invalid_effort", "该模型不支持此思考程度，请刷新后重新选择。")
+
+        def prepare(current):
+            if current["model"] != expected_model:
+                raise TaskError("model_changed", "会话模型已变化，请重新选择思考程度。")
+            previous = current.get("effort")
+            if applying and previous not in (applying.get("original"), effort):
+                raise TaskError("effort_changed", "已保留在 Codex 中新选的思考程度。")
+            if not effort and previous != old.get("effort"):
+                return {}  # Preserve a newer choice made in Codex.
+            original = old.get("previous_effort")
+            target = effort or (original if original in choices else option.get("default_effort"))
+            if not target:
+                raise TaskError("invalid_effort", "无法确认默认思考程度，请刷新模型列表后重试。")
+            return {"effort": target} if previous != target else {}
+
+        try:
+            current = self._change_settings(tid, prepare)
+        except TaskError as exc:
+            if applying or exc.code != "model_owner_unavailable" or not effort:
+                raise
+            observed = thread_settings([tid]).get(tid, {})
+            if observed.get("model") != expected_model:
+                raise TaskError("model_changed", "会话模型已变化，请刷新后重新选择。") from exc
+            self._update(tid, pending_effort={"model": expected_model, "value": effort,
+                                              "original": observed.get("effort")})
+            return {"ok": True, "state": "deferred", "pending_effort": effort}
+        except (DesktopIpcError, AppServerError) as exc:
+            raise TaskError("model_unconfirmed", "Codex 未确认思考程度，请刷新后核对。") from exc
+        previous = (old.get("previous_effort") if old.get("effort") and
+                    current.get("effort") == old["effort"] else current.get("effort"))
+        self._update(tid, effort=effort or None, pending_effort=None,
+                     previous_effort=previous if effort else None)
+        return {"ok": True, "effort": effort or None}
+
+    def cancel_pending_effort(self, tid, data):
+        pending = self.preference(tid).get("pending_effort")
+        if (not pending or pending.get("value") != data.get("cancel_pending_effort") or
+                pending.get("model") != data.get("expected_model")):
+            raise TaskError("effort_changed", "待应用的思考程度已变化，请刷新后重试。")
+        self._update(tid, pending_effort=None)
+        return {"ok": True, "state": "cancelled"}
+
+    def apply_pending_effort(self, tid):
+        """Try on the next Switcher delivery. Never block recovery on an unavailable owner."""
+        if not self.preference(tid).get("pending_effort"):
+            return
+        with self.service._control_lock:
+            pending = self.preference(tid).get("pending_effort")
+            if not pending:
+                return
+            try:
+                self.set_effort(tid, pending["value"], pending["model"], applying=pending)
+            except TaskError as exc:
+                if exc.code in {"effort_changed", "model_changed", "invalid_effort"}:
+                    self._update(tid, pending_effort=None)
+            except (AppServerError, OSError):
+                pass  # No write confirmed. Keep the pending state visible for the user.
 
     @staticmethod
     def _write_goal(session, tid, goal, text, *, status_override=None):
@@ -473,7 +615,10 @@ class TaskWorkspace:
                "mode": mode, "state": "sending", "at": _now(), "message_digest": digest(text),
                "turn_id": expected if mode == "steer" else None}
         if mode == "queue":
-            row.update(queue_snapshot())
+            observed = queue_snapshot()
+            if not observed["observed_turn"]:
+                self.apply_pending_effort(tid)
+            row.update(observed)
         with self.lock:
             # Preserve the ability to withdraw outstanding messages across a restart.
             if len(self.actions) >= 200:
@@ -608,6 +753,14 @@ class TaskWorkspace:
             if (self.service.running() and tid in (self.service._job or {}).get("thread_ids", [])):
                 raise TaskError("job_running", "该会话正在投递，请稍后修改。")
             if action == "model":
+                if "cancel_pending_effort" in data:
+                    if "model" in data or "effort" in data:
+                        raise TaskError("invalid_effort", "撤销待应用设置时不能同时更改模型或思考程度。")
+                    return self.cancel_pending_effort(tid, data)
+                if "effort" in data:
+                    if "model" in data:
+                        raise TaskError("invalid_model", "请先切换模型，再选择思考程度。")
+                    return self.set_effort(tid, data["effort"], data.get("expected_model"))
                 return self.set_model(tid, data.get("model"))
             if action == "goal":
                 return self.edit_goal(tid, data)

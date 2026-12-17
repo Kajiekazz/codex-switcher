@@ -66,8 +66,30 @@ class ServicePortTests(unittest.TestCase):
         finally:
             server.server_close()
 
-    def test_unrelated_service_health_is_not_mistaken_for_switcher(self):
+    @unittest.skipUnless(os.name == "nt", "Windows exclusive listener")
+    def test_unbound_port_has_no_refused_connect_delay_and_remains_free(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            address = probe.getsockname()
         with mock.patch("urllib.request.build_opener") as factory:
+            self.assertIsNone(_existing_instance(*address))
+        factory.assert_not_called()
+        with socket.socket() as probe:
+            probe.bind(address)
+
+    @unittest.skipUnless(os.name == "nt", "Windows exclusive listener")
+    def test_occupied_loopback_port_still_gets_the_full_health_check(self):
+        with socket.socket() as peer, mock.patch("urllib.request.build_opener") as factory:
+            peer.bind(("127.0.0.1", 0))
+            peer.listen()
+            response = factory.return_value.open.return_value.__enter__.return_value
+            response.read.return_value = b'{"ok":true,"service":"codex-switcher"}'
+            self.assertTrue(_existing_instance(*peer.getsockname())["ok"])
+            self.assertEqual(factory.return_value.open.call_args.kwargs["timeout"], 1.0)
+
+    def test_unrelated_service_health_is_not_mistaken_for_switcher(self):
+        with mock.patch("codex_switcher.api._loopback_port_free", return_value=False), mock.patch(
+                "urllib.request.build_opener") as factory:
             response = factory.return_value.open.return_value.__enter__.return_value
             response.read.return_value = json.dumps({"ok": True, "version": "foreign"}).encode()
             self.assertIsNone(_existing_instance("127.0.0.1", 8787))

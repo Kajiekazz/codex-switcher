@@ -1191,12 +1191,12 @@ class GoalResumeService:
         The user's per-chat automatic-recovery setting authorizes this
         dispatch, just as it authorizes quota and capacity recovery.
         """
+        self.workspace.invalidate_models()
         outcome = self._resume_after_switch(
             switch_result, cancel_stale=getattr(switch_result, "deferred_restart", False) is not True,
         )
         self._last_auto = dict(outcome)
         self._last_auto["at"] = _now_iso()
-        self.workspace.invalidate_models()
         self._record_switch_decisions(switch_result, outcome)
         return outcome
 
@@ -2615,6 +2615,11 @@ class GoalResumeService:
             return result
         try:
             nudge = self.workspace.resume_text(thread_id, RESUME_MESSAGE)
+            if not dry_run:
+                self.workspace.apply_pending_effort(thread_id)
+                if superseded():
+                    result.update(skipped_by_user=True, error="state_changed_before_dispatch")
+                    return result
             if not dry_run and self.workspace.preference(thread_id).get("pending_goal"):
                 goal = self.workspace.apply_goal(session, thread_id, goal)
                 status = goal.get("status")

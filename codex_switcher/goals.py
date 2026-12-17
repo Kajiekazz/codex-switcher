@@ -169,29 +169,22 @@ def _normalise_path(value: str) -> str:
     return text.replace("/", "\\").rstrip("\\").lower()
 
 
-def _projects() -> dict[str, dict]:
-    """Project id -> {name, position, roots} from ``state_5.sqlite``."""
-    conn = _connect(config.state_db_path())
-    if conn is None:
+def _projects(conn: sqlite3.Connection) -> dict[str, dict]:
+    tables = {
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('projects', 'project_roots')"
+        )
+    }
+    if tables != {"projects", "project_roots"}:
         return {}
-    try:
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name IN ('projects', 'project_roots')"
-            )
-        }
-        if tables != {"projects", "project_roots"}:
-            return {}
-        rows = conn.execute(
-            "SELECT id, name, position FROM projects"
-        ).fetchall()
-        roots = conn.execute(
-            "SELECT project_id, path FROM project_roots ORDER BY position"
-        ).fetchall()
-    finally:
-        conn.close()
+    rows = conn.execute(
+        "SELECT id, name, position FROM projects"
+    ).fetchall()
+    roots = conn.execute(
+        "SELECT project_id, path FROM project_roots ORDER BY position"
+    ).fetchall()
     result = {}
     for row in rows:
         result[row["id"]] = {
@@ -207,19 +200,13 @@ def _projects() -> dict[str, dict]:
     return result
 
 
-def _pinned_section_ids() -> set[str]:
-    conn = _connect(config.state_db_path())
-    if conn is None:
+def _pinned_section_ids(conn: sqlite3.Connection) -> set[str]:
+    exists = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_sections'"
+    ).fetchone()
+    if not exists:
         return set()
-    try:
-        exists = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='thread_sections'"
-        ).fetchone()
-        if not exists:
-            return set()
-        rows = conn.execute("SELECT id, name FROM thread_sections").fetchall()
-    finally:
-        conn.close()
+    rows = conn.execute("SELECT id, name FROM thread_sections").fetchall()
     return {
         row["id"]
         for row in rows
@@ -405,11 +392,11 @@ def list_sessions(
             f"SELECT {selected} FROM threads {where} "
             f"ORDER BY updated_ms DESC",
         ).fetchall()
+        projects = _projects(conn)
+        pinned_sections = _pinned_section_ids(conn)
     finally:
         conn.close()
 
-    projects = _projects()
-    pinned_sections = _pinned_section_ids()
     goals_by_thread = {goal["thread_id"]: goal for goal in (list_goals() if goal_rows is None else goal_rows)}
     held_threads = held_thread_ids()
     now = int(datetime.now(timezone.utc).timestamp())

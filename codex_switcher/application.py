@@ -119,6 +119,7 @@ def request_exit() -> bool:
 
 
 def main(argv=None):
+    entered = time.monotonic()
     parser = argparse.ArgumentParser()
     parser.add_argument("--background", action="store_true")
     parser.add_argument("--startup", action="store_true", help=argparse.SUPPRESS)
@@ -184,8 +185,10 @@ def main(argv=None):
         # address before probing the configured preference.
         info = instance_info()
         address = urlsplit(info["url"]) if info else None
-        existing = _existing_instance(address.hostname, address.port) if address else None
-        existing_url = info["url"] if existing else dashboard_url()
+        preferred = dashboard_url()
+        recorded = info["url"].rstrip("/") if address else None
+        existing = _existing_instance(address.hostname, address.port) if address and recorded != preferred else None
+        existing_url = recorded if existing else preferred
         if not existing:
             existing = _existing_instance(config.host(), config.port())
         if existing:
@@ -218,6 +221,7 @@ def main(argv=None):
         service.start()
         try:
             _wait_for_service(runtime, path)
+            print(f"[service] ready pid={os.getpid()} elapsed_ms={round((time.monotonic() - entered) * 1000)}")
             if not args.background:
                 webbrowser.open(runtime.url)
             if args.no_tray:

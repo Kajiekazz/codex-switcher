@@ -206,6 +206,15 @@ class SessionBrowserTests(unittest.TestCase):
             else:
                 os.environ[key] = value
 
+    def test_session_metadata_uses_the_open_thread_connection(self):
+        from unittest import mock
+        from codex_switcher import goals
+        with mock.patch.object(goals, "_connect", wraps=goals._connect) as connect:
+            session = list_sessions(goal_rows=[])
+        connect.assert_called_once_with(config.state_db_path())
+        self.assertTrue(session["projects"])
+        self.assertEqual(session["pinned"][0]["thread_id"], "thread-pinned")
+
     def test_pinned_projects_and_recent(self):
         sessions = list_sessions()
         pinned_ids = [item["thread_id"] for item in sessions["pinned"]]

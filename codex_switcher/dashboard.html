@@ -1146,7 +1146,8 @@
   .td-compose-foot { display:flex; gap:8px; align-items:center; }
   .td-compose-foot select { min-width:0; height:32px; font-size:12px; background:var(--surface-strong); color:var(--fg); border:1px solid var(--border); border-radius:9px; padding:4px 6px; }
   #tdModelHint { font-size:11px; margin:0 auto 0 2px; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
-  #tdModel { max-width:40%; }
+  #tdModel { max-width:32%; }
+  #tdEffort { max-width:148px; flex-shrink:0; }
   #tdMode, #tdSend { flex:none; }
   #tdSend { min-width:64px; }
   #tdGrid.split .td-side .resume-queue-row { display:flex; flex-direction:column; align-items:stretch; padding:12px; }
@@ -1160,9 +1161,9 @@
     #tdGrid.split { gap:10px; }
     .td-select { padding:10px; }
     .td-bar { gap:5px; }
-    .td-compose-foot { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:5px; }
+    .td-compose-foot { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,auto) auto auto; gap:5px; }
     #tdModelHint { grid-column:1/-1; max-width:100%; }
-    #tdModel { max-width:100%; width:100%; }
+    #tdModel, #tdEffort { max-width:100%; width:100%; }
     .task-board .resume-filter { padding-inline:9px; }
     .task-tools { margin-bottom:8px; }
     .td-heading { gap:7px; }
@@ -1196,6 +1197,14 @@
     #tdQueueHint { display:none; }
     #tdSearch { font-size:16px; }
     #tdControls .btn { min-height:32px; }
+  }
+  @media (max-width:540px) {
+    .td-compose-foot { grid-template-columns:minmax(0,1fr) auto auto; }
+    #tdModel { grid-column:1/3; grid-row:1; }
+    #tdEffort { grid-column:3; grid-row:1; max-width:126px; }
+    #tdModelHint { grid-column:1; grid-row:2; margin:0; max-width:100%; }
+    #tdMode { grid-column:2; grid-row:2; }
+    #tdSend { grid-column:3; grid-row:2; }
   }
   @media (max-width:380px), (max-height:660px) {
     #tdPane { padding:9px; }
@@ -1504,6 +1513,7 @@
               <div class="td-compose-foot">
                 <span class="hint" id="tdModelHint"></span>
                 <select id="tdModel" aria-label="下一轮模型"><option value="">跟随 Codex</option></select>
+                <select id="tdEffort" aria-label="下一轮思考程度" disabled><option value="">思考 · 跟随</option></select>
                 <select id="tdMode" aria-label="发送方式"><option value="steer">插入本轮</option><option value="queue">下一轮</option></select>
                 <button id="tdSend" type="button" class="btn primary small" title="Ctrl + Enter 发送">发送</button>
               </div>
@@ -4457,10 +4467,10 @@
     return !quota.ok || !!currentIdentity();
   }
 
-  async function refreshAutoSwitch() {
+  async function refreshAutoSwitch(snapshot) {
     return refreshView("autoSwitch", async valid => {
       try {
-        const data = await api("/api/auto-switch/status");
+        const data = snapshot ? {auto_switch:snapshot} : await api("/api/auto-switch/status");
         if (!valid()) return;
         renderAutoSwitch(data.auto_switch);
         moduleNotice("#autoNotice", "");
@@ -5868,10 +5878,12 @@
       if ($("#goalPicker").open) $("#goalPickerMsg").textContent = $("#goalFix").textContent;
     }
     if (hasGoalWork() && !goalPollTimer && !document.hidden) {
+      const dispatching = goalState.running || goalState.queueWatch?.pending || goalState.executionWatch?.active ||
+        Array.from(resumeRequests.values()).some(row => row.state === "accepted");
       goalPollTimer = setTimeout(async () => {
         goalPollTimer = null;
         if (!document.hidden) await refreshGoals({ force: false });
-      }, 2000);
+      }, dispatching ? 2000 : 5000);
     }
     return loaded;
   }
@@ -6272,7 +6284,9 @@
       (account.profiles || []).some(profile => loginActive(profile.login)));
     const profileInterval = accountsChanging ? 5000 : 30000;
     return Promise.allSettled([
-      refreshStatus(), refreshQuota(), refreshAutoSwitch(), refreshPoolQuotas(),
+      refreshStatus().then(snapshot => {
+        if (!document.hidden) return refreshAutoSwitch(snapshot);
+      }), refreshQuota(), refreshPoolQuotas(),
       due("accounts", profileInterval, refreshAccounts), due("snapshots", profileInterval, refreshSnapshots),
       refreshTrend(), (!$("#sms").hidden || (smsState.activations || []).length) &&
         due("sms", (smsState.activations || []).length ? 5000 : 60000, refreshSms),
@@ -6300,6 +6314,7 @@
         if (first || previousIdentity !== currentIdentity()) {
           lastCurrentQuota = null;
           trendFetchedAt = 0;
+          if (!first && typeof deskLoadModels === "function") deskLoadModels();
           // A read started before an external account switch may still be in flight.
           ["/api/quota?background=1", "/api/quota?background=1&force=1", "/api/quota/history?hours=6"].forEach(path => pendingReads.delete(path));
           viewReads.delete("quota");
@@ -6318,6 +6333,7 @@
             refreshSnapshots();
           }
         }
+        return status.auto_switch;
       } catch (err) {
         if (!valid()) return;
         if (received) {
@@ -7099,7 +7115,7 @@
   const desk = {
     id:null, item:null, data:null, tab:"progress", request:0, timer:null, waiting:false,
     drafts:new Map(), draft:null, pending:new Map(), previews:new Map(), mobile:false, detail:false,
-    models:[], modelRead:null, modelLoaded:0, queueExpanded:new Set(), expandedItems:new Set(),
+    models:[], modelRead:null, modelLoaded:0, modelAccount:null, queueExpanded:new Set(), expandedItems:new Set(),
     batch:false, selected:new Set(), candidates:[], filterKey:null, clock:null,
     get busy() { return this.pending.has(this.id) || taskPending.has(this.id); }
   };
@@ -7187,31 +7203,77 @@
     });
     for (const a of attempts) add((a.source_label || "续跑")+stamp(a.requested_at), [goalResultLabel(a),a.error].filter(Boolean).join(" · "));
   }
+  function effortLabel(id) {
+    const labels = {none:"关闭", minimal:"最低", low:"低", medium:"中", high:"高",
+      xhigh:"超高", max:"Max", ultra:"Ultra", persistent:"持久"};
+    return Object.hasOwn(labels,id) ? labels[id] : id;
+  }
   function deskModels() {
-    const select = $("#tdModel"), selected = desk.data?.model || "";
+    const select = $("#tdModel"), effort = $("#tdEffort"), data = desk.data || {};
+    const selected = data.model || "", modelId = data.current_model || selected;
+    const model = desk.models.find(m=>m.id===modelId);
     select.textContent = "";
     select.add(new Option("跟随 Codex",""));
-    for (const model of desk.models) select.add(new Option(model.label,model.id));
+    for (const m of desk.models) select.add(new Option(m.label,m.id));
     if (selected && !desk.models.some(m=>m.id===selected)) select.add(new Option(selected,selected));
     select.value = selected;
-    $("#tdModelHint").textContent = "当前 " + (desk.data?.current_model || "跟随 Codex");
     select.title = "下一轮起使用 " + (selected || "Codex 默认模型") + "，仅影响此会话";
+    const levels = model?.efforts || [];
+    const pending = data.pending_effort, choice = pending || data.effort || "";
+    effort.textContent = "";
+    effort.add(new Option(levels.length || choice ? "思考 · 跟随" : "思考 · 暂不可选",""));
+    if (pending) effort.add(new Option("撤销待应用设置","@cancel"));
+    for (const level of levels) {
+      const label = effortLabel(level);
+      const option = new Option((level === pending ? "待应用 · " : "思考 · ") + label,level);
+      option.title = (level === model.default_effort ? "模型默认 · " : "") + level;
+      effort.add(option);
+    }
+    if (choice && !levels.includes(choice)) {
+      const item = new Option((pending ? "待应用 · " : "思考 · ") + effortLabel(choice),choice);
+      item.disabled = true;
+      effort.add(item);
+    }
+    effort.value = choice;
+    effort.title = levels.length ? "思考程度仅影响此会话，从下一轮生效。选跟随可恢复原设置。" :
+      "当前模型没有返回可选思考程度，点刷新重新读取。";
+    const current = "当前 " + (data.current_model || "跟随 Codex") +
+      (data.current_effort ? " · " + effortLabel(data.current_effort) : "");
+    const hint = $("#tdModelHint");
+    hint.textContent = pending ? "待应用 " + effortLabel(pending) + " · " + current : current;
+    hint.title = pending ? "桌面端暂未确认，下次 Switcher 续跑或空闲发送前再试。" : current;
   }
   async function deskLoadModels(force=false) {
-    if (desk.modelRead || !desk.id || activePage !== "resumeQueue" || document.hidden) return;
-    if (!force && desk.modelLoaded > Date.now()-90000) return;
-    desk.modelLoaded=Date.now();
+    if (desk.modelRead || !desk.id || activePage !== "resumeQueue" || document.hidden ||
+        (desk.mobile && !desk.detail)) return;
+    // model/list starts a Codex child. Account changes and manual refresh
+    // invalidate immediately, ordinary four-second chat polls share a catalog.
+    const account = currentIdentity();
+    const changed = desk.modelAccount !== null && desk.modelAccount !== account;
+    if (!force && !changed && Date.now() < desk.modelLoaded) return;
+    if (changed) {
+      desk.models = [];
+      if (desk.data) deskModels();
+      force = true;
+    }
+    desk.modelAccount = account;
+    desk.modelLoaded=Date.now()+90000;
     const read = deskApi("models"+(force ? "?force=1" : ""));
     desk.modelRead = read;
     deskButtons();
     try {
       const result=await read;
+      if (account !== currentIdentity()) return;
       desk.models=result.models || [];
-      desk.modelLoaded=Date.now();
+      desk.modelLoaded=Date.now()+15*60*1000;
       if (!desk.busy && desk.data) deskModels();
     } catch (_) {
       $("#tdModelHint").textContent="模型列表暂时不可用，点刷新重试。";
-    } finally { desk.modelRead=null; deskButtons(); }
+    } finally {
+      desk.modelRead=null;
+      deskButtons();
+      if (account !== currentIdentity()) deskLoadModels(true);
+    }
   }
   function deskQueueCount(item) {
     if (!item) return 0;
@@ -7257,6 +7319,7 @@
       !["queue","steer"].includes($("#tdMode").value);
     $("#tdMode").disabled = !ready;
     $("#tdModel").disabled = !ready || !!desk.modelRead;
+    $("#tdEffort").disabled = !ready || !!desk.modelRead || $("#tdEffort").options.length < 2;
     $("#tdSaveGoal").disabled = !ready || !$("#tdObjective").value.trim();
     $("#tdDiscard").disabled = $("#tdSaveNudge").disabled = !ready;
     for (const name of ["#tdObjective","#tdNudge","#tdText"]) $(name).disabled = !ready;
@@ -7631,7 +7694,8 @@
     $("#tdDiscard").hidden=!data.pending_goal;
     $("#tdGoalHint").textContent=data.pending_goal ? "已保存，等待下次 Switcher 续跑时应用。" :
       active ? "本轮不变，下次由 Switcher 续跑时应用修改。" : "新目标以暂停状态创建，保存不会开始执行。";
-    if (first || old?.model!==data.model || old?.current_model!==data.current_model) deskModels();
+    if (first || ["model","current_model","effort","current_effort","pending_effort","pending_effort_model"]
+      .some(key => old?.[key] !== data[key])) deskModels();
     deskHistory();
     deskButtons();
     deskFeed(data);
@@ -7659,7 +7723,7 @@
       if (seq!==desk.request || id!==desk.id || data.thread_id!==id) return;
       deskRender(data);
       if (desk.readError) { deskFeedback(""); desk.readError=false; }
-      if (force || Date.now() - desk.modelLoaded > 90000) deskLoadModels(force);
+      deskLoadModels(force);
     } catch (err) {
       if (seq!==desk.request) return;
       desk.readError=true;
@@ -7694,14 +7758,29 @@
         draft.requestId = null;
         if (id === desk.id) $("#tdText").value = "";
       }
+      if (action === "model" && id === desk.id && desk.data) {
+        if (Object.hasOwn(body,"model")) {
+          desk.data.model = result.model ?? (body.model || null);
+          if (body.model) desk.data.current_model = body.model;
+          if (result.effort_reset) desk.data.effort = null;
+        } else if (Object.hasOwn(body,"effort") && !result.pending_effort) {
+          desk.data.effort = result.effort ?? (body.effort || null);
+        }
+        desk.data.pending_effort = result.pending_effort || null;
+        desk.data.pending_effort_model = result.pending_effort ? body.expected_model : null;
+      }
       if (action === "goal") draft.objective = null;
       if (action === "nudge") draft.nudge = null;
       report(result.failed ? "已撤回 " + result.removed + " 条，另有 " + result.failed + " 条未能撤回，请核对队列。" :
         result.duplicate ? "该消息已提交过，没有重复发送。" :
+        result.pending_effort ? "思考程度待应用，下次 Switcher 续跑或空闲发送前再试。" :
+        result.effort_reset ? "已更换模型，原思考程度不受支持，已使用新模型默认值。" :
         result.state === "deferred" ? "已保存，等待下次 Switcher 续跑时应用。" : feedback, !!result.failed);
     } catch(err) {
       report(err.message,true);
-      if (action === "model" && id === desk.id) deskModels();
+      if (action === "model" && ["model_changed","invalid_effort","invalid_model"].includes(err.data?.error)) {
+        desk.modelLoaded = 0;
+      }
       if (action === "message" && err.data?.error === "turn_changed") {
         draft.requestId = null;
         draft.mode = "review";
@@ -7710,6 +7789,7 @@
     } finally {
       desk.pending.delete(id);
       if (desk.id === id) {
+        if (action === "model") deskModels();
         deskButtons();
         if (desk.data) deskRenderQueue(desk.data);
         deskHeader(desk.item);
@@ -8082,7 +8162,7 @@
       desk.drafts.set(id,desk.draft);
       $("#tdText").value = desk.draft.text;
       $("#tdObjective").value = $("#tdNudge").value = "";
-      $("#tdModel").value = "";
+      $("#tdModel").value = $("#tdEffort").value = "";
       for (const key of ["tdReceipts","tdReceiptHistoryList","tdQueueList","tdModelHint","tdGoalHint","tdControls"]) {
         $("#"+key).textContent = "";
       }
@@ -8275,6 +8355,16 @@
     $("#tdModel").addEventListener("change",event=>{
       const model=event.target.value;
       deskWrite("model",{model},model ? "下一轮起沿用 "+model : "已改回跟随 Codex");
+    });
+    $("#tdEffort").addEventListener("change",event=>{
+      const effort = event.target.value;
+      if (effort === "@cancel") {
+        deskWrite("model",{cancel_pending_effort:desk.data.pending_effort,
+          expected_model:desk.data.pending_effort_model},"已撤销待应用的思考程度");
+        return;
+      }
+      const expected_model = desk.data?.current_model || desk.data?.model;
+      deskWrite("model",{effort,expected_model},effort ? "下一轮起使用「"+effortLabel(effort)+"」思考程度" : "思考程度已改回跟随 Codex");
     });
     function chooseMode(mode) {
       if (!desk.draft || !desk.data) return;

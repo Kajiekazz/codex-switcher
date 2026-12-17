@@ -9,6 +9,7 @@ from __future__ import annotations
 import ctypes
 import os
 import re
+from pathlib import Path
 
 
 CODEX_PACKAGE_FAMILIES = (
@@ -40,6 +41,10 @@ def _load_api():
             ctypes.POINTER(_UINT32), ctypes.c_void_p,
         ]
         api.GetPackagesByPackageFamily.restype = ctypes.c_int32
+        api.GetPackagePathByFullName.argtypes = [
+            ctypes.c_wchar_p, ctypes.POINTER(_UINT32), ctypes.c_wchar_p,
+        ]
+        api.GetPackagePathByFullName.restype = ctypes.c_int32
         api.OpenPackageInfoByFullName.argtypes = [
             ctypes.c_wchar_p, _UINT32, ctypes.POINTER(ctypes.c_void_p),
         ]
@@ -162,15 +167,7 @@ def _version(full_name, family):
     return version
 
 
-def codex_aumid(*, families=CODEX_PACKAGE_FAMILIES, api=None):
-    """Return the registered main Codex app ID, or None when not installed.
-
-    Native query failures raise OSError so the caller can use its existing
-    fallback. The optional API argument enables isolated tests without touching
-    package registration. Only a returned ``!App`` ID is accepted; helper apps
-    and framework packages never count as an installed desktop app.
-    """
-    api = _load_api() if api is None else api
+def _main_packages(api, families):
     for family in families:
         if not re.fullmatch(r"OpenAI\.Codex_[a-z0-9]{13}", family):
             raise ValueError("Invalid Codex package family")
@@ -182,5 +179,35 @@ def codex_aumid(*, families=CODEX_PACKAGE_FAMILIES, api=None):
         for _, full_name in sorted(candidates, reverse=True):
             expected = family + "!App"
             if expected in _application_ids(api, full_name):
-                return expected
+                yield expected, full_name
+
+
+def desktop_cli(*, api=None):
+    """Locate the registered desktop's own CLI even if WindowsApps cannot be listed."""
+    api = _load_api() if api is None else api
+    for _, full_name in _main_packages(api, CODEX_PACKAGE_FAMILIES):
+        chars = _UINT32()
+        result = api.GetPackagePathByFullName(full_name, ctypes.byref(chars), None)
+        if result != _INSUFFICIENT_BUFFER or not 1 < chars.value <= 32768:
+            continue
+        buffer = ctypes.create_unicode_buffer(chars.value)
+        result = api.GetPackagePathByFullName(full_name, ctypes.byref(chars), buffer)
+        if result != _SUCCESS or not buffer.value:
+            continue
+        root = Path(buffer.value)
+        exe = root / "app" / "resources" / "codex.exe"
+        if root.is_absolute() and exe.is_file():
+            return str(exe)
     return None
+
+
+def codex_aumid(*, families=CODEX_PACKAGE_FAMILIES, api=None):
+    """Return the registered main Codex app ID, or None when not installed.
+
+    Native query failures raise OSError so the caller can use its existing
+    fallback. The optional API argument enables isolated tests without touching
+    package registration. Only a returned ``!App`` ID is accepted; helper apps
+    and framework packages never count as an installed desktop app.
+    """
+    api = _load_api() if api is None else api
+    return next((app_id for app_id, _ in _main_packages(api, families)), None)

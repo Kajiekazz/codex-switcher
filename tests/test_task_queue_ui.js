@@ -39,7 +39,7 @@ class NodeEl {
       remove: (...cls) => cls.forEach(c => this.classList.toggle(c, false)),
     };
   }
-  set textContent(value) { this._text = value == null ? '' : String(value); this.children = []; }
+  set textContent(value) { this._text = value == null ? '' : String(value); this.children = []; this.options = []; }
   get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
   appendChild(child) { this.children.push(typeof child === 'string' ? new NodeEl('text', child) : child); return child; }
   append(...kids) { kids.forEach(k => this.appendChild(k)); }
@@ -84,6 +84,7 @@ function makeHarness(detailResponder) {
   const elements = new Map();
   const calls = [];
   const confirms = [];
+  let identity = 'profile-a';
   const events = {};
   const $ = sel => {
     if (!elements.has(sel)) {
@@ -107,6 +108,8 @@ function makeHarness(detailResponder) {
     Date,
     Math,
     activePage: 'resumeQueue',
+    currentIdentity: () => identity,
+    setIdentity(value) { identity = value; },
     Option: function (label, value) { const o = new NodeEl('option', label); o.value = value ?? label; return o; },
     crypto: { randomUUID: () => 'req-uuid-1234567890' },
     $,
@@ -146,6 +149,7 @@ function makeHarness(detailResponder) {
       deskTab, deskLoad, deskWrite, taskGroup, taskPresentation, taskPending,
       deskQuotaTime, setQuota(value) { globalThis.lastCurrentQuota=value; },
       setHidden(value) { document.hidden = value; },
+      setIdentity, deskLoadModels,
       muteRefresh() { refreshGoals = async () => true; },
       setGoalState(v) { goalState = v; syncAutoResume(); },
     };`,
@@ -416,4 +420,71 @@ test('only the selected chat polls and a response from before hiding cannot over
   assert.equal(h.api.desk.data.thread_id,'second');
   assert.deepEqual(h.calls.filter(c=>c.url.includes('/detail')).map(c=>c.url),
     ['/api/tasks/detail?thread_id=first','/api/tasks/detail?thread_id=second']);
+});
+
+test('model-specific effort submits independent changes and preserves a draft',async()=>{
+  let level = 'medium', pending = null;
+  const h=makeHarness((url,body)=>{
+    if (url.startsWith('/api/tasks/models')) return {models:[
+      {id:'alpha',label:'Alpha',efforts:['medium','persistent','future-2'],default_effort:'medium'},
+      {id:'beta',label:'Beta',efforts:['low']}]};
+    if (url==='/api/tasks/model') {
+      if (body.cancel_pending_effort) { pending=null; return {ok:true,state:'cancelled'}; }
+      pending=body.effort;
+      return {ok:true,state:'deferred',pending_effort:pending};
+    }
+    const id=url.split('=').at(-1);
+    return {...detail(id),current_model:id==='one'?'alpha':'beta',current_effort:level,
+      pending_effort:pending,pending_effort_model:pending?'alpha':null};
+  });
+  const rows=['one','two'].map(thread_id=>({thread_id,state:'paused',actions:['resume']}));
+  testBoard(h,rows);
+  h.api.deskSelect(rows[0]);
+  await flush();
+  const effort=h.$('#tdEffort');
+  assert.equal(effort.disabled,false);
+  assert.deepEqual(effort.options.map(o=>o.value),['','medium','persistent','future-2']);
+  assert.match(h.$('#tdModelHint').textContent,/alpha · 中/);
+  h.$('#tdText').value='草稿';
+  h.$('#tdText').listeners.input({target:h.$('#tdText')});
+  effort.listeners.change({target:{value:'persistent'}});
+  await flush();
+  const writes=()=>h.calls.filter(r=>r.body);
+  assert.deepEqual(writes()[0].body,{confirm:true,thread_id:'one',effort:'persistent',expected_model:'alpha'});
+  assert.match(h.$('#tdModelHint').textContent,/待应用 持久/);
+  assert.equal(effort.value,'persistent');
+  assert.ok(effort.options.some(o=>o.value==='@cancel'));
+  effort.listeners.change({target:{value:'@cancel'}});
+  await flush();
+  assert.deepEqual(writes()[1].body,{confirm:true,thread_id:'one',cancel_pending_effort:'persistent',expected_model:'alpha'});
+  assert.equal(effort.value,'');
+  assert.equal(h.$('#tdText').value,'草稿');
+  h.api.deskSelect(rows[1]);
+  await flush();
+  assert.deepEqual(effort.options.map(o=>o.value),['','low']);
+  assert.equal(h.calls.filter(c=>c.url.startsWith('/api/tasks/models')).length,1);
+  assert.equal(writes().length,2);
+});
+
+test('a late catalog from the previous account cannot replace current efforts',async()=>{
+  let finish;
+  const h=makeHarness(url=>{
+    if (url==='/api/tasks/models') return new Promise(resolve=>{finish=resolve;});
+    if (url.includes('/api/tasks/models?force=1')) return {models:[{id:'alpha',label:'Updated',efforts:['high']}]};
+    return {...detail('one'),current_model:'alpha'};
+  });
+  const row={thread_id:'one',state:'paused',actions:['resume']};
+  testBoard(h,[row]);
+  h.api.deskSelect(row);
+  await flush();
+  assert.equal(h.$('#tdEffort').disabled,true);
+  h.api.setIdentity('profile-b');
+  finish({models:[{id:'alpha',label:'Old',efforts:['low']}]});
+  await flush();
+  assert.deepEqual(h.$('#tdEffort').options.map(o=>o.value),['','high']);
+  await h.api.deskLoadModels();
+  assert.equal(h.calls.filter(c=>c.url.startsWith('/api/tasks/models')).length,2);
+  h.api.setHidden(true);
+  await h.api.deskLoadModels(true);
+  assert.equal(h.calls.filter(c=>c.url.startsWith('/api/tasks/models')).length,2);
 });

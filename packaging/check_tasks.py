@@ -120,6 +120,12 @@ def run(output):
                 return route.fulfill(json=dict(ok=True, thread_id=tid, before=None,
                     messages=[dict(id=str(i), role='user', text='更早记录 ' + str(i)) for i in range(32)]))
             return route.fulfill(json=details[tid])
+        if req.method == 'POST' and path == '/api/tasks/model':
+            body = req.post_data_json
+            assert req.headers['x-switcher-task'] == 'dashboard'
+            assert body == dict(thread_id=a, confirm=True, effort="persistent", expected_model="示例模型")
+            details[a].update(current_effort="persistent", effort="persistent")
+            return route.fulfill(json=dict(ok=True, effort="persistent"))
         if req.method == 'GET' and path in api:
             return route.fulfill(json=api[path])
         if req.method == 'POST' and path in ('/api/goals/resume', '/api/tasks/message', '/api/tasks/withdraw',
@@ -156,7 +162,7 @@ def run(output):
         bounds = page.evaluate("""() => {
             const el = s=>document.querySelector(s);
             const box = s=>el(s).getBoundingClientRect();
-            const overflow = ['#app','#resumeQueue','#tdPane','#tdHeader','#tdProgress','.td-compose','#tdControls']
+            const overflow = ['#app','#resumeQueue','#tdPane','#tdHeader','#tdProgress','.td-compose','.td-compose-foot','#tdControls']
                 .filter(s=>el(s).scrollWidth > el(s).clientWidth + 1);
             return {overflow, chat:box('#tdFeed').height, bottom:box('#tdSend').bottom,
                 dock:box('.dock').top, width:innerWidth};
@@ -185,11 +191,18 @@ def run(output):
             page.keyboard.press('Escape')
             expect(loc('#tdMode')).to_have_value('steer')
             loc('#tdText').fill('保留这条草稿')
+            expect(loc('#tdEffort')).to_be_enabled()
+            expect(loc('#tdModelHint')).to_contain_text('示例模型 · 高')
+            loc('#tdEffort').select_option("persistent")
+            expect(loc('#tdModelHint')).to_contain_text('示例模型 · 持久')
+            expect(loc('#tdText')).to_have_value('保留这条草稿')
+            expect(loc('#tdMode')).to_have_value('steer')
             loc('#tdMode').select_option('queue')
             loc('[data-tab=goal]').click()
             loc('#tdObjective').fill('目标草稿')
             assert set(reads) == {a}, reads
             loc('#resumeQueueList .td-select').last.click()
+            expect(loc('#tdEffort')).to_have_value('')
             expect(loc('#tdHeader')).to_contain_text('已暂停')
             expect(loc('#tdHeader')).to_contain_text('暂停期间不执行')
             expect(loc('#tdControls > button')).to_have_text('继续')

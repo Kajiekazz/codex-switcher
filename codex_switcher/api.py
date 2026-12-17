@@ -419,17 +419,42 @@ def make_handler(
         def _task(self, path, query=None):
             def send(status, data):
                 _send_json(self, status, data, cors=False)
+
+            def reject(status, error):
+                send(status, {"ok": False, "error": error})
+                # A Windows TCP close with unread POST data can turn a valid
+                # 403/415 into a reset when headers arrive before the body.
+                # Discard only small, bounded frames. Never parse or act on them.
+                if (not write or getattr(self, "remote_request", False) is True
+                        or self.headers.get("Transfer-Encoding") or self.headers.get("Expect")):
+                    return
+                self.close_connection = True
+                try:
+                    remaining = int(self.headers.get("Content-Length") or "0")
+                    deadline = time.monotonic() + .15
+                    while 0 < remaining <= 65536:
+                        budget = deadline - time.monotonic()
+                        if budget <= 0:
+                            break
+                        self.connection.settimeout(budget)
+                        chunk = self.rfile.read1(remaining)
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                except (OSError, ValueError):
+                    pass
+
             write = self.command == "POST"
             if ((getattr(self, "remote_request", False) is not True and not self._local_dashboard(require_origin=write))
                     or self.headers.get("X-Switcher-Task") != "dashboard"
                     or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
-                return send(403, {"ok": False, "error": "dashboard_required"})
+                return reject(403, "dashboard_required")
             action = path.removeprefix("/api/tasks/")
             try:
                 workspace = goal_resume.workspace
                 if write:
                     if self.headers.get_content_type() != "application/json":
-                        return send(415, {"ok": False, "error": "json_required"})
+                        return reject(415, "json_required")
                     return send(200, workspace.write(action, _read_json(self)))
                 if action == "detail":
                     tid = query.get("thread_id", [""])[0]
@@ -2315,11 +2340,28 @@ def create_server(
     return server
 
 
+def _loopback_port_free(host: str, port: int) -> bool:
+    """Avoid the Windows refused-connect delay only when an exclusive bind succeeds."""
+    if os.name != "nt" or host not in {"127.0.0.1", "::1"} or not port:
+        return False
+    try:
+        with socket.socket(socket.AF_INET6 if host == "::1" else socket.AF_INET) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            probe.bind((host, port))
+        return True
+    except OSError:
+        # Occupied, excluded or untestable. Keep the full health check and its
+        # timeout so a busy instance is never mistaken for an unused port.
+        return False
+
+
 def _existing_instance(host: str, port: int) -> dict | None:
     """Recognize Switcher specifically, without consulting network proxies."""
     import urllib.request
 
     probe_host = "127.0.0.1" if host in ("", "0.0.0.0", "::") else host
+    if _loopback_port_free(probe_host, port):
+        return None
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
             f"http://{'[' + probe_host + ']' if ':' in probe_host else probe_host}:{port}/api/health?quick=1", timeout=1.0
