@@ -259,7 +259,10 @@ class ReceiptTests(unittest.TestCase):
 
     def test_unchanged_receipts_do_not_rewrite_the_state_file(self):
         self.track()
-        with mock.patch("codex_switcher.resume_execution.os.replace", wraps=os.replace) as replace:
+        # Other services flush their own state from worker threads. Observe
+        # this module only instead of replacing os.replace process-wide.
+        with mock.patch("codex_switcher.resume_execution.os", wraps=os) as receipt_os:
+            replace = receipt_os.replace
             self.tracker.reconcile()
             self.tracker.reconcile()
             replace.assert_not_called()
