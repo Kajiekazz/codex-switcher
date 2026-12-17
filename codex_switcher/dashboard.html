@@ -1094,6 +1094,7 @@
   .td-select:hover, .td-select[aria-current=true] { background:var(--surface-strong); }
   .td-select[aria-current=true] { border-color:var(--border); }
   .td-select .task-state { font-size:11px; gap:5px; margin:0; }
+  #tdGrid .task-state.needs-input { color:var(--warning); }
   .td-badges { display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap; }
   #tdGrid .td-select .td-badges { justify-self:end; max-width:120px; justify-content:end; }
   .td-qbadge { display:inline-flex; align-items:center; padding:1px 7px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(245,158,11,.14); color:var(--warning); border:1px solid rgba(245,158,11,.28); font-variant-numeric:tabular-nums; white-space:nowrap; }
@@ -1201,6 +1202,13 @@
   .td-qa { background:var(--surface); padding:12px 14px; border:1px solid var(--border); border-radius:13px; font-size:13px; }
   .td-qa .td-question { display:block; font-weight:600; line-height:1.65; margin:0 0 7px; white-space:pre-wrap; }
   .td-qa .td-question:not(:first-child) { margin-top:12px; }
+  .td-qa .td-plan { border-top:1px solid var(--border); margin-top:9px; padding-top:9px; }
+  .td-plan summary { font-weight:600; line-height:1.65; cursor:pointer; overflow-wrap:anywhere; }
+  .td-plan-option { margin:7px 0 0 15px; padding-left:10px; border-left:2px solid var(--border); }
+  .td-plan-option span { display:block; line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .td-qa .td-plan-state { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; }
+  .td-qa .td-plan-state strong { color:var(--warning); }
+  .td-qa .td-plan-state a { text-decoration:none; }
   .td-qa .td-choice { display:flex; align-items:baseline; gap:9px; border:1px solid var(--border); padding:8px 10px; margin:5px 0; border-radius:9px; line-height:1.5; cursor:pointer; }
   .td-qa .td-choice:has(:checked) { border-color:var(--success); background:color-mix(in srgb,var(--success) 7%,transparent); }
   .td-qa .td-choice input { width:14px; height:14px; min-height:0; flex-shrink:0; margin:0; accent-color:var(--success); }
@@ -7426,6 +7434,7 @@
       label = "运行中";
       group = "running";
     }
+    if (live && current.waiting_for_input && group === "running") label = "待回答";
     return { label, group, queueCount };
   }
   function deskSyncMode(active) {
@@ -7649,6 +7658,30 @@
   function deskAnswerDraft(draft) {
     return Object.values(draft?.answers || {}).some(group=>Object.values(group).some(a=>a.choice || a.text));
   }
+  function deskPlanQuestions(box, msg, active, answered) {
+    const head = el("div",undefined,"td-plan-state");
+    head.appendChild(el(active ? "strong" : "span",
+      "计划提问 · "+(active ? msg.questions.length+" 题" : answered ? "已回答" : "历史提问"),
+      active ? "" : "td-qa-label"));
+    if (active && ["127.0.0.1","localhost","[::1]"].includes(location.hostname)) {
+      head.appendChild(queueChatLink(desk.id,"在 Codex 中回答"));
+    }
+    box.appendChild(head);
+    if (active) box.appendChild(el("div","请在电脑上的 Codex 原会话中作答，回答后这里会同步更新。","td-qa-label"));
+    for (const [index,q] of msg.questions.entries()) {
+      const part = el(q.options?.length ? "details" : "div",undefined,"td-plan");
+      part.appendChild(el(q.options?.length ? "summary" : "b",
+        (msg.questions.length > 1 ? (index+1)+". " : "")+q.title));
+      if (q.options?.length) part.open = active;
+      for (const [i,value] of (q.options || []).entries()) {
+        const option = el("div",undefined,"td-plan-option");
+        option.appendChild(el("span",value));
+        if (q.descriptions?.[i]) option.appendChild(el("span",q.descriptions[i],"td-qa-label"));
+        part.appendChild(option);
+      }
+      box.appendChild(part);
+    }
+  }
   function deskQuestionCards() {
     const draft = desk.draft, tid = desk.id, data = desk.data;
     if (!data || !draft) return;
@@ -7661,15 +7694,21 @@
       const live = block?.turn_id && current.turn_id === block.turn_id && !current.archived;
       const sent = block?.submitted;
       const fields = msg.questions.filter(q=>!answered.has(q.id));
-      const active = live && fields.length && !sent && goalState.enabled &&
-        ["running","ended"].includes(current.state) && fields.length === block.questions?.length &&
+      const desktop = msg.reply_via === "desktop" || block?.reply_via === "desktop";
+      const active = live && fields.length && !sent &&
+        (desktop ? current.state === "running" : goalState.enabled && ["running","ended"].includes(current.state)) &&
+        fields.length === block.questions?.length &&
         fields.every((q,i)=>q.id === block.questions[i].id);
       if (active) pending.push(box);
-      const sig = JSON.stringify([!!active,current.state,block?.submitted,fields.map(q=>q.id)]);
+      const sig = JSON.stringify([desktop,!!active,current.state,block?.submitted,fields.map(q=>q.id)]);
       if (box.signature === sig) { box.updateButton?.(); continue; }
       box.signature = sig;
       box.replaceChildren();
       box.updateButton = null;
+      if (desktop) {
+        deskPlanQuestions(box,msg,!!active,!fields.length);
+        continue;
+      }
       if (!active) {
         for (const q of msg.questions) box.appendChild(el("span",q.title,"td-question"));
         box.appendChild(el("span", !fields.length ? "已回答" :
@@ -7747,19 +7786,38 @@
       refresh();
     }
     const jump = $("#tdQuestions");
-    jump.hidden = !pending.length;
-    jump.textContent = pending.length > 1 ? "待回答 "+pending.length : "待回答";
+    // A new question can arrive while the user is reading a non-overlapping
+    // history page. Show the shortcut without discarding their reading position.
+    const unseen = draft.latest?.messages?.find(m=>{
+      const block = blocks.get(String(m.id));
+      return block && !block.submitted && block.turn_id === current.turn_id;
+    });
+    const first = pending[0]?.entry || unseen;
+    jump.hidden = !first;
+    const count = pending.length || (unseen ? 1 : 0);
+    jump.textContent = count > 1 ? "待回答 "+count : first?.reply_via === "desktop" ? "查看提问" : "待回答";
     jump.title = "定位到 Codex 的提问";
     jump.onclick = ()=>{
+      if (draft !== desk.draft || tid !== desk.id) return;
       deskTab("progress");
-      pending[0]?.scrollIntoView({block:"start",behavior:"instant"});
-      pending[0]?.querySelector("input,textarea")?.focus({preventScroll:true});
+      if (!pending.length && unseen && draft.latest) $("#tdLatest").click();
+      const box = pending[0] || Array.from($("#tdFeed").querySelectorAll(".td-qa"))
+        .find(node=>node.entry.id === unseen?.id);
+      box?.scrollIntoView({block:"start",behavior:"instant"});
+      box?.querySelector("input,textarea,a,summary")?.focus({preventScroll:true});
     };
     const line = $("#tdGrid .td-select[aria-current=true] .td-line");
-    if (pending.length && line) {
-      const title = "待回答 · "+deskSummary(pending[0].entry.questions[0].title);
-      desk.previews.set(tid,title);
-      line.textContent=title;
+    if (first && line) {
+      const title = deskSummary(first.questions[0].title);
+      if (first.reply_via === "desktop") {
+        // The board has its own live indicator. Do not keep a stale pending
+        // preview after the user answers in Codex while viewing another chat.
+        desk.previews.delete(tid);
+        line.textContent = title;
+      } else {
+        desk.previews.set(tid,"待回答 · "+title);
+        line.textContent = "待回答 · "+title;
+      }
     }
   }
   async function deskPhoto(source,large=false) {
@@ -8008,7 +8066,13 @@
       draft.follow = false;
       draft.top = Math.max(0, top + feed.scrollHeight - height);
       deskRestore();
-    } else if (first || follow) deskRestore();
+    } else if (first || follow) {
+      deskRestore();
+      if (follow && !$("#tdQuestions").hidden && desk.tab === "progress" &&
+          added.some(m=>m.reply_via === "desktop" && m.questions)) {
+        feed.querySelector(".td-qa:has(.td-plan-state strong)")?.scrollIntoView({block:"start",behavior:"instant"});
+      }
+    }
     if (!older && (gap || !follow && added.length)) {
       $("#tdLatest").hidden = false;
       $("#tdLatest").textContent = "↓ 有新消息";
@@ -8116,6 +8180,7 @@
     deskFeed(data);
     if (desk.item) deskHeader(desk.item);
     if (!first && (old.execution?.state !== current.state || old.execution?.turn_id !== current.turn_id ||
+        old.execution?.waiting_for_input !== current.waiting_for_input ||
         old.queue_total !== data.queue_total)) refreshGoals();
   }
   function stopDeskPoll() {
@@ -8514,7 +8579,7 @@
     link.title = "在 Codex 中打开 · "+link.textContent;
     title.appendChild(link);
     const badges = el("span",undefined,"td-badges");
-    badges.appendChild(el("span",label,"task-state "+group));
+    badges.appendChild(el("span",label,"task-state "+group+(label === "待回答" ? " needs-input" : "")));
     if (queueCount > 0) badges.appendChild(el("span","队列 "+queueCount,"td-qbadge"));
     top.append(title,badges);
     const caption = el("div",undefined,"td-bar td-caption");
@@ -8625,7 +8690,7 @@
     const [,reason] = taskPresentation(item);
     const { label, group, queueCount } = deskStatusBadges(item);
     const badges = el("span",undefined,"td-badges");
-    badges.appendChild(el("span",label,"task-state "+group));
+    badges.appendChild(el("span",label,"task-state "+group+(label === "待回答" ? " needs-input" : "")));
     if (queueCount > 0) badges.appendChild(el("span","队列 "+queueCount,"td-qbadge"));
     const summary = desk.previews.get(id) || deskSummary(preview || item.objective || reason || "查看对话");
     const mode = taskMode(item) === "continuous" ? "持续" : "单次";

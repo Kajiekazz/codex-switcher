@@ -829,6 +829,21 @@ class PauseTests(unittest.TestCase):
         self.assertFalse(service.workspace.detail("ordinary")["pending_questions"])
         self.assertFalse(self.queue)
 
+    def test_plan_question_cannot_be_submitted_as_a_steer_or_queued_message(self):
+        service, page, data = self.question_fixture()
+        page["messages"][0]["reply_via"] = "desktop"
+        block, = service.workspace.detail("ordinary")["pending_questions"]
+        self.assertEqual(block["reply_via"], "desktop")
+        with self.assertRaises(TaskError) as raised:
+            service.workspace.write("answer", dict(data, reply_via="chat"))
+        self.assertEqual(raised.exception.code, "desktop_answer_required")
+        self.states["ordinary"]["state"] = "ended"
+        self.assertFalse(service.workspace.detail("ordinary")["pending_questions"])
+        with self.assertRaises(TaskError):
+            service.workspace.write("answer", dict(data, turn_state="ended"))
+        service._desktop_control.steer.assert_not_called()
+        self.assertFalse(self.queue)
+
     def test_qa_ended_turn_queues_once_and_never_crosses_into_replacement(self):
         service, page, data = self.question_fixture()
         self.states["ordinary"]["state"] = "ended"

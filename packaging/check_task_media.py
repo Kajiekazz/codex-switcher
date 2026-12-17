@@ -42,7 +42,7 @@ def run(output):
         req = route.request
         parts = urlsplit(req.url)
         path, query = parts.path, parse_qs(parts.query)
-        if parts.hostname != "tasks.test":
+        if parts.netloc not in ("tasks.test", "127.0.0.1:38177"):
             errors.append(path)
             return route.abort()
         if req.method == "GET":
@@ -156,8 +156,53 @@ def run(output):
                 expect(loc("#tdAttachments img")).to_have_count(1)
                 loc(".td-remove-photo").click()
                 expect(loc("#tdAttachments")).to_be_hidden()
+            # Blocking plan prompts belong to the desktop's request connection.
+            # Exercise both origins without following a URI or opening Codex.
+            page.set_viewport_size(dict(width=1366,height=866))
+            loc("#resumeQueueList .td-select").last.click()
+            plan = dict(id="plan", turn_id=turn, reply_via="desktop", questions=[
+                dict(id="p1", title="在哪里观看？", options=["电脑","手机"],
+                     descriptions=["适合宽屏播放。","适合竖屏播放。"]),
+                dict(id="p2", title="保留哪种布局？", options=["单列","双列"]),
+                dict(id="p3", title="需要补充什么？", options=[])])
+            current.update(messages=[dict(**plan, role="assistant", text="在哪里观看？", at=ago(1))],
+                           pending_questions=[plan])
+            current["execution"]["waiting_for_input"] = True
+            fixtures["/api/goals"]["execution"][a]["waiting_for_input"] = True
+            loc("#tdRefresh").click()
+            expect(loc("#resumeQueueList .td-select").first).to_contain_text("待回答")
+            loc("#resumeQueueList .td-select").first.click()
+            expect(loc("#tdQuestions")).to_be_visible()
+            expect(loc(".td-plan")).to_have_count(3)
+            expect(loc(".td-qa")).to_contain_text("适合宽屏播放。")
+            expect(loc(".td-qa")).to_contain_text("Codex 原会话")
+            expect(loc(".td-qa button,.td-qa input,.td-qa textarea,.td-qa a")).to_have_count(0)
+            for width,height in [(1366,866), (390,844), (320,568)]:
+                page.set_viewport_size(dict(width=width,height=height))
+                if not loc("#tdPane").is_visible():
+                    loc("#resumeQueueList .td-select").first.click()
+                loc("#tdQuestions").click()
+                expect(loc(".td-plan-state")).to_be_in_viewport()
+                assert loc(".td-qa").evaluate("e=>e.scrollWidth<=e.clientWidth+2")
+                page.screenshot(path=output/f"plan-{width}.png", animations="disabled")
+            page.set_viewport_size(dict(width=1366,height=866))
+            page.goto("http://127.0.0.1:38177/#resumeQueue", wait_until="domcontentloaded")
+            expect(loc(".td-qa a")).to_have_attribute("href","codex://threads/"+a)
+            expect(loc(".td-qa a")).to_have_text("在 Codex 中回答")
+            current["execution"].pop("waiting_for_input",None)
+            fixtures["/api/goals"]["execution"][a].pop("waiting_for_input",None)
+            current["pending_questions"] = []
+            current["messages"].append(dict(id="verified", role="user", text="电脑", answers=[
+                dict(id=q["id"], title=q["title"], answer=v)
+                for q,v in zip(plan["questions"], ["电脑","单列","保留单位"])]))
+            loc("#tdRefresh").click()
+            expect(loc(".td-qa")).to_contain_text("已回答")
+            expect(loc(".td-qa-answer")).to_have_count(3)
+            expect(loc("#tdQuestions")).to_be_hidden()
+            expect(loc("#resumeQueueList .td-select").first).not_to_contain_text("待回答")
+            assert len(writes)==3
             assert not errors, errors
-            print("OK: offline Q&A, isolated drafts, previews, paste/drop, changed turn, no duplicates, 1366/390/320")
+            print("OK: async + desktop Q&A, history, local/remote, drafts, media, no duplicates, 1366/390/320")
         finally:
             browser.close()
 

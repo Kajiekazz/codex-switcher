@@ -11,7 +11,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config
+from . import config, plan_questions
 
 @dataclass(frozen=True)
 class _RolloutCache:
@@ -133,6 +133,7 @@ def reverse_lines(stream, size, *, limit=None, max_line=2 * 1024 * 1024):
 
 def _tail_state(stream, size: int, previous: dict | None = None) -> dict:
     state = {"state": "unknown"}
+    prompt = None
     usage_limited = capacity_limited = False
     for distance, line in reverse_lines(stream, size):
         # Look back for separate errors at most one normal tail window.
@@ -148,6 +149,11 @@ def _tail_state(stream, size: int, previous: dict | None = None) -> dict:
                 break
         if line is None:
             break
+        # Reuse the lifecycle scan. No transcript fetches or question text in
+        # the board snapshot; the newest blocking request/answer wins.
+        if prompt is None and state["state"] == "unknown" and (signal := plan_questions.parse(line)):
+            prompt = signal[:2]
+            continue
         if b'"event_msg"' not in line:
             continue
         if not any(marker in line for marker in (
@@ -179,6 +185,8 @@ def _tail_state(stream, size: int, previous: dict | None = None) -> dict:
                 state["trigger"] = start["trigger"]
                 state["turn_started_at"] = start["at"]
             break
+    if state["state"] == "running" and prompt == ("question", state.get("turn_id")):
+        state["waiting_for_input"] = True
     return {**state, "usage_limited": usage_limited, "capacity_limited": capacity_limited}
 
 
@@ -190,6 +198,13 @@ def _appended_state(stream, offset: int, size: int, previous: dict) -> dict | No
         return None
     state = dict(previous)
     for line in data.split(b"\n"):
+        if signal := plan_questions.parse(line):
+            if state.get("state") == "running" and state.get("turn_id") == signal[1]:
+                if signal[0] == "question":
+                    state["waiting_for_input"] = True
+                else:
+                    state.pop("waiting_for_input", None)
+            continue
         event = _event(line)
         if event is None:
             continue

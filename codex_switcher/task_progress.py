@@ -11,7 +11,7 @@ import threading
 from collections import OrderedDict
 from pathlib import Path
 
-from . import task_images
+from . import plan_questions, task_images
 from .execution import reverse_lines
 from .resume_execution import rollout_cursor
 
@@ -102,9 +102,15 @@ def pending_questions(page, current):
     for row in page.get("messages", []):
         if row.get("turn_id") != turn:
             continue
+        desktop = row.get("reply_via") == "desktop"
+        if desktop and current["state"] != "running":
+            continue
         fields = [q for q in row.get("questions", []) if q["id"] not in answered]
         if fields:
-            pending.append({"turn_id": turn, "id": row["id"], "questions": fields})
+            block = {"turn_id": turn, "id": row["id"], "questions": fields}
+            if desktop:
+                block["reply_via"] = "desktop"
+            pending.append(block)
     return pending
 
 
@@ -170,25 +176,37 @@ class StaleCursor(ValueError):
 
 
 def _read(path, size, *, after=0, older=()):
-    """Read at most one tail window. All offsets refer to complete JSONL rows."""
+    """Usually read one window. Allow sparse pages to cross a large compaction."""
     rows = []
-    end = max(0, size - _MAX_BYTES)
+    limit = min(size - after + 1, _MAX_BYTES) if after else min(size, 3 * _MAX_BYTES)
+    end = max(0, size - limit)
     next_end = None
     with path.open("rb") as stream:
-        for distance, line in reverse_lines(stream, size, limit=min(size - after + 1, _MAX_BYTES),
-                                            max_line=task_images.MAX_ROW):
-            if not line or b'"event_msg"' not in line[:256] or not any(
-                    key in line[:768] for key in (b'"item_completed"', b'"agent_message"', b'"user_message"', b'"image_generation_end"')):
-                continue
-            try:
-                record = json.loads(line)
-            except (ValueError, UnicodeError, RecursionError):
-                continue
-            row = _visible(record)
-            if row is None:
+        for distance, line in reverse_lines(stream, size, limit=limit, max_line=task_images.MAX_ROW):
+            if not line:
                 continue
             pos = size - distance
-            row.update(id=str(pos), _kind=record["payload"]["type"], _end=pos + len(line))
+            if distance > _MAX_BYTES and len(rows) >= _MAX_MESSAGES // 2 and "_verified" not in rows[-1]:
+                next_end = pos + len(line)
+                break
+            if b'"event_msg"' in line[:256]:
+                if not any(key in line[:768] for key in (
+                        b'"item_completed"', b'"agent_message"', b'"user_message"', b'"image_generation_end"')):
+                    continue
+                try:
+                    record = json.loads(line)
+                except (ValueError, UnicodeError, RecursionError):
+                    continue
+                row = _visible(record)
+                if row is None:
+                    continue
+                kind = record["payload"]["type"]
+            elif parsed := plan_questions.parse(line):
+                row = plan_questions.visible(parsed, display_text)
+                kind = parsed[0]
+            else:
+                continue
+            row.update(id=str(pos), _kind=kind, _end=pos + len(line))
             if row.get("_images"):
                 row["_fingerprint"] = hashlib.sha256(line).hexdigest()
             if _same_item(rows, row):
@@ -207,9 +225,8 @@ def _read(path, size, *, after=0, older=()):
             # The boundary may be inside a row. Include its end on the next
             # page, without re-reading visible rows above that boundary.
             stream.seek(end)
-            crossing = stream.readline(task_images.MAX_ROW + 1)
+            crossing = stream.readline(min(_MAX_BYTES, task_images.MAX_ROW) + 1)
             next_end = end + len(crossing) if crossing.endswith(b"\n") else end
-            next_end = min(next_end, size - 1)
     if after and next_end is None:
         for row in reversed(older):
             if _same_item(rows, row):
@@ -218,12 +235,17 @@ def _read(path, size, *, after=0, older=()):
                 next_end = row["_end"]
                 break
             rows.append(row)
-    return list(reversed(rows)), next_end, complete
+    # Keep an answer together with its request on the next page if the
+    # message limit would otherwise strand it at the start of this page.
+    if next_end and len(rows) > 1 and "_verified" in rows[-1]:
+        next_end = rows.pop()["_end"]
+    return list(plan_questions.pair(reversed(rows))), next_end, complete
 
 
 def _same_item(rows, row):
     # Some releases emit both old and new visible events for the same item.
-    return (rows and rows[-1]["role"] == row["role"] and rows[-1]["text"] == row["text"]
+    return (rows and not (row.get("reply_via") or rows[-1].get("reply_via"))
+            and rows[-1]["role"] == row["role"] and rows[-1]["text"] == row["text"]
             and rows[-1]["_kind"] != row["_kind"])
 
 

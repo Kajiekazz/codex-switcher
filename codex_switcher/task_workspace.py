@@ -618,6 +618,10 @@ class TaskWorkspace:
         block = locate()
         if not block:
             raise TaskError("question_changed", "问题已回答或已失效，请查看最新对话。")
+        if block.get("reply_via") == "desktop":
+            # A plan prompt expects a response to a server-initiated RPC on
+            # the owning connection. A steer or queued turn cannot resolve it.
+            raise TaskError("desktop_answer_required", "请在 Codex 原会话回答这组计划问题。")
         answers = data.get("answers")
         if not isinstance(answers, dict) or set(answers) != {q["id"] for q in block["questions"]}:
             raise TaskError("question_changed", "请核对每一项问题并填写回答。")
