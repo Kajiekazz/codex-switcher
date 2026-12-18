@@ -24,6 +24,7 @@ WAIT_FAILED = 0xFFFFFFFF
 ERROR_NO_MORE_FILES = 18
 ERROR_INSUFFICIENT_BUFFER = 122
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+PROCESS_NAME_NATIVE = 1
 SYNCHRONIZE = 0x100000
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _MAX_COMMAND_BYTES = 1024 * 1024
@@ -207,7 +208,11 @@ class _WindowsApi:
                 row["detail_errors"]["image"] = ctypes.get_last_error()
                 return row
             if ntpath.basename(image.value).casefold() != row["name"].casefold():
-                return None  # PID was reused for another executable after the snapshot.
+                native = ctypes.create_unicode_buffer(32768)
+                native_length = DWORD(len(native))
+                if (not self.kernel.QueryFullProcessImageNameW(handle, PROCESS_NAME_NATIVE, native, ctypes.byref(native_length))
+                        or ntpath.basename(native.value).casefold() != row["name"].casefold()):
+                    return None  # PID was reused for another executable after the snapshot.
             row["identity_confirmed"] = True
             memory = PROCESS_MEMORY_COUNTERS_EX(cb=ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX))
             if self.kernel.K32GetProcessMemoryInfo(handle, ctypes.byref(memory), ctypes.sizeof(memory)):

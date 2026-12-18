@@ -129,6 +129,41 @@ class NativeLifecycleTests(unittest.TestCase):
         self.assertTrue(b.launch('OpenAI.Codex_2p2nqsd0c76g0!App')['launched'])
         self.assertFalse(api._is_windows_monitor(r'C:\Elsewhere\WpcMon.exe'))
 
+    def test_renamed_running_child_image_uses_creation_time_native_name(self):
+        api = LifecycleApi.__new__(LifecycleApi)
+        api.kernel = mock.Mock()
+        api.kernel.OpenProcess.return_value = 120
+        api.kernel.WaitForSingleObject.return_value = 258
+        api.kernel.GetProcessTimes.return_value = True
+        def query_image(_handle, flags, buffer, _size):
+            buffer.value = (r'C:\Users\u\.local\bin\browse.exe.old-1797550302455'
+                            if flags == 0 else r'\Device\HarddiskVolume3\Users\u\.local\bin\browse.exe')
+            return True
+        api.kernel.QueryFullProcessImageNameW.side_effect = query_image
+
+        proc = api.open(row(12, 11, 'browse.exe'), 1800000000)
+        self.assertEqual(proc, OwnedProcess(12, 120, 'browse.exe', True))
+        api.kernel.CloseHandle.assert_not_called()
+
+    def test_true_pid_reuse_still_rejected_when_native_name_also_mismatches(self):
+        for native_result, native_path in ((True, r'\Device\HarddiskVolume3\Windows\System32\notepad.exe'), (False, '')):
+            with self.subTest(native_result=native_result):
+                api = LifecycleApi.__new__(LifecycleApi)
+                api.kernel = mock.Mock()
+                api.kernel.OpenProcess.return_value = 120
+                api.kernel.WaitForSingleObject.return_value = 258
+                def query_image(_handle, flags, buffer, _size, ok=native_result, path=native_path):
+                    if flags == 0:
+                        buffer.value = r'C:\Users\u\.local\bin\browse.exe.old-1' if not ok else r'C:\Windows\System32\notepad.exe'
+                        return True
+                    buffer.value = path
+                    return ok
+                api.kernel.QueryFullProcessImageNameW.side_effect = query_image
+
+                with self.assertRaisesRegex(OSError, 'Process identity changed during desktop close'):
+                    api.open(row(12, 11, 'browse.exe'), 1800000000)
+                api.kernel.CloseHandle.assert_called_once_with(120)
+
     def test_unknown_wait_does_not_mean_exit_or_permission_to_launch(self):
         b=self.backend([row(10)])
         self.api.states[10]=0xffffffff

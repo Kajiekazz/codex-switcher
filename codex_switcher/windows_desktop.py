@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import Future, TimeoutError
 
-from .windows_processes import BOOL, DWORD, FILETIME, HANDLE, _api
+from .windows_processes import BOOL, DWORD, FILETIME, HANDLE, PROCESS_NAME_NATIVE, _api
 
 
 class SHELLEXECUTEINFOW(c.Structure):
@@ -137,7 +137,11 @@ class LifecycleApi:
             if not self.kernel.QueryFullProcessImageNameW(handle, 0, image, c.byref(length)):
                 raise c.WinError(c.get_last_error())
             if ntpath.basename(image.value).casefold() != row["name"].casefold():
-                raise OSError("Process identity changed during desktop close")
+                native = c.create_unicode_buffer(32768)
+                native_length = DWORD(len(native))
+                if (not self.kernel.QueryFullProcessImageNameW(handle, PROCESS_NAME_NATIVE, native, c.byref(native_length))
+                        or ntpath.basename(native.value).casefold() != row["name"].casefold()):
+                    raise OSError("Process identity changed during desktop close")
             created, exited, kernel, user = FILETIME(), FILETIME(), FILETIME(), FILETIME()
             if not self.kernel.GetProcessTimes(handle, c.byref(created), c.byref(exited), c.byref(kernel), c.byref(user)):
                 raise c.WinError(c.get_last_error())

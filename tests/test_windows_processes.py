@@ -180,6 +180,26 @@ class NativeApiTests(unittest.TestCase):
         self.api.kernel.CloseHandle.assert_called_once_with(123)
         self.api.kernel.K32GetProcessMemoryInfo.assert_not_called()
 
+    def test_renamed_running_image_confirmed_via_creation_time_native_name(self):
+        def query_image(_handle, flags, buffer, _size):
+            buffer.value = (r"C:\runtime\codex.exe.old-1" if flags == 0
+                            else r"\Device\HarddiskVolume3\runtime\codex.exe")
+            return True
+        self.api.kernel.QueryFullProcessImageNameW.side_effect = query_image
+        row = self.api.inspect(_entry(name="codex.exe"))
+        self.assertTrue(row["identity_confirmed"])
+        self.api.kernel.CloseHandle.assert_called_once_with(123)
+
+    def test_reused_pid_rejected_when_native_name_query_fails(self):
+        def query_image(_handle, flags, buffer, _size):
+            if flags == 0:
+                buffer.value = r"C:\runtime\other.exe"
+                return True
+            return False
+        self.api.kernel.QueryFullProcessImageNameW.side_effect = query_image
+        self.assertIsNone(self.api.inspect(_entry(name="codex.exe")))
+        self.api.kernel.CloseHandle.assert_called_once_with(123)
+
     def test_image_denied_preserves_unknown_identity_and_closes_handle(self):
         self.api.kernel.QueryFullProcessImageNameW.side_effect = None
         self.api.kernel.QueryFullProcessImageNameW.return_value = False
