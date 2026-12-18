@@ -1031,7 +1031,7 @@ class DesktopClient:
             after = self.status()
             exited.update(after.get("exited_pids") or [])
             remaining = sorted(previous.intersection(after.get("all_pids", after.get("pids")) or []))
-            if not after.get("ok") or not remaining or not wait or self._clock() >= deadline:
+            if (after.get("ok") and not remaining) or not wait or self._clock() >= deadline:
                 break
             self._sleep(self.poll_seconds)
         if after.get("ok") and not remaining and not after.get("running"):
@@ -1364,7 +1364,7 @@ class DesktopClient:
         last = {"running": True, "pids": [], "aumid": None}
         while True:
             last = self.status()
-            if not last.get("ok") or not last.get("all_pids", last.get("pids")):
+            if last.get("ok") and not last.get("all_pids", last.get("pids")):
                 return last
             if self._clock() >= deadline:
                 return last

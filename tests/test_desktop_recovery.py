@@ -76,6 +76,36 @@ class DesktopFinalizationTests(unittest.TestCase):
         self.assertEqual(result["reason"], "restart_status_unknown")
         self.assertEqual((runner.restart_calls, runner.launch_calls), (0, 0))
 
+    def test_complete_restart_retries_transient_status_error_before_launching(self):
+        runner = _Runner([
+            {"running": False, "pids": []},
+            {"running": True, "pids": [222]},
+        ])
+        calls = 0
+        def transient_status(script):
+            nonlocal calls
+            if script == STATUS_SCRIPT:
+                calls += 1
+                if calls == 1:
+                    raise RuntimeError("Cannot confirm desktop process identity")
+            return runner(script)
+        result = _client(transient_status, timeout=2).complete_restart([111], wait=True)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["restart_confirmed"])
+        self.assertEqual(result["pids"], [222])
+        self.assertEqual(runner.launch_calls, 1)
+
+    def test_complete_restart_never_launches_when_status_stays_unknown_until_deadline(self):
+        runner = _Runner([])
+        def fail_status(script):
+            if script == STATUS_SCRIPT:
+                raise RuntimeError("status unavailable")
+            return runner(script)
+        result = _client(fail_status, timeout=1).complete_restart([111], wait=True)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "restart_status_unknown")
+        self.assertEqual(runner.launch_calls, 0)
+
 
 class GuardedRecoveryTests(unittest.TestCase):
     def setUp(self):
