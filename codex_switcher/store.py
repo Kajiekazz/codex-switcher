@@ -719,7 +719,8 @@ class AccountStore:
                 self._conn.execute("INSERT OR REPLACE INTO auth_profile_aliases(alias_id,profile_id) VALUES(?,?)", (old_id, profile_id))
                 self._conn.execute("DELETE FROM auth_profiles WHERE profile_id=?", (old_id,))
             self._conn.execute(
-                "UPDATE accounts SET status='ready',last_login_at=?,updated_at=? WHERE lower(email)=lower(?)",
+                "UPDATE accounts SET disabled=CASE WHEN status='deactivated' THEN 0 ELSE disabled END,"
+                "status='ready',last_login_at=?,updated_at=? WHERE lower(email)=lower(?)",
                 (now, now, email),
             )
         return profile_id
@@ -789,11 +790,15 @@ class AccountStore:
             "expires_at": row["auth_expires_at"],
             "expired": bool(row["auth_expires_at"] and row["auth_expires_at"] < now),
             "saved_at": row["saved_at"],
-            "status": "invalid" if row["identity_error"] else ("ready" if row["email_masked"] is not None else "snapshot_only"),
+            "status": (
+                "invalid" if row["identity_error"]
+                else "deactivated" if row["status"] == "deactivated"
+                else ("ready" if row["email_masked"] is not None else "snapshot_only")
+            ),
             "in_pool": row["email_masked"] is not None,
             "tags": row["tags"] or "", "note": row["note"] or "",
             "priority": int(row["priority"] if row["priority"] is not None else (row["account_priority"] or 0)),
-            "disabled": bool(row["identity_error"] or row["account_disabled"] or row["disabled"]),
+            "disabled": bool(row["identity_error"] or row["account_disabled"] or row["disabled"] or row["status"] == "deactivated"),
         }
 
     def update_auth_profile(self, profile_id: str, *, priority: int | None = None,
@@ -837,6 +842,28 @@ class AccountStore:
                     """,
                     (status, last_login_at, now, email),
                 )
+
+    def mark_deactivated(self, email: str) -> bool:
+        """Mark an account as deactivated/banned by OpenAI and disable auto-switch."""
+        now = _now()
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE accounts SET status = 'deactivated', disabled = 1, updated_at = ? "
+                "WHERE lower(email) = lower(?)",
+                (now, email),
+            )
+            return cur.rowcount > 0
+
+    def clear_deactivated(self, email: str) -> bool:
+        """Restore an account that was previously marked deactivated."""
+        now = _now()
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE accounts SET status = 'ready', disabled = 0, updated_at = ? "
+                "WHERE lower(email) = lower(?) AND status = 'deactivated'",
+                (now, email),
+            )
+            return cur.rowcount > 0
 
     # ------------------------------------------------------------ quota history
     def record_quota_sample(self, email: str, quota: dict, epoch: int | None = None) -> bool:

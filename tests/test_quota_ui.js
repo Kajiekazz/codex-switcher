@@ -693,3 +693,29 @@ test('retry countdown changes update quota text without rebuilding account contr
   assert.match(h.account().textContent, /25 秒后自动重试/);
   assert.doesNotMatch(h.account().textContent, /30 秒后自动重试/);
 });
+
+test('deactivated account shows banned state, filter, and disables switching and credits', () => {
+  const h = harness();
+  const profile = { email: 'banned@example.com', profile_id: 'profile_banned', plan: 'plus', status: 'deactivated', disabled: true };
+  h.assign({
+    poolQuotas: {
+      profile_banned: { ok: false, error: 'account_deactivated', status_code: 401, retry_after_seconds: 1800 },
+    },
+  });
+  h.ui.renderAccounts([{ email: profile.email, status: 'deactivated', disabled: true, has_auth_snapshot: true, profiles: [profile] }]);
+  const card = h.account();
+  assert.match(card.textContent, /已封禁/);
+  assert.match(card.textContent, /账号已被 OpenAI 封禁或停用/);
+  assert.doesNotMatch(card.textContent, /授权待更新|授权被拒绝|1800 秒后自动重试/);
+  assert.match(h.$('#poolFilters').textContent, /已封禁1/);
+  const buttons = descendants(card).filter(n => n.tagName === 'button');
+  const switchBtn = buttons.find(n => n.textContent === '切换');
+  const resetBtn = buttons.find(n => n.textContent === '用券');
+  assert.equal(switchBtn, undefined);
+  assert.equal(resetBtn.disabled, true);
+  assert.equal(withClass(card, 'row-actions')[0].textContent.includes('重新登录'), false);
+
+  h.ui.renderQuota({ ok: false, error: 'account_deactivated', message: '该账号已被 OpenAI 封禁或停用（account_deactivated）。' });
+  assert.match(h.$('#quotaBox').textContent, /账号已封禁\/停用/);
+  assert.equal(h.$('#quotaResetBtn').disabled, true);
+});

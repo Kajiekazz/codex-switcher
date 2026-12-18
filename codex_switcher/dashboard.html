@@ -322,8 +322,10 @@
   .profile-name { font-size: 13px; font-weight: 600; }
   .profile-info, .profile-note { grid-column: 2; color: var(--muted-fg); font-size: 11px; }
   .profile-note, #poolQuotaNotice.bad { color: var(--warning); }
+  .profile-note.bad { color: var(--danger); }
   .profile-note.pending { color: var(--muted-fg); }
   .profile-flag { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; white-space: nowrap; color: var(--good); }
+  .profile-flag.bad { color: var(--danger); }
   .profile-flag::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
   .pool-metric { --fill: var(--success); font-variant-numeric: tabular-nums; min-width: 0; }
   .metric-value { order: -1; }
@@ -728,6 +730,7 @@
   .health { padding: 10px 13px; border-radius: 14px; display: grid; gap: 5px; background: var(--hollow); font-size: 13px; }
   .health-head small { color: var(--muted-fg); white-space: nowrap; }
   .health-head .available { color: var(--good); }
+  .health-head .deactivated { color: var(--danger); }
   .health-head :is(.attention, .exhausted) { color: var(--warning); }
   .health-line { display: grid; grid-template-columns: 48px minmax(0, 1fr) 36px; align-items: center; gap: 6px; font-size: 13px; text-align: left; color: var(--muted-fg); }
   .health-line > :last-child { text-align: right; }
@@ -2329,6 +2332,7 @@
       inactive: "未使用",
       unknown: "待登录",
       invalid: "授权异常",
+      deactivated: "已封禁",
       snapshot_only: "仅保存授权"
     };
     const value = String(status || "unknown");
@@ -2339,6 +2343,7 @@
     switch (String(status || "").toLowerCase()) {
       case "active": return "ok";
       case "ready": return "info";
+      case "deactivated": return "bad";
       case "unknown": return "warn";
       default: return "";
     }
@@ -2380,7 +2385,8 @@
   function renderPool(status) {
     const accounts = status.accounts || {};
     const by = accounts.by_status || {};
-    setStat("#statAccounts", String(accounts.total || 0), "info", "使用中 " + (by.active || 0) + " · 已授权 " + (by.ready || 0));
+    const banned = by.deactivated ? " · 已封禁 " + by.deactivated : "";
+    setStat("#statAccounts", String(accounts.total || 0), "info", "使用中 " + (by.active || 0) + " · 已授权 " + (by.ready || 0) + banned);
   }
 
   function initials(account) {
@@ -2473,9 +2479,14 @@
     return !entry.ok && (!entry.pending || entry.error) ? entry : null;
   }
 
+  function poolQuotaDeactivated(entry) {
+    const failure = poolQuotaFailure(entry);
+    return !!failure && failure.error === "account_deactivated";
+  }
+
   function poolQuotaNeedsLogin(entry) {
     const failure = poolQuotaFailure(entry);
-    if (!failure) return false;
+    if (!failure || failure.error === "account_deactivated") return false;
     return failure.error === "auth_error" || failure.auth_error === true ||
       [401, 403].includes(Number(failure.status_code || failure.http_status));
   }
@@ -2485,7 +2496,9 @@
     if (!failure) return "";
     const status = Number(failure.status_code || failure.http_status);
     const detail = failure.message || failure.error || "未知原因";
-    let text = poolQuotaNeedsLogin(entry)
+    let text = poolQuotaDeactivated(entry)
+      ? "账号已被 OpenAI 封禁或停用（account_deactivated）"
+      : poolQuotaNeedsLogin(entry)
       ? "授权被拒绝" + (status ? "（HTTP " + status + "）" : "") + "，请重新登录或检查工作区权限"
       : ["request_failed", "network_error"].includes(failure.error)
       ? "网络请求失败：" + detail
@@ -2494,7 +2507,7 @@
       : detail;
     const retry = Number(entry.retry_after_seconds);
     if (entry.pending) text += "；正在重试";
-    else if (Number.isFinite(retry) && retry > 0) text += "；" + Math.ceil(retry) + " 秒后自动重试";
+    else if (!poolQuotaDeactivated(entry) && Number.isFinite(retry) && retry > 0) text += "；" + Math.ceil(retry) + " 秒后自动重试";
     return text;
   }
 
@@ -2522,11 +2535,13 @@
     const rows = poolQuotaRows(entries);
     const failed = rows.filter(poolQuotaFailure).length;
     const authFailed = rows.filter(poolQuotaNeedsLogin).length;
+    const deactivated = rows.filter(poolQuotaDeactivated).length;
     const messages = [];
     if (failed) {
       const retained = rows.filter(row => row.ok && poolQuotaFailure(row)).length;
       messages.push(failed + " 个工作区额度刷新失败" + (retained ? "，其中 " + retained + " 个显示上次数据" : ""));
     }
+    if (deactivated) messages.push(deactivated + " 个工作区已被封禁或停用（account_deactivated）");
     if (authFailed) messages.push(authFailed + " 个工作区授权待更新，请重新登录");
     showPoolRefresh(pending);
     if (pending && (failed || rows.some(row => !row.ok && row.pending))) {
@@ -2671,8 +2686,10 @@
     const expired = !!(profile?.expired || snapshot?.expired);
     const standaloneLogin = account.login && !account.login.profile_id;
     const login = profile?.login || (!multiple && (standaloneLogin || account.login?.profile_id === ref) && account.login);
+    const deactivated = account.status === "deactivated" || profile?.status === "deactivated" ||
+      poolQuotaDeactivated(entry) || (login?.state === "failed" && login?.error === "account_deactivated");
     const disabled = !!(account.disabled || profile?.disabled);
-    const needsLogin = !account.has_auth_snapshot || expired || !!profile?.identity_error || poolQuotaNeedsLogin(entry);
+    const needsLogin = !deactivated && (!account.has_auth_snapshot || expired || !!profile?.identity_error || poolQuotaNeedsLogin(entry));
     const status = quotaAvailability(entry);
     const windows = entry?.ok ? [entry.primary_window, entry.secondary_window].filter(Boolean) : [];
     const empty = windows.filter(win => quotaRemaining(win) === 0);
@@ -2682,15 +2699,15 @@
     // sample. Keep its filter and sort position until a new result arrives.
     const stale = !!((entry?.stale && !entry.pending) || entry?.refresh_error || due);
     const exhausted = status === "exhausted" || empty.length > 0;
-    const attention = needsLogin || poolQuotaFailure(entry) || login?.state === "failed";
-    const group = disabled ? "disabled" : attention ? "attention" : stale ? "pending" : exhausted ? "empty" :
+    const attention = deactivated || needsLogin || poolQuotaFailure(entry) || login?.state === "failed";
+    const group = deactivated ? "deactivated" : disabled ? "disabled" : attention ? "attention" : stale ? "pending" : exhausted ? "empty" :
       status === "available" ? "available" : "pending";
     // A workspace limited by two windows cannot recover until both reset.
     const recovery = group === "empty" && deadlines.length && deadlines.every(ms => ms && ms > Date.now()) ?
       Math.max(...deadlines) : Infinity;
     const switchable = !!(group === "available" && !current && snapshot && !snapshot.disabled &&
-      !snapshot.identity_error && !snapshot.is_current);
-    return { account, profile, target, ref, multiple, current, expired, entry, login, disabled, switchable,
+      snapshot.status !== "deactivated" && !snapshot.identity_error && !snapshot.is_current);
+    return { account, profile, target, ref, multiple, current, expired, entry, login, deactivated, disabled, switchable,
       needsLogin, group, recovery, stale, due, exhausted, plan: planLabel(entry?.plan || target.plan) };
   }
 
@@ -2745,7 +2762,7 @@
     views.forEach(view => { counts[view.group] = (counts[view.group] || 0) + 1; });
     $("#poolCount").textContent = groups.length + " 个账号" + (groups.length !== views.length ? " · " + views.length + " 个工作区" : "");
     const options = [["all", "全部"], ["available", "有额度"], ["empty", "已用尽"],
-      ["attention", "需处理"], ["disabled", "已停用"], ["pending", "待更新"]];
+      ["attention", "需处理"], ["deactivated", "已封禁"], ["disabled", "已停用"], ["pending", "待更新"]];
     // Drill-down from the overview must match its count. The normal 有额度
     // filter also includes the current workspace.
     if (poolView.filter === "switchable") {
@@ -2869,7 +2886,7 @@
   }
 
   function poolIdentity(view) {
-    const { account, profile, multiple, entry, current, needsLogin, disabled, expired, login, plan } = view;
+    const { account, profile, multiple, entry, current, needsLogin, deactivated, disabled, expired, login, plan } = view;
     const box = el("div", undefined, "pool-identity");
     const heading = el("div", undefined, "profile-heading");
     const email = account.email_masked || account.email || "";
@@ -2883,6 +2900,7 @@
     label.title = [name, email].join(" · ");
     heading.appendChild(label);
     if (current) heading.appendChild(el("span", multiple ? "当前工作区" : "当前账号", "profile-flag current"));
+    if (deactivated) heading.appendChild(el("span", "已封禁", "profile-flag bad"));
     box.appendChild(heading);
     const context = [plan !== "—" ? plan : "", multiple && name !== account.name ? account.name : "",
       name !== email ? email : "", profile && team && name !== workspaceLabel(profile) ? workspaceLabel(profile) : ""];
@@ -2890,15 +2908,22 @@
     sub.title = sub.textContent;
     box.appendChild(sub);
     const notes = [];
-    if (disabled) notes.push("已停用");
-    if (needsLogin && !login) notes.push(expired ? "授权已过期" : account.has_auth_snapshot ? "授权待更新" : "待登录");
-    if (login) notes.push(loginStateLabel(login));
-    if (Number.isFinite(view.recovery)) label.title += " · 已用尽，预计" + resetMoment(view.recovery, " 恢复");
-    else if (view.exhausted && !view.stale) notes.push("额度已用尽");
-    if (entry?.refresh_error || poolQuotaFailure(entry)) notes.push(entry?.ok ? "刷新失败，显示上次数据" : "额度获取失败");
-    else if (entry?.stale && !entry.pending && !view.due) notes.push("等待更新");
+    if (deactivated) {
+      notes.push("账号已被 OpenAI 封禁或停用");
+      const activeLogin = login && !["failed", "cancelled", "success"].includes(login.status || login.state);
+      if (activeLogin) notes.push(loginStateLabel(login));
+    } else {
+      if (disabled) notes.push("已停用");
+      if (needsLogin && !login) notes.push(expired ? "授权已过期" : account.has_auth_snapshot ? "授权待更新" : "待登录");
+      if (login) notes.push(loginStateLabel(login));
+      if (Number.isFinite(view.recovery)) label.title += " · 已用尽，预计" + resetMoment(view.recovery, " 恢复");
+      else if (view.exhausted && !view.stale) notes.push("额度已用尽");
+      if (entry?.refresh_error || poolQuotaFailure(entry)) notes.push(entry?.ok ? "刷新失败，显示上次数据" : "额度获取失败");
+      else if (entry?.stale && !entry.pending && !view.due) notes.push("等待更新");
+    }
     if (notes.length) {
-      const issue = el("div", notes.join(" · "), "profile-note" + (view.group === "pending" ? " pending" : ""));
+      const tone = deactivated ? " bad" : view.group === "pending" ? " pending" : "";
+      const issue = el("div", notes.join(" · "), "profile-note" + tone);
       issue.title = poolQuotaFailureText(entry) || issue.textContent;
       box.appendChild(issue);
     }
@@ -2906,7 +2931,7 @@
   }
 
   function poolWorkspace(view) {
-    const { account, profile, target, ref, multiple, current, login, needsLogin, entry } = view;
+    const { account, profile, target, ref, multiple, current, login, needsLogin, deactivated, entry } = view;
     const line = el("div", undefined, multiple ? "workspace-entry" : "pool-entry");
     line.dataset.profileRef = ref;
     line.dataset.group = view.group;
@@ -2921,25 +2946,27 @@
       (counts.applicable === null ? "当前适用数量未知" : "当前适用 " + counts.applicable + " 张") : "可点刷新额度重新查询";
     credit.appendChild(chip);
     const reset = poolButton("用券", () => useResetCredit(target));
-    reset.disabled = quantity === 0;
-    reset.title = reset.disabled ? "没有可用的重置券，可刷新额度重新查询" : "手动使用一张重置券，使用前需要确认";
+    reset.disabled = quantity === 0 || deactivated;
+    reset.title = deactivated ? "账号已被封禁或停用" : reset.disabled ? "没有可用的重置券，可刷新额度重新查询" : "手动使用一张重置券，使用前需要确认";
     credit.appendChild(reset);
     line.appendChild(credit);
     const actions = el("div", undefined, "row-actions");
+    const activeLogin = !!(login && !["failed", "cancelled", "success"].includes(login.status || login.state));
     const loginAction = () => openLoginModal(account.email, login ?
       { sessionId: login.session_id, purpose: login.purpose || "login" } : { profile, chooseIdentity: true });
     const loginButton = poolButton(login ? login.state === "waiting_for_input" ? "待操作" : "查看登录" : account.has_auth_snapshot ? "重新登录" : "登录",
       loginAction, needsLogin ? "primary" : "ghost");
     const targetBtn = poolButton("切换", () => chooseSwitchTarget(ref), "target");
-    targetBtn.disabled = !account.has_auth_snapshot || current || !!profile?.identity_error;
-    targetBtn.title = "确认切换至 " + (profile ? workspaceLabel(profile) : account.email_masked || account.email);
-    const needsRefresh = !needsLogin && !!poolQuotaFailure(entry);
-    if (login || needsLogin) actions.appendChild(loginButton);
+    targetBtn.disabled = !account.has_auth_snapshot || current || deactivated || !!profile?.identity_error;
+    targetBtn.title = deactivated ? "账号已被封禁或停用，无法切换" : "确认切换至 " + (profile ? workspaceLabel(profile) : account.email_masked || account.email);
+    const needsRefresh = !deactivated && !needsLogin && !!poolQuotaFailure(entry);
+    const loginInMain = (!deactivated && (login || needsLogin)) || (deactivated && activeLogin);
+    if (loginInMain) actions.appendChild(loginButton);
     else if (needsRefresh) {
       const retry = poolButton(entry.pending ? "刷新中" : "重试", () => retryPoolFailures([ref]), "target");
       retry.disabled = !!entry.pending;
       actions.appendChild(retry);
-    } else if (!current && view.group !== "empty" && !view.disabled) actions.appendChild(targetBtn);
+    } else if (!current && !deactivated && view.group !== "empty" && !view.disabled) actions.appendChild(targetBtn);
     const more = poolButton("", () => {
       if (poolExpanded.has(ref)) poolExpanded.delete(ref); else poolExpanded.add(ref);
       sync();
@@ -2955,7 +2982,7 @@
     detail.appendChild(el("div", info.filter(Boolean).join(" · "), "hint"));
     detail.appendChild(poolQuotaLine(ref));
     const tools = el("div", undefined, "row-actions");
-    if (!login && !needsLogin) tools.appendChild(loginButton);
+    if (!loginInMain) tools.appendChild(loginButton);
     if (multiple && account.login && !account.login.profile_id) {
       tools.appendChild(poolButton("查看账号登录", () => openLoginModal(account.email,
         { sessionId: account.login.session_id, purpose: account.login.purpose || "login" })));
@@ -3023,7 +3050,7 @@
     }
     const manual = poolView.order === "manual" && !poolView.query && poolView.filter === "all";
     visible.forEach(({ account, views }) => {
-      const row = el("div", undefined, "account-row" + (account.disabled ? " is-disabled" : ""));
+      const row = el("div", undefined, "account-row" + (account.disabled || account.status === "deactivated" ? " is-disabled" : ""));
       row.draggable = manual;
       row.title = manual ? "拖动账号调整优先顺序" : "";
       views.forEach(view => row.appendChild(poolWorkspace(view)));
@@ -3692,10 +3719,11 @@
     snapshots.forEach((snapshot) => {
       const parts = [snapshot.email_masked || snapshot.email, workspaceLabel(snapshot), planLabel(snapshot.plan)];
       if (snapshot.name) parts.unshift(snapshot.name);
-      if (snapshot.expired) parts.push("凭据过期");
+      if (snapshot.status === "deactivated") parts.push("已封禁");
+      else if (snapshot.expired) parts.push("凭据过期");
       if (snapshot.is_current) parts.push("当前");
       const option = new Option(parts.filter(Boolean).join(" · "), profileRef(snapshot));
-      option.disabled = !!(snapshot.is_current || snapshot.identity_error ||
+      option.disabled = !!(snapshot.is_current || snapshot.identity_error || snapshot.status === "deactivated" ||
         (snapshot.profile_id && typeof currentProfileId !== "undefined" && currentProfileId === snapshot.profile_id));
       if (snapshot.identity_error) option.textContent += " · 需重新授权";
       select.appendChild(option);
@@ -3709,7 +3737,7 @@
     renderSnapshots(snapshots);
 
     const stateBadge = $("#switchStateBadge");
-    const others = snapshots.filter(s => !s.is_current && !isCurrentProfile(s) && !s.expired && !s.disabled && !s.identity_error);
+    const others = snapshots.filter(s => !s.is_current && !isCurrentProfile(s) && !s.expired && !s.disabled && !s.identity_error && s.status !== "deactivated");
     stateBadge.className = "pill " + (others.length ? "ok" : "warn");
     stateBadge.textContent = others.length ? "另有 " + others.length + " 个已授权工作区" : "暂无其他有效授权";
     // Snapshot polling must not erase a pending action or the last result.
@@ -3928,6 +3956,7 @@
       browser_auth_failed: "浏览器授权未完成", manual_verification_timeout: "手动验证超时",
       interrupted: "登录中断", navigation_failed: "授权页打开失败",
       workspace_mismatch: "工作区不匹配", account_mismatch: "登录账号不匹配",
+      account_deactivated: "账号已被封禁/停用",
     };
     return Object.prototype.hasOwnProperty.call(labels, error) ? labels[error] : "";
   }
@@ -4033,9 +4062,14 @@
       msg.textContent = isTotp ? session.message || "TOTP 密钥已加密保存。" : "登录凭据已保存，账号现在可以切换。";
     } else if (session.status === "failed") {
       msg.className = "msg bad";
-      msg.textContent = (isTotp ? "自动设置未完成，可手动打开官方设置并填写密钥：" : "账号已保存，本次登录失败：") + (session.message || session.error || "未知原因") +
-        (session.error?.startsWith("device_") ? "\n未收到 Codex 的授权结果，账号资料和原有授权已保留。"
-          : phases[session.phase] ? "\n失败步骤：" + phases[session.phase] : "");
+      if (session.error === "account_deactivated") {
+        msg.textContent = (session.message || "该账号已被 OpenAI 封禁或停用（account_deactivated）。") +
+          "\n已在账号池标记为「已封禁」并停用自动切号，不会自动重试。";
+      } else {
+        msg.textContent = (isTotp ? "自动设置未完成，可手动打开官方设置并填写密钥：" : "账号已保存，本次登录失败：") + (session.message || session.error || "未知原因") +
+          (session.error?.startsWith("device_") ? "\n未收到 Codex 的授权结果，账号资料和原有授权已保留。"
+            : phases[session.phase] ? "\n失败步骤：" + phases[session.phase] : "");
+      }
       const detail = attempts.filter(attempt => attempt.detail && attempt.error === session.error).at(-1)
         || (!session.error ? attempts.filter(attempt => attempt.detail).at(-1) : null);
       if (detail) msg.textContent += "\n错误详情：" + detail.detail;
@@ -4415,15 +4449,17 @@
     }
     if (!quota || !quota.ok) {
       const pending = quota && quota.pending;
-      kv(box, "状态", pending ? "正在刷新额度…" : "不可用", { tone: pending ? "" : "bad" });
+      const deactivated = quota && quota.error === "account_deactivated";
+      if (resetBtn && deactivated) resetBtn.disabled = true;
+      kv(box, "状态", pending ? "正在刷新额度…" : deactivated ? "账号已封禁/停用" : "不可用", { tone: pending ? "" : "bad" });
       if (!pending) kv(box, "原因", (quota && quota.error) || "未知");
       if (quota && quota.message) kv(box, "详情", quota.message);
       setMeter("#quota5hBar", 0, "bad");
       setMeter("#quota7dBar", 0, "bad");
       $("#quota5hLabel").textContent = "—";
       $("#quota7dLabel").textContent = "—";
-      setStat("#statQuota5h", "—", pending ? "" : "bad", pending ? "正在刷新" : "额度不可用");
-      setStat("#statQuota7d", "—", pending ? "" : "bad", pending ? "正在刷新" : "额度不可用");
+      setStat("#statQuota5h", "—", pending ? "" : "bad", pending ? "正在刷新" : deactivated ? "账号已封禁/停用" : "额度不可用");
+      setStat("#statQuota7d", "—", pending ? "" : "bad", pending ? "正在刷新" : deactivated ? "账号已封禁/停用" : "额度不可用");
       return;
     }
 
@@ -9328,7 +9364,7 @@
   }
 
   function canRetryQuota(view) {
-    return !view.needsLogin && !view.entry?.pending && !!poolQuotaFailure(view.entry);
+    return !view.deactivated && !view.needsLogin && !view.entry?.pending && !!poolQuotaFailure(view.entry);
   }
 
   const retryingQuotas = new Set();
@@ -9441,7 +9477,7 @@
     paintOverview.shown = workspaces;
     grid.replaceChildren();
     if (!workspaces.length) grid.appendChild(el("div", "暂无工作区", "hint"));
-    const states = { available: "可用", disabled: "已停用", empty: "已用尽", attention: "需处理", pending: "待更新" };
+    const states = { available: "可用", deactivated: "已封禁", disabled: "已停用", empty: "已用尽", attention: "需处理", pending: "待更新" };
     for (const view of workspaces) {
       const button = el("button", undefined, "health");
       button.type = "button";

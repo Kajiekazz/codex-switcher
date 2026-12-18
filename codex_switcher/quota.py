@@ -37,6 +37,55 @@ DEFAULT_RESET_CREDITS_URL = (
     "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
 )
 USER_AGENT = "codex-switcher/0.4 quota-probe"
+DEACTIVATED_UPSTREAM_CODES = frozenset({
+    "account_deactivated",
+    "account_deleted",
+    "user_deactivated",
+})
+DEACTIVATED_UPSTREAM_PHRASES = (
+    "account_deactivated",
+    "account has been deleted or deactivated",
+    "account has been deactivated",
+    "account was deactivated",
+    "account is deactivated",
+    "you do not have an account because it has been deleted or deactivated",
+)
+
+
+def _is_deactivated_payload(payload) -> bool:
+    if not isinstance(payload, dict):
+        return False
+    candidates = [payload]
+    for key in ("detail", "error"):
+        nested = payload.get(key)
+        if isinstance(nested, dict):
+            candidates.append(nested)
+    for item in candidates:
+        for key in ("code", "error_code", "type"):
+            value = item.get(key)
+            if isinstance(value, str) and value.strip().lower() in DEACTIVATED_UPSTREAM_CODES:
+                return True
+        for key in ("message", "detail", "error"):
+            value = item.get(key)
+            if isinstance(value, str):
+                lowered = re.sub(r"\s+", " ", value.lower())
+                if any(phrase in lowered for phrase in DEACTIVATED_UPSTREAM_PHRASES):
+                    return True
+    return False
+
+
+def _is_deactivated_http_error(exc: urllib.error.HTTPError) -> bool:
+    try:
+        raw = exc.read(8192) or b""
+    except Exception:
+        return False
+    if not raw:
+        return False
+    try:
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
+    except Exception:
+        return False
+    return _is_deactivated_payload(payload)
 
 
 def _now_iso() -> str:
@@ -191,23 +240,35 @@ def fetch_quota(
             body = response.read()
     except urllib.error.HTTPError as exc:
         code = exc.code
-        if code in (401, 403):
+        try:
+            if code in (401, 403):
+                if _is_deactivated_http_error(exc):
+                    return _error(
+                        "account_deactivated",
+                        "该账号已被 OpenAI 封禁或停用（account_deactivated）。",
+                        status_code=code,
+                    )
+                return _error(
+                    "auth_error",
+                    "额度接口拒绝了当前 token（可能需要重新登录）。",
+                    status_code=code,
+                )
+            if code == 429:
+                return _error(
+                    "upstream_rate_limited",
+                    "额度接口暂时限流，请稍后重试。",
+                    status_code=code,
+                )
             return _error(
-                "auth_error",
-                "额度接口拒绝了当前 token（可能需要重新登录）。",
+                "http_error",
+                f"额度接口返回 HTTP {code}。",
                 status_code=code,
             )
-        if code == 429:
-            return _error(
-                "upstream_rate_limited",
-                "额度接口暂时限流，请稍后重试。",
-                status_code=code,
-            )
-        return _error(
-            "http_error",
-            f"额度接口返回 HTTP {code}。",
-            status_code=code,
-        )
+        finally:
+            try:
+                exc.close()
+            except Exception:
+                pass
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", None)
         if isinstance(reason, TimeoutError):
@@ -339,6 +400,12 @@ def fetch_reset_credits(
         return error
     assert payload is not None
     if status_code >= 400:
+        if status_code in (401, 403) and _is_deactivated_payload(payload):
+            return _error(
+                "account_deactivated",
+                "该账号已被 OpenAI 封禁或停用（account_deactivated）。",
+                status_code=status_code,
+            )
         return _error(
             "auth_error" if status_code in (401, 403) else "http_error",
             f"重置券接口返回 HTTP {status_code}。",
@@ -413,7 +480,9 @@ def consume_reset_credit(
     code = code if isinstance(code, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", code) else None
     if code != "reset" or not 200 <= status_code < 300:
         known = {"nothing_to_reset", "no_credit", "already_redeemed"}
-        if code in known:
+        if status_code in (401, 403) and _is_deactivated_payload(payload):
+            error_code = "account_deactivated"
+        elif code in known:
             error_code = code
         elif status_code >= 400:
             error_code = "auth_error" if status_code in (401, 403) else "http_error"
@@ -422,6 +491,7 @@ def consume_reset_credit(
         return _error(
             error_code,
             {
+                "account_deactivated": "该账号已被 OpenAI 封禁或停用（account_deactivated）。",
                 "nothing_to_reset": "当前用量还不需要重置。",
                 "no_credit": "账号没有可用的重置券。",
                 "already_redeemed": "这张重置券已经被用掉了。",
@@ -536,24 +606,52 @@ class QuotaService:
                     entry.update(failures=0, error_retry_at=0.0)
                 else:
                     failures = min(int(entry.get("failures", 0)) + 1, 5)
+                    if payload.get("error") == "account_deactivated":
+                        entry.pop("good", None)
+                        entry.pop("good_stored", None)
                     # Display polling must not hammer revoked credentials or
                     # a failing upstream every few seconds. Decision reads
                     # and an explicit refresh still bypass this display-only
                     # backoff, without ever falling back to a stale success.
-                    delay = 300.0 if payload.get("error") in {
-                        "auth_error", "no_chatgpt_token", "not_logged_in", "identity_conflict"
-                    } else min(300.0, 30.0 * 2 ** (failures - 1))
+                    delay = 1800.0 if payload.get("error") == "account_deactivated" else (
+                        300.0 if payload.get("error") in {
+                            "auth_error", "no_chatgpt_token", "not_logged_in", "identity_conflict"
+                        } else min(300.0, 30.0 * 2 ** (failures - 1))
+                    )
                     entry.update(failures=failures, error_retry_at=now + delay)
-        # Persist a throttled sample for the dashboard trend chart. Sampling is
-        # best-effort: a store error must never break a quota probe.
+        # Persist a throttled sample for the dashboard trend chart and record
+        # explicit account deactivation. Both are best-effort.
         try:
-            if accepted and payload.get("ok") and hasattr(self.store, "record_quota_sample"):
-                self.store.record_quota_sample(
-                    key or payload.get("email") or "", payload
-                )
+            if accepted and payload.get("ok"):
+                if hasattr(self.store, "record_quota_sample"):
+                    self.store.record_quota_sample(
+                        key or payload.get("email") or "", payload
+                    )
+                clear = getattr(self.store, "clear_deactivated", None)
+                email_addr = (payload.get("email") or entry.get("email") or "").strip()
+                if callable(clear) and email_addr:
+                    clear(email_addr)
+            elif accepted and payload.get("error") == "account_deactivated":
+                self._persist_deactivated(payload, entry)
         except Exception:  # noqa: BLE001 - analytics must stay optional
             pass
         return payload
+
+    def _persist_deactivated(self, payload: dict, entry: dict) -> None:
+        email_addr = (payload.get("email") or entry.get("email") or "").strip()
+        profile_id = payload.get("profile_id")
+        if not email_addr:
+            return
+        list_snaps = getattr(self.store, "list_auth_snapshots", None)
+        profiles = list_snaps(email=email_addr) if callable(list_snaps) else []
+        if len(profiles) > 1 and profile_id:
+            update_profile = getattr(self.store, "update_auth_profile", None)
+            if callable(update_profile):
+                update_profile(profile_id, disabled=True)
+            return
+        mark = getattr(self.store, "mark_deactivated", None)
+        if callable(mark):
+            mark(email_addr)
 
     def _finished(self, entry, future):
         with self._condition:

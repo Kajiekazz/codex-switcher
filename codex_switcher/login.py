@@ -100,6 +100,8 @@ def _email_verification_step(url, normalized_body):
 
 
 def _is_totp_step(url: str, body: str, normalized_body: str) -> bool:
+    if is_account_deactivated(body):
+        return False
     path = urlparse(url).path.rstrip("/").lower()
     if any(segment in path for segment in ("/mfa", "/two-factor", "/totp", "/authenticator")):
         return True
@@ -323,6 +325,28 @@ PHONE_SUSPENDED_MARKERS = (
     "phone_banned",
 )
 
+ACCOUNT_DEACTIVATED_MARKERS = (
+    "account_deactivated",
+    "account_deleted",
+    "user_deactivated",
+    "你没有账户，因为该账户已被删除或停用",
+    "你没有账号，因为该账号已被删除或停用",
+    "该账户已被删除或停用",
+    "该账号已被删除或停用",
+    "此账户已被删除或停用",
+    "此账号已被删除或停用",
+    "账户已被删除或停用",
+    "账号已被删除或停用",
+    "账户已被停用",
+    "账号已被停用",
+    "you do not have an account because it has been deleted or deactivated",
+    "account has been deleted or deactivated",
+    "account has been deactivated",
+    "your account was deactivated",
+    "your account has been deactivated",
+    "account is deactivated",
+)
+
 # OpenAI sometimes refuses to text a (virtual) number and silently falls back
 # to WhatsApp: the code can never arrive, so treat it as a hard reject.
 PHONE_SMS_UNAVAILABLE_MARKERS = (
@@ -350,8 +374,24 @@ HTTP_ERROR_PAGE_MARKERS = (
 
 
 def is_phone_suspended(text: str) -> bool:
-    lowered = (text or "").lower()
+    if not isinstance(text, str) or not text:
+        return False
+    lowered = text.lower()
     return any(marker in lowered for marker in PHONE_SUSPENDED_MARKERS)
+
+
+def is_account_deactivated(text: str) -> bool:
+    if not isinstance(text, str) or not text:
+        return False
+    lowered = text.lower()
+    if is_phone_suspended(lowered):
+        return False
+    collapsed = re.sub(r"\s+", " ", lowered)
+    compact = re.sub(r"\s+", "", lowered)
+    return any(
+        marker in collapsed or (" " not in marker and marker in compact)
+        for marker in ACCOUNT_DEACTIVATED_MARKERS
+    )
 
 
 def is_http_error_page(body: str) -> bool:
@@ -937,7 +977,10 @@ class PlaywrightDriver:
                 try:
                     self._ensure_target_account(page, email, password, totp, session, start_url=device_url)
                 except Exception as exc:
-                    if isinstance(exc, LoginError) and exc.code in {"cancelled", "browser_closed", "manual_verification_timeout", "browser_auth_failed"}:
+                    if isinstance(exc, LoginError) and exc.code in {
+                        "cancelled", "browser_closed", "manual_verification_timeout",
+                        "browser_auth_failed", "account_deactivated",
+                    }:
                         raise
                     reason = exc.message if isinstance(exc, LoginError) else "自动登录未完成，请在浏览器继续"
                     self._wait_manual_signin(page, email, session, session.handoff_message(exc, _redact_login_output(reason)))
@@ -951,7 +994,7 @@ class PlaywrightDriver:
                 self._settle_after_approval(page, session)
             except Exception as exc:
                 if isinstance(exc, LoginError) and (exc.code in DEVICE_ERRORS or exc.code in {
-                    "cancelled", "browser_closed", "manual_verification_timeout", "cli_failed",
+                    "cancelled", "browser_closed", "manual_verification_timeout", "cli_failed", "account_deactivated",
                 }):
                     raise
                 reason = session.handoff_message(exc, "自动设备授权未完成")
@@ -974,7 +1017,7 @@ class PlaywrightDriver:
             self._ensure_target_account(page, email, password, totp, session)
         except Exception as exc:
             if isinstance(exc, LoginError) and (exc.code in DEVICE_ERRORS or exc.code in {
-                "cancelled", "browser_closed", "manual_verification_timeout", "cli_failed",
+                "cancelled", "browser_closed", "manual_verification_timeout", "cli_failed", "account_deactivated",
             }):
                 raise
             reason = exc.message if isinstance(exc, LoginError) else "自动登录未完成，请在浏览器继续"
@@ -1003,6 +1046,8 @@ class PlaywrightDriver:
             self._manual_check(page, session, deadline)
             previous = session.browser_step
             step = session.observe_page(page)
+            if step == "other":
+                self._check_account_deactivated(page, session)
             if step != previous:
                 hints = {
                     "email": "请在浏览器确认登录邮箱。",
@@ -1071,6 +1116,9 @@ class PlaywrightDriver:
                                 session.offer_code(kind, length, fingerprint, "验证码未通过或已过期，请重新输入；也可前往验证窗口处理")
                             else:
                                 session.clear_challenge()
+                        except LoginError:
+                            code = ""
+                            raise
                         except Exception:
                             code = ""
                             session.clear_challenge()
@@ -1121,6 +1169,8 @@ class PlaywrightDriver:
                     and self._official_workspace_consent(page)):
                 session.input_finished()
                 return
+            if not self._official_workspace_consent(page):
+                self._check_account_deactivated(page, session)
             if session.login_method == "browser" and session.process is not None and session.process.poll() is not None:
                 raise _authorization_exit(session.process, session.output, None, browser=True)
             try:
@@ -1137,6 +1187,7 @@ class PlaywrightDriver:
         deadline = time.monotonic() + 14 * 60
         while True:
             self._manual_check(page, session, deadline)
+            self._check_account_deactivated(page, session)
             actual = self._get_chatgpt_email(page)
             if actual and actual.casefold() == email.casefold():
                 if not candidate:
@@ -1222,7 +1273,7 @@ class PlaywrightDriver:
                 page.wait_for_timeout(500)
             raise TotpSetupError("尚未确认绑定成功，请在浏览器检查并继续")
         except LoginError as exc:
-            if exc.code in {"cancelled", "browser_closed", "manual_verification_timeout"} or self._page is None:
+            if exc.code in {"cancelled", "browser_closed", "manual_verification_timeout", "account_deactivated"} or self._page is None:
                 raise
             return self._wait_manual_totp(self._page, email, session, store, exc.message, candidate)
         except Exception as exc:
@@ -1362,9 +1413,25 @@ class PlaywrightDriver:
 
     def _body_text(self, page) -> str:
         try:
-            return page.evaluate("document.body ? document.body.innerText : ''")
+            text = page.evaluate("document.body ? document.body.innerText : ''")
+            return text if isinstance(text, str) else ""
         except Exception:
             return ""
+
+    def _check_account_deactivated(
+        self, page, session: LoginSession | None = None, body: str | None = None
+    ) -> None:
+        url = getattr(page, "url", "")
+        if not _official_login_page(url):
+            return
+        text = self._body_text(page) if body is None else body
+        if is_account_deactivated(text):
+            if session is not None:
+                trace_login(session, f"account_deactivated url={url}")
+            raise LoginError(
+                "account_deactivated",
+                "该账号已被 OpenAI 封禁或停用（account_deactivated），无法继续登录。",
+            )
 
     def _has_text(self, page, text: str, timeout: int = 10_000) -> bool:
         try:
@@ -1481,6 +1548,7 @@ class PlaywrightDriver:
             if self._is_visible(password_input):
                 return "left"
             body = self._body_text(page)
+            self._check_account_deactivated(page, session, body=body)
             if "糟糕，出错了" in body:
                 return "left"
             body_norm = re.sub(r"\s+", "", body)
@@ -1516,6 +1584,7 @@ class PlaywrightDriver:
                 raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
             if session.manual_event.is_set() or not _official_login_page(page.url):
                 return False
+            self._check_account_deactivated(page, session)
             if self._is_visible(password_input):
                 return True
             before = time.monotonic()
@@ -1566,6 +1635,7 @@ class PlaywrightDriver:
             ):
                 return True
             body = self._body_text(page)
+            self._check_account_deactivated(page, session, body=body)
             body_norm = re.sub(r"\s+", "", body)
             if "糟糕，出错了" in body or "今天想聊点什么" in body or "新聊天" in body:
                 return True
@@ -1754,6 +1824,7 @@ class PlaywrightDriver:
             if (
                 is_http_error_page(body)
                 or is_phone_suspended(body)
+                or is_account_deactivated(body)
                 or is_sms_unavailable(body)
             ):
                 return False
@@ -1850,7 +1921,9 @@ class PlaywrightDriver:
                 raise _authorization_exit(
                     session.process, session.output, session.process.poll()
                 )
-            if is_phone_suspended(self._body_text(page)):
+            body_wait = self._body_text(page)
+            self._check_account_deactivated(page, session, body=body_wait)
+            if is_phone_suspended(body_wait):
                 raise _PhoneSuspendedDuringWait()
             if (
                 not state["resent"]
@@ -1919,6 +1992,11 @@ class PlaywrightDriver:
                 session.sms_number = None
                 raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
             body = self._body_text(page)
+            if is_account_deactivated(body):
+                sms_client.complete(activation)
+                session.sms_activation_id = None
+                session.sms_number = None
+                self._check_account_deactivated(page, session, body=body)
             if is_phone_suspended(body):
                 sms_client.complete(activation)
                 session.sms_activation_id = None
@@ -1947,6 +2025,11 @@ class PlaywrightDriver:
                 gone_settled_s += step
 
         body = self._body_text(page)
+        if is_account_deactivated(body):
+            sms_client.complete(activation)
+            session.sms_activation_id = None
+            session.sms_number = None
+            self._check_account_deactivated(page, session, body=body)
         if is_phone_suspended(body):
             sms_client.complete(activation)
             session.sms_activation_id = None
@@ -1993,6 +2076,7 @@ class PlaywrightDriver:
                 if self._page_closed(page):
                     raise LoginError("browser_closed", "验证窗口已关闭，可以重新打开任务继续")
                 body = self._body_text(page)
+                self._check_account_deactivated(page, session, body=body)
                 if self._phone_input_visible(page) and not is_phone_suspended(body):
                     return True
                 if is_http_error_page(body):
@@ -2231,6 +2315,11 @@ class PlaywrightDriver:
                         f"http_error={is_http_error_page(body_now)} "
                         f"whatsapp={self._code_page_via_whatsapp(page)}",
                     )
+                    if is_account_deactivated(body_now):
+                        sms_client.cancel(activation)
+                        session.sms_activation_id = None
+                        session.sms_number = None
+                        self._check_account_deactivated(page, session, body=body_now)
                     if is_phone_suspended(body_now):
                         last_error = "该号码已关联到被暂停使用的账户（phone_suspended）"
                         trace_login(session, f"phone_suspended before_code attempt={attempt}")
@@ -2325,6 +2414,8 @@ class PlaywrightDriver:
                 return False
             page.wait_for_timeout(1500)
             return True
+        if is_account_deactivated(body):
+            return False
         if "糟糕，出错了" not in body or is_phone_suspended(body):
             return False
         self._ensure_visible(page)
@@ -2501,6 +2592,7 @@ class PlaywrightDriver:
                 self._wait_manual_signin(page, email, session, "已切换为手动验证")
                 return
             self._ensure_visible(page)
+            self._check_account_deactivated(page, session)
 
             if self._retry_error_page(page):
                 page.wait_for_timeout(1200)
@@ -2881,6 +2973,7 @@ class PlaywrightDriver:
                 self._wait_manual_authorization(page, session, "请在浏览器中确认授权页面")
                 return
             self._ensure_visible(page)
+            self._check_account_deactivated(page, session)
 
             if self._retry_error_page(page):
                 error_retries += 1
@@ -3531,6 +3624,14 @@ class LoginManager:
             return PlaywrightDriver(self.profile_root / digest)
         return ManualDriver()
 
+    def _mark_account_deactivated(self, email: str) -> None:
+        mark = getattr(self.store, "mark_deactivated", None)
+        if callable(mark):
+            try:
+                mark(email)
+            except Exception:
+                pass
+
     def _run_totp_setup(self, session, secret):
         try:
             if session.cancel_event.is_set():
@@ -3549,6 +3650,8 @@ class LoginManager:
             session.status = "cancelled" if session.cancel_event.is_set() else "failed"
             session.error = "cancelled" if session.cancel_event.is_set() else getattr(exc, "code", "totp_setup_failed")
             session.message = "已停止本次设置；若已提交绑定码，请到官方设置确认结果。账号资料已保留。" if session.cancel_event.is_set() else getattr(exc, "message", "TOTP 设置未完成，可改用手动设置")
+            if session.error == "account_deactivated":
+                self._mark_account_deactivated(session.email)
         finally:
             session.needs_input = False
             session.clear_challenge()
@@ -3572,7 +3675,10 @@ class LoginManager:
                     )
                     break
                 except Exception as exc:
-                    if session.login_method == "browser" and not session.cancel_event.is_set() and getattr(exc, "code", "") not in {"cancelled", "browser_closed", "manual_verification_timeout", "browser_auth_failed", "cli_failed"}:
+                    if session.login_method == "browser" and not session.cancel_event.is_set() and getattr(exc, "code", "") not in {
+                        "cancelled", "browser_closed", "manual_verification_timeout",
+                        "browser_auth_failed", "cli_failed", "account_deactivated",
+                    }:
                         # Reuse this authorization request when automation is
                         # unavailable. No second callback server/device flow.
                         session.driver = "manual"
@@ -3663,6 +3769,8 @@ class LoginManager:
                 session.status = "failed"
                 session.error = exc.code
                 session.message = exc.message
+                if exc.code == "account_deactivated":
+                    self._mark_account_deactivated(session.email)
                 if exc.code in DEVICE_ERRORS:
                     trace_login(session, f"device_exit cause={exc.code}")
         except Exception as exc:

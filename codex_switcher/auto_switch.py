@@ -1133,7 +1133,7 @@ class AutoSwitchMonitor:
                 email = profile_ref(snapshot)
                 if not email or email.lower() == current_lower:
                     continue
-                if snapshot.get("disabled") or not snapshot.get("in_pool", True):
+                if snapshot.get("disabled") or snapshot.get("status") == "deactivated" or not snapshot.get("in_pool", True):
                     continue
                 if self._cooldowns.get(email.lower(), 0.0) > now:
                     continue
@@ -1170,6 +1170,7 @@ class AutoSwitchMonitor:
             if not quota.get("ok"):
                 if quota.get("error") in (
                     "auth_error",
+                    "account_deactivated",
                     "snapshot_not_found",
                     "no_chatgpt_token",
                 ):

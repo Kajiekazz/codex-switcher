@@ -15,6 +15,7 @@ DEVICE_ERRORS = {
     "device_approval_declined": "本次设备授权未获同意，请在官方页面核对账号和工作区。",
     "device_request_rejected": "授权服务拒绝了本次请求。请查看官方页面提示，避免连续提交。",
     "device_rate_limited": "授权请求过于频繁，请等待服务恢复后再操作。",
+    "account_deactivated": "该账号已被 OpenAI 封禁或停用（account_deactivated），无法继续登录。",
 }
 SMS_HANDOFFS = {
     "sms_timeout": "等待短信超时。请在原验证窗口核对提示，并确认短信订单状态。",
@@ -33,10 +34,12 @@ def device_failure(tail: str) -> str | None:
     """Classify terminal errors only, ignoring instructions printed at startup."""
     cleaned = _ANSI.sub("", tail[-4096:]).casefold()
     for line in reversed(cleaned.splitlines()):
-        if not re.search(r"\b(?:error|failed|failure|denied|expired_token|access_denied)\b", line):
+        if not re.search(r"\b(?:error|failed|failure|denied|expired_token|access_denied|account_deactivated|account_deleted|user_deactivated)\b", line):
             continue
         # Query values, addresses and identifiers are not diagnostics.
         line = re.sub(r"https?://\S+", "", line)
+        if any(hint in line for hint in ("account_deactivated", "account_deleted", "user_deactivated")):
+            return "account_deactivated"
         if re.search(r"\b(?:http(?: status)?|status(?: code)?|response|error)[: =]+429\b", line) or any(
             hint in line for hint in ("too many requests", "rate limit", "rate_limit")
         ):

@@ -381,3 +381,17 @@ test('invalid codes stay local; changing accounts clears input; closing does not
   h.ui.closeLoginModal();
   assert.equal(h.calls.some(c => c.url === '/api/login/cancel'), false);
 });
+
+test('account_deactivated login failure displays banned status and pool note', async () => {
+  const banned = {
+    ...session('banned', 'failed'),
+    phase: 'signing_in',
+    error: 'account_deactivated',
+    message: '该账号已被 OpenAI 封禁或停用（account_deactivated），无法继续登录。',
+  };
+  const h = harness([banned]);
+  h.ui.openLoginModal(banned.email, { session: banned }); await settle();
+  assert.match(h.$('#loginModalStatus').textContent, /账号已被封禁\/停用/);
+  assert.match(h.$('#loginModalMsg').textContent, /已封禁/);
+  assert.match(h.$('#loginModalMsg').textContent, /停用自动切号/);
+});
