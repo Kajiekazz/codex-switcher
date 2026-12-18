@@ -25,7 +25,7 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 | `/api/remote/stop` | POST | 断开连接、清除保存的链接并撤销所有设备授权 |
 | `/api/remote/approve` | POST | 允许 `device_id` 对应的待确认设备 |
 | `/api/remote/revoke` | POST | 拒绝待确认请求或撤销已授权设备，传 `device_id` |
-| `/api/remote/update-permission` | POST | 仅本机为永久配对设备设置更新权限，传 `device_id` 和布尔值 `allow` |
+| `/api/remote/update-permission` | POST | 仅本机为永久配对设备调整更新权限（默认允许），传 `device_id` 和布尔值 `allow` |
 
 永久连接返回 `minutes: 0`、`expires: null`。成功保存后返回 `persistent: true`，重启时自动尝试恢复。临时连接的 `expires` 是到期时间的 Unix 毫秒时间戳。首次开启和每台新设备的授权仍需本机确认。
 

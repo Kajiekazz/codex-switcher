@@ -77,25 +77,36 @@ class ShareStore:
                 except OSError:
                     pass
 
-    def update_permissions(self):
+    def update_denies(self):
         # Sidecar keeps the stable v1 link readable by old builds on rollback.
+        # Permanent devices allow signed updates by default unless explicitly revoked.
+        path = self.path.with_name("update-denies.dpapi")
         try:
-            with self.path.with_name("update-grants.dpapi").open("rb") as f:
-                raw = dpapi.unprotect(f.read(8192), entropy=b"CodexSwitcher/update-grants/v1")
+            with path.open("rb") as f:
+                blob = f.read(8193)
+        except FileNotFoundError:
+            return set()
+        except OSError:
+            return None
+        if not blob or len(blob) > 8192:
+            return None
+        try:
+            raw = dpapi.unprotect(blob, entropy=b"CodexSwitcher/update-denies/v1")
             ids = json.loads(raw)
-            if isinstance(ids, list) and len(ids) <= MAX_DEVICES:
-                return {value for value in ids if isinstance(value, str) and re.fullmatch("[0-9a-f]{24}", value)}
         except (ValueError, RuntimeError, OSError, RecursionError):
-            pass
-        return set()
+            return None
+        if (isinstance(ids, list) and len(ids) <= MAX_DEVICES
+                and all(isinstance(value, str) and re.fullmatch("[0-9a-f]{24}", value) for value in ids)):
+            return set(ids)
+        return None
 
-    def save_update_permissions(self, ids):
+    def save_update_denies(self, ids):
         from .update_install import atomic
         try:
-            path = self.path.with_name("update-grants.dpapi")
+            path = self.path.with_name("update-denies.dpapi")
             if ids:
                 atomic(path, dpapi.protect(json.dumps(sorted(ids)).encode(),
-                                           entropy=b"CodexSwitcher/update-grants/v1"))
+                                           entropy=b"CodexSwitcher/update-denies/v1"))
             else:
                 path.unlink(missing_ok=True)
         except (OSError, ValueError, RuntimeError) as exc:
@@ -104,6 +115,7 @@ class ShareStore:
     def clear(self):
         try:
             self.path.unlink(missing_ok=True)
-            self.save_update_permissions(set())
+            self.save_update_denies(set())
+            self.path.with_name("update-grants.dpapi").unlink(missing_ok=True)
         except OSError as exc:
             raise ShareStorageError() from exc

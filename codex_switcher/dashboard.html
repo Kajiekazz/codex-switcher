@@ -10600,7 +10600,7 @@
       set("Hint",failures ? "电脑端任务可能仍在进行，请勿重复提交。若服务端口变化，请从托盘重新打开。" :
         completed ? "可刷新页面加载新界面，当前会话草稿将暂存至本标签页。" :
         t?.manual ? "请在电脑上下载完整安装包。" :
-        !enabled ? "" : !can_install ? "仅可检查。请在电脑的远程访问中为永久配对设备开启更新权限。" :
+        !enabled ? "" : !can_install ? "仅可检查。临时设备无法安装，或此设备的更新权限已在电脑端关闭。" :
         t ? "更新仅重启 Switcher。Codex 会话将继续运行，管理页会短暂断线。" : "");
       show("Skip",local && ready);
       set("Skip",status.notify ? "跳过本次" : "恢复提醒");

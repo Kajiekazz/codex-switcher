@@ -92,10 +92,10 @@ class RemoteAccess:
                 if details:
                     data.update(run.ready)
                     if run.gate.permanent():
-                        grants = self._store.update_permissions()
+                        denied = self._store.update_denies()
                         for item in devices:
                             if item["state"] == "allowed":
-                                item["can_update"] = item["id"] in grants
+                                item["can_update"] = denied is not None and item["id"] not in denied
                     data["devices"] = devices
             return data
 
@@ -158,16 +158,21 @@ class RemoteAccess:
             known = {row["id"] for row in run.gate.list() if row["state"] == "allowed"}
             if device_id not in known:
                 raise ValueError("设备授权已失效。")
-            ids = self._store.update_permissions() & known
-            (ids.add if allow else ids.discard)(device_id)
-            self._store.save_update_permissions(ids)
+            denied = self._store.update_denies()
+            if denied is None:
+                raise ShareStorageError()
+            ids = denied & known
+            (ids.discard if allow else ids.add)(device_id)
+            self._store.save_update_denies(ids)
             return self.status(details=True)
 
     def authorized_updater(self, device_id):
         with self._lock:
             run = self._active
-            if (not run or not run.gate.permanent()
-                    or device_id not in self._store.update_permissions()):
+            if not run or not run.gate.permanent():
+                return ""
+            denied = self._store.update_denies()
+            if denied is None or device_id in denied:
                 return ""
             return next((row["name"] for row in run.gate.list() if row["state"] == "allowed"
                          and row["id"] == device_id), "")
@@ -178,9 +183,9 @@ class RemoteAccess:
             if not run or not run.gate.decide(device_id, allow):
                 raise ValueError("该请求已失效。")
             if not allow and run.gate.permanent():
-                ids = self._store.update_permissions()
-                if device_id in ids:
-                    self._store.save_update_permissions(ids - {device_id})
+                denied = self._store.update_denies()
+                if denied and device_id in denied:
+                    self._store.save_update_denies(denied - {device_id})
             return self.status(details=True)
 
     def _schedule(self, run, seconds, reason):
