@@ -239,6 +239,32 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(m.status()["history"][0]["job"], job["job"])
         self.runtime.stop.assert_not_called()
 
+    def test_restore_between_final_operation_and_history_write(self):
+        # The new process can observe operation.json before the helper has
+        # published history.json, including when the latter write fails.
+        previous = [dict(job=str(i), phase="updated") for i in range(10)]
+        install.atomic(self.root / "history.json", {"items": previous})
+        job = dict(job="new", target=self.target["id"])
+        write = install.atomic
+        snapshots = []
+
+        def observe(path, value):
+            write(path, value)
+            if path.name == "operation.json":
+                self.manager._restore()
+                snapshots.append(self.manager.status())
+
+        for phase in ("updated", "rolled_back"):
+            with self.subTest(phase=phase), patch.object(install, "atomic", side_effect=observe):
+                install.record(self.root, job, phase, "done")
+                self.manager._restore()
+                after = self.manager.status()
+                self.assertEqual(snapshots[-1]["history"], after["history"])
+                self.assertEqual(after["history"][0], after["job"])
+                self.assertEqual(after["history"][0]["phase"], phase)
+                self.assertEqual([item["job"] for item in after["history"]],
+                                 ["new"] + [str(i) for i in range(9)])
+
     def test_download_only_is_reusable_without_handoff(self):
         m = self.manager
         m.command("download", self.body)

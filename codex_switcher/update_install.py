@@ -54,9 +54,14 @@ def read(path, default=None):
         return default
 
 
-def history(root):
+def history(root, *, latest=None):
     items = read(root / "history.json", {}).get("items")
-    return [row for row in items if isinstance(row, dict) and row.get("job")][:10] if isinstance(items, list) else []
+    rows = [row for row in items if isinstance(row, dict) and row.get("job")] if isinstance(items, list) else []
+    # The helper publishes the final operation before the best-effort history
+    # write. A newly started process must see that result even in between.
+    if latest and latest.get("job") and latest.get("phase") in FINAL:
+        rows = [latest] + [row for row in rows if row["job"] != latest["job"]]
+    return rows[:10]
 
 
 def record(root, job, phase, message):
@@ -64,8 +69,7 @@ def record(root, job, phase, message):
     atomic(root / "operation.json", result)
     if phase in FINAL:
         try:
-            atomic(root / "history.json", {"items": [result] +
-                   [i for i in history(root) if i.get("job") != job["job"]][:9]})
+            atomic(root / "history.json", {"items": history(root, latest=result)})
         except OSError:
             pass  # A durable successful handoff must not be rolled back for an audit write.
     return result

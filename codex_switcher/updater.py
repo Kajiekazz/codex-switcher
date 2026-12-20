@@ -103,7 +103,7 @@ class UpdateManager:
             if op.get("phase") in ("rolled_back", "failed", "updated"):
                 self._phase = op["phase"]
                 self._message = op.get("message", "")
-        self._history = install.history(self.root)
+        self._history = install.history(self.root, latest=op)
 
     def _save(self):
         install.atomic(self.root / "preferences.json", self._prefs)
