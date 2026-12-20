@@ -289,14 +289,18 @@ Invoke-RestMethod 'http://127.0.0.1:8787/api/quota?force=1'
 | GET | `/api/desktop/processes` | `background=1`、`force=1`（可选） | 桌面端、app-server、独立 CLI 等相关进程；支持后台快照 |
 | POST | `/api/desktop/restart` | `{"confirm":true}` | 需确认；强制请求重启桌面端，独立于自动重启配置 |
 | GET | `/api/sms/status` | 可选 `?balance=1` | 平台、余额、号码、最近短信与事件；`balance=1` 强制刷新余额 |
+| GET | `/api/sms/manual` | 仅限本机管理页 | 手动订单、当前状态、剩余秒数和 `revision`。只读内存，不向平台取号或查余额 |
+| POST | `/api/sms/manual` | `{"action":"acquire","revision":"上次读取的值","confirm":true}` | `acquire` 取一个号码、`release` 申请释放当前号码、`clear` 清除已结束的订单 |
 | POST | `/api/sms/test` | `{"confirm":true}` | 需确认；取号后安排释放，暂时占用平台额度 |
-| POST | `/api/sms/cancel` | `{"confirm":true,"activation_id":"activation-id"}` | 需确认；释放指定号码，省略 ID 时处理当前全部号码 |
+| POST | `/api/sms/cancel` | `{"confirm":true,"activation_id":"activation-id"}` | 仅处理登录和测试占用的号码，省略 ID 时处理两类全部号码 |
 | GET | `/api/extension/status` | — | 扩展版本、派生 ID、Chrome 路径、配置目录检测结果 |
 | POST | `/api/extension/install` | `{"target":"path","copy":true}` | 无需确认；默认复制扩展路径，`target:"url"` 复制扩展管理页地址 |
 
 桌面展示接口不带 `background` 时保持实时查询。带 `background=1` 时共用 15 秒快照，并返回顶层 `pending`、`fetched_at`、`cache_age_seconds` 和 `refresh_error`；首次检测期间 `desktop` 或 `processes`/`counts` 为 `null`，表示尚未确认。刷新失败保留上次成功值；`force=1` 请求新检测，合并正在执行的探测。此缓存仅用于展示，切号、启动、关闭及重启的判断仍使用实时结果。
 
-桌面端重启只处理 `ChatGPT` 进程树，不关闭独立终端中的 Codex CLI。短信接口成功表示已安排释放，退款结果及等待时间取决于平台。扩展安装接口不启动浏览器，也不执行静默安装；`copy:false` 可只获取信息。
+手动取号仅在本机同源页面开放。读写均需 `X-Switcher-Sms: dashboard`，写入还需同源 `Origin` 和 JSON 请求体。一个 Switcher 实例同时保留一笔手动订单。状态或配置已变化时返回 HTTP 409，请重新读取并核对订单，勿自动重复下单。短信和号码不写入历史记录，订单结束后 5 分钟清除。
+
+桌面端重启只处理 `ChatGPT` 进程树，不关闭独立终端中的 Codex CLI。号码释放和退款结果以平台记录为准。扩展安装接口不启动浏览器，也不执行静默安装；`copy:false` 可只获取信息。
 
 ## 常见错误
 

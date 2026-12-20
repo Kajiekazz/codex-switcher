@@ -585,9 +585,9 @@ class RemoteApiTests(unittest.TestCase):
     def test_local_secrets_and_control_plane_remain_local(self):
         self.open()
         self.pair()
-        for path in ["/api/remote/details", "/api/remote/status", "/api/sms/status", "/api/config"]:
+        for path in ["/api/remote/details", "/api/remote/status", "/api/sms/status", "/api/sms/manual", "/api/config"]:
             self.assertEqual(self.call(path)[0], 403)
-        for path in ["/api/accounts/credentials", "/api/app/exit", "/api/remote/approve",
+        for path in ["/api/accounts/credentials", "/api/app/exit", "/api/remote/approve", "/api/sms/manual",
                      "/api/remote/start", "/api/setup/import", "/api/accounts/totp/import",
                      "/api/accounts/totp/setup", "/api/login/code", "/api/login/manual"]:
             self.assertEqual(self.call(path, {"confirm": True})[0], 403)

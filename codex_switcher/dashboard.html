@@ -725,6 +725,30 @@
   .feed { padding: 11px 0; font-size: 12px; }
   .feed + .feed, .activity + .activity { border-top: 1px solid var(--border); }
   time { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted-fg); font-size: 11px; }
+  #manualSms { margin-top: 14px; }
+  .manual-sms-row, .manual-sms-title, .manual-sms-actions, .manual-sms-field {
+    display: flex; align-items: center; gap: 10px;
+  }
+  .manual-sms-row { justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; }
+  .manual-sms-info { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+  .manual-sms-title { flex-wrap: wrap; gap: 7px; }
+  .manual-sms-title h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .manual-sms-title .pill { font-variant-numeric: tabular-nums; }
+  #manualSmsInfo { margin-top: 4px; }
+  .manual-sms-actions { flex-shrink: 0; gap: 14px; }
+  .manual-sms-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  .manual-sms-field { padding: 10px 12px; border-radius: 14px; background: var(--hollow); }
+  .manual-sms-field strong { flex: 1; font-size: 16px; letter-spacing: .015em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; user-select: all; }
+  .manual-sms-field .hint, .manual-sms-field button { flex: none; }
+  #manualSmsCode { color: var(--good); letter-spacing: .09em; }
+  #manualSmsCode:empty::before { content: "等待短信…"; font-size: 12px; font-weight: 400; color: var(--muted-fg); letter-spacing: normal; }
+  #manualSms .msg:empty { display: none; }
+  @media (max-width: 720px) {
+    .manual-sms-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+    .manual-sms-field { padding: 9px 10px; gap: 8px; }
+    .manual-sms-field strong { font-size: 14px; }
+    .manual-sms-actions { margin-left: auto; }
+  }
   .workspace-health, .info-fold, #desktopSettings { margin-top: 14px; }
   .health-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
   .health { padding: 10px 13px; border-radius: 14px; display: grid; gap: 5px; background: var(--hollow); font-size: 13px; }
@@ -1460,6 +1484,33 @@
         <div id="recentActivity"></div>
       </section>
     </div>
+    <section class="card" id="manualSms" aria-labelledby="manualSmsTitle" hidden>
+      <div class="manual-sms-row">
+        <div class="manual-sms-info">
+          <div class="manual-sms-title">
+            <svg class="icon-svg" aria-hidden="true" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>
+            <h2 id="manualSmsTitle">手动取号</h2><span id="manualSmsStatus" class="pill" hidden></span>
+          </div>
+          <div id="manualSmsInfo" class="hint"></div>
+        </div>
+        <div class="manual-sms-actions">
+          <button type="button" class="text-link" id="manualSmsSettings">接码设置</button>
+          <button type="button" class="btn primary" id="manualSmsAction" disabled>获取号码</button>
+        </div>
+      </div>
+      <div id="manualSmsFields" class="manual-sms-fields" hidden>
+        <div class="manual-sms-field">
+          <span class="hint">手机号</span><strong id="manualSmsPhone" dir="ltr"></strong>
+          <button class="btn small ghost" type="button" id="manualSmsCopyPhone" aria-label="复制手机号">复制</button>
+        </div>
+        <div class="manual-sms-field">
+          <span class="hint">验证码</span><strong id="manualSmsCode" dir="ltr"></strong>
+          <button class="btn small ghost" type="button" id="manualSmsCopyCode" aria-label="复制验证码" hidden>复制</button>
+        </div>
+      </div>
+      <div id="manualSmsNote" role="status" class="msg"></div>
+      <div id="manualSmsAlert" role="status" class="msg bad"></div>
+    </section>
     <section class="card workspace-health">
       <div class="card-head"><h2>工作区状态</h2><span class="sub" id="healthCount"></span></div>
       <div class="health-grid" id="workspaceHealth"></div>
@@ -1685,11 +1736,11 @@
       <h2>接码 <span class="sub" id="smsProvider"></span></h2>
       <div class="row-actions">
         <span id="smsBalance" class="pill">余额 …</span>
-        <button id="smsTestBtn" class="btn small ghost" type="button" title="取一个号并立即释放退款">取号测试</button>
-        <button id="smsCancelBtn" class="btn small" type="button" title="释放当前占用中的号码并退款">释放号码</button>
+        <button id="smsTestBtn" class="btn small ghost" type="button" title="取一个号后立即申请释放">取号测试</button>
+        <button id="smsCancelBtn" class="btn small" type="button" title="申请释放登录和测试占用的号码">释放号码</button>
       </div>
     </div>
-    <p class="hint">登录需要手机验证时会自动取号、自动读验证码；这里显示平台状态。验证码和号码在本地完整显示，方便排查。</p>
+    <p class="hint">这里显示登录和测试使用的号码。手动取号请前往「概览」，在对应订单中查看短信或申请释放。</p>
     <div class="kv" id="smsInfo"></div>
     <div class="list" id="smsActiveList"></div>
     <div class="hint" id="smsLastCode" style="margin-top:6px">最近验证码：—</div>
@@ -6316,6 +6367,124 @@
     }
   }
 
+  const manualSms = { order: null, busy: false, path: "/api/sms/manual", headers: { "X-Switcher-Sms": "dashboard" } };
+
+  function manualSmsVisible() {
+    return location.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
+      && !document.hidden && !$("#overview").hidden;
+  }
+
+  function manualSmsSummary(order) {
+    const name = { grizzly: "GrizzlySMS", smsbower: "SMSBower", l: "本地平台 L", h: "本地平台 H" }[order.provider];
+    if (!order.configured) return "先在短信验证设置中选择平台并填写凭据。";
+    const price = order.provider === "h" ? (order.reusable ? "复用号码" : "新号码") :
+      (order.max_price ? "最高价 " + order.max_price : "不限价");
+    return [name, "服务 " + order.service, order.country && "国家 ID " + order.country, price].filter(Boolean).join(" · ");
+  }
+
+  function renderManualSms(order) {
+    const { state, phone, code, remaining } = order;
+    const pending = ["acquiring", "waiting", "releasing", "finishing"].includes(state);
+    const timer = remaining ? " · " + remaining + " 秒" : "";
+    const statuses = {
+      acquiring: ["正在取号", "info"], waiting: ["等待短信" + timer, "info"],
+      releasing: [remaining ? remaining + " 秒后申请释放" : "正在释放", "warn"],
+      finishing: ["已收码", "ok"], received: ["已收码", "ok"],
+      released: ["订单结束", ""], failed: ["需核对", "warn"],
+    };
+    const status = $("#manualSmsStatus"), action = $("#manualSmsAction");
+    manualSms.order = order;
+    $("#manualSms").hidden = false;
+    $("#manualSms").dataset.state = state;
+    $("#manualSmsInfo").textContent = manualSmsSummary(order);
+    status.hidden = !statuses[state];
+    status.className = "pill " + (statuses[state]?.[1] || "");
+    status.textContent = statuses[state]?.[0] || "";
+    $("#manualSmsSettings").hidden = !order.configured || pending;
+    action.disabled = manualSms.busy || (pending && state !== "waiting");
+    action.className = "btn " + (state === "idle" ? "primary" : "ghost");
+    action.textContent = ({
+      idle: order.configured ? "获取号码" : "配置接码", acquiring: "取号中…", waiting: "释放号码",
+      releasing: "释放中…", finishing: "完成中…", received: "清除结果", failed: "清除提示", released: "知道了",
+    })[state];
+    $("#manualSmsFields").hidden = !phone || state === "releasing";
+    $("#manualSmsPhone").textContent = phone ? "+" + phone : "";
+    $("#manualSmsCode").textContent = code || "";
+    $("#manualSmsCopyCode").hidden = !code;
+    const note = state === "received" ? "号码和验证码将在 " + Math.ceil(remaining / 60) + " 分钟内清除。" :
+      state === "waiting" ? "超时后自动申请释放。等待期间可以关闭网页，请保持 Switcher 运行。" :
+      state === "releasing" && remaining ? "平台限制了最早释放时间，请保持 Switcher 运行。" : "";
+    moduleNotice("#manualSmsNote", order.message || note, state === "failed");
+    scheduleViewPoll("manualSms", pending, refreshManualSms);
+  }
+
+  function hideManualSms() {
+    scheduleViewPoll("manualSms", false);
+    manualSms.order = null;
+    $("#manualSms").hidden = true;
+    $("#manualSmsPhone").textContent = $("#manualSmsCode").textContent = "";
+    $("#manualSmsAlert").textContent = "";
+  }
+
+  function refreshManualSms() {
+    if (!manualSmsVisible() || manualSms.busy) return;
+    return refreshView("manualSms", async valid => {
+      try {
+        const order = await api(manualSms.path, { headers: manualSms.headers });
+        if (!valid() || !manualSmsVisible() || manualSms.busy) return;
+        if (!order.revision) throw new Error();
+        renderManualSms(order);
+      } catch (_) {
+        if (!valid() || !manualSmsVisible()) return;
+        hideManualSms();
+        $("#manualSms").hidden = false;
+        $("#manualSms").dataset.state = "offline";
+        $("#manualSmsFields").hidden = $("#manualSmsStatus").hidden = true;
+        $("#manualSmsInfo").textContent = "暂时无法读取订单，请刷新后再试。";
+        $("#manualSmsAction").disabled = true;
+        $("#manualSmsAction").textContent = "等待同步";
+        $("#manualSmsNote").textContent = "";
+      }
+    });
+  }
+
+  async function changeManualSms() {
+    const order = manualSms.order;
+    if (!order || manualSms.busy) return;
+    if (!order.configured) return openSettings("sms");
+    const action = order.state === "idle" ? "acquire" : order.state === "waiting" ? "release" : "clear";
+    if (action === "acquire" && !window.confirm("确认获取 1 个号码？\n" + manualSmsSummary(order) +
+        "\n取号会占用平台余额，可能产生费用。")) return;
+    if (action === "release" && !window.confirm("停止等待短信并申请释放本单号码？扣费以接码平台记录为准。")) return;
+    manualSms.busy = true;
+    $("#manualSmsAction").disabled = true;
+    $("#manualSmsAlert").textContent = "";
+    scheduleViewPoll("manualSms", false);
+    try {
+      const next = await api(manualSms.path, { method: "POST", headers: manualSms.headers, timeoutMs: 10000,
+        body: JSON.stringify({ action, revision: order.revision, confirm: true }) });
+      manualSms.busy = false;
+      if (manualSmsVisible()) renderManualSms(next);
+    } catch (error) {
+      manualSms.busy = false;
+      if (!manualSmsVisible()) return;
+      $("#manualSmsAlert").textContent = error.data?.message || "操作结果尚未确认，请先核对当前订单。";
+      refreshManualSms();
+    }
+  }
+
+  async function copyManualSms(field) {
+    const button = $("#manualSmsCopy" + field), value = $("#manualSms" + field).textContent;
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      button.textContent = "已复制";
+      setTimeout(() => { button.textContent = "复制"; }, 1600);
+    } catch (_) {
+      $("#manualSmsAlert").textContent = "浏览器未允许复制，请选中内容手动复制。";
+    }
+  }
+
   function renderSms() {
     const data = smsState || {};
     const providerNode = $("#smsProvider");
@@ -6425,7 +6594,7 @@
   }
 
   async function smsTest() {
-    if (!window.confirm("取一个号做测试？\n\n会占用平台余额，获取后立即释放退款（Grizzly 需等约 2 分钟）。")) return;
+    if (!window.confirm("取一个号做测试？\n\n取号后会申请释放，扣费以平台记录为准。Grizzly 需等约 2 分钟。")) return;
     const msg = $("#smsMsg");
     try {
       const data = await api("/api/sms/test", {
@@ -6448,7 +6617,7 @@
   }
 
   async function cancelSms(activationId) {
-    if (!window.confirm("释放号码 " + (activationId || "") + "？\n\n会退款（Grizzly 取号 2 分钟内不能取消，会自动延后）。")) return;
+    if (!window.confirm("释放号码 " + (activationId || "") + "？\n\n扣费以平台记录为准。Grizzly 取号后约 2 分钟才能申请释放。")) return;
     const msg = $("#smsMsg");
     try {
       const data = await api("/api/sms/cancel", {
@@ -6494,7 +6663,8 @@
         if (!document.hidden) return refreshAutoSwitch(snapshot);
       }), refreshQuota(), refreshPoolQuotas(),
       due("accounts", profileInterval, refreshAccounts), due("snapshots", profileInterval, refreshSnapshots),
-      refreshTrend(), (!$("#sms").hidden || (smsState.activations || []).length) &&
+      refreshTrend(), !$("#overview").hidden && due("manualSms", 5000, refreshManualSms),
+      (!$("#sms").hidden || (smsState.activations || []).length) &&
         due("sms", (smsState.activations || []).length ? 5000 : 60000, refreshSms),
       due("goals", hasGoalWork() ? 5000 : 15000, () => refreshGoals({ force: !poll })),
     ]);
@@ -6885,10 +7055,10 @@
     }
   }
 
-  function openSettings() {
+  function openSettings(tab) {
     if ($("#settingsModal").classList.contains("open")) return;
     settingsFocus = document.activeElement;
-    settingsTab = "common";
+    settingsTab = tab === "sms" ? "sms" : "common";
     $("#settingsQuery").value = "";
     $("#settingsModal").classList.add("open");
     $("#settingsModal").setAttribute("aria-hidden", "false");
@@ -9278,7 +9448,9 @@
       renderResumeQueue();
       deskLoad();
     } else if (next !== "resumeQueue") stopDeskPoll();
+    if (next !== "overview") hideManualSms();
     if (next === "overview") {
+      refreshManualSms();
       refreshTrend();
       if ($("#systemDetails").open) refreshDesktop();
     } else if (next === "extension") refreshExtension();
@@ -10329,6 +10501,11 @@
     poolView.order = event.target.value;
     renderAccounts(lastAccounts);
   });
+  $("#manualSmsSettings").addEventListener("click", () => openSettings("sms"));
+  $("#manualSmsAction").addEventListener("click", changeManualSms);
+  $("#manualSmsCopyPhone").addEventListener("click", () => copyManualSms("Phone"));
+  $("#manualSmsCopyCode").addEventListener("click", () => copyManualSms("Code"));
+  document.addEventListener("visibilitychange", () => { if (document.hidden) hideManualSms(); });
   $("#smsTestBtn").addEventListener("click", smsTest);
   $("#smsCancelBtn").addEventListener("click", () => cancelSms(""));
   $("#modalClose").addEventListener("click", closeAccountModal);

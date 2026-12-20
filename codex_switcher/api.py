@@ -407,7 +407,7 @@ def make_handler(
         def do_OPTIONS(self):  # noqa: N802
             self.send_response(204)
             path = self.path.split("?", 1)[0]
-            if (path != ACCOUNT_CREDENTIALS_PATH and not path.startswith(ACCOUNT_TRASH_PATH)
+            if (path not in (ACCOUNT_CREDENTIALS_PATH, "/api/sms/manual") and not path.startswith(ACCOUNT_TRASH_PATH)
                     and not path.startswith(("/api/remote/", "/api/tasks/", "/api/updates/"))):
                 _cors_headers(self)
             self.send_header("Content-Length", "0")
@@ -447,6 +447,33 @@ def make_handler(
                     remaining -= len(chunk)
             except (OSError, ValueError):
                 pass
+
+        def _manual_sms(self):
+            write = self.command == "POST"
+            if (getattr(self, "remote_request", False) is True
+                    or not self._local_dashboard(require_origin=write)
+                    or self.headers.get("X-Switcher-Sms") != "dashboard"
+                    or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")):
+                return self._reject_unread(403, "dashboard_required")
+            if not write:
+                return _send_json(self, 200, self.server.manual_sms.snapshot(), cors=False)
+            if self.headers.get_content_type() != "application/json":
+                return self._reject_unread(415, "json_required")
+            try:
+                if (self.headers.get("Transfer-Encoding") or len(self.headers.get_all("Content-Length", [])) != 1
+                        or not 0 < int(self.headers["Content-Length"]) <= 1024):
+                    return self._reject_unread(400, "invalid_request")
+                body = _read_json(self, limit=1024)
+                if body.get("confirm") is not True:
+                    return _send_json(self, 400, {"ok": False, "error": "confirmation_required"}, cors=False)
+                if set(body) != {"action", "revision", "confirm"} or body["action"] not in ("acquire", "release", "clear"):
+                    raise ValueError
+                result = self.server.manual_sms.change(body["action"], body["revision"])
+            except ValueError:
+                return _send_json(self, 400, {"ok": False, "error": "invalid_request"}, cors=False)
+            except sms.SmsError as exc:
+                return _send_json(self, 409, {"ok": False, "error": exc.code, "message": exc.message}, cors=False)
+            return _send_json(self, 200, result, cors=False)
 
         def _task(self, path, query=None):
             def send(status, data):
@@ -689,6 +716,8 @@ def make_handler(
             try:
                 if path.startswith("/api/updates/"):
                     return self._update(path)
+                if path == "/api/sms/manual":
+                    return self._manual_sms()
                 if path.startswith("/api/remote/"):
                     return self._remote(path)
                 if path.startswith("/api/tasks/"):
@@ -1089,6 +1118,8 @@ def make_handler(
 
         def _post(self, path):
             try:
+                if path == "/api/sms/manual":
+                    return self._manual_sms()
                 if path.startswith("/api/remote/"):
                     return self._remote(path)
                 if path.startswith("/api/tasks/"):
@@ -1821,7 +1852,7 @@ def make_handler(
                             {"ok": False, "error": exc.code, "message": exc.message},
                         )
                         return
-                    # Try to hand it back right away so a test costs nothing.
+                    # Request release immediately. Billing is decided by the provider.
                     sms.cancel(activation_id)
                     _send_json(
                         self,
@@ -1831,7 +1862,7 @@ def make_handler(
                             "activation_id": activation_id,
                             "phone": phone,
                             "cancel_scheduled": True,
-                            "message": "号码已获取，正在释放退款"
+                            "message": "号码已获取，已安排释放，扣费以平台记录为准"
                             + (
                                 "（Grizzly 需等约 2 分钟）"
                                 if sms.provider() == "grizzly"
@@ -1864,11 +1895,9 @@ def make_handler(
                         )
                         return
                     activation_id = str(body.get("activation_id") or "").strip()
-                    targets = (
-                        [activation_id]
-                        if activation_id
-                        else [item["activation_id"] for item in sms.activations()]
-                    )
+                    # This legacy endpoint owns login and test numbers only.
+                    targets = [item["activation_id"] for item in sms.activations()
+                               if not activation_id or item["activation_id"] == activation_id]
                     if not targets:
                         _send_json(
                             self,
@@ -1888,7 +1917,7 @@ def make_handler(
                         {
                             "ok": True,
                             "cancelled": targets,
-                            "message": "已安排释放退款",
+                            "message": "已安排释放，扣费以平台记录为准",
                         },
                     )
                     return
@@ -2348,6 +2377,7 @@ def create_server(
         onboarding=onboarding,
         app_runtime=app_runtime,
     )
+    from .manual_sms import ManualSms
     remote_access = RemoteAccess(handler)
 
     class QuotaHTTPServer(ThreadingHTTPServer):
@@ -2366,6 +2396,7 @@ def create_server(
             super().server_bind()
 
         def server_close(self):
+            self.manual_sms.close()
             handler.updates.close()
             remote_access.close()
             handler.desktop_display_cache.close()
@@ -2405,6 +2436,7 @@ def create_server(
     server.goal_resume = goal_resume  # type: ignore[attr-defined]
     server.remote_access = remote_access  # type: ignore[attr-defined]
     server.updates = handler.updates
+    server.manual_sms = ManualSms(server.updates.guard)
     return server
 
 

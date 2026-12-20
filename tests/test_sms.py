@@ -2,6 +2,8 @@ import json
 import os
 import tempfile
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,6 +11,8 @@ from unittest import mock
 from urllib.parse import parse_qs, urlparse
 
 from codex_switcher import config, settings, sms
+from codex_switcher.manual_sms import ManualSms
+from codex_switcher.update_guard import ActivityGate
 from codex_switcher.login import (
     LoginError,
     LoginSession,
@@ -431,6 +435,156 @@ class SmsProviderTest(unittest.TestCase):
             self.assertEqual(activation_id, "777")
             self.assertEqual(phone, "447700900123")
             self.assertEqual(sms.wait_for_code(activation_id, timeout=3), "123456")
+
+    def manual_order(self, name="grizzly"):
+        os.environ["CODEX_SWITCHER_SMS_PROVIDER"] = name
+        self.gate = ActivityGate()
+        manager = ManualSms(self.gate)
+        self.addCleanup(manager.close)
+        return manager
+
+    def wait_state(self, manager, state, timeout=3):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            result = manager.snapshot()
+            if result["state"] == state:
+                return result
+            time.sleep(0.01)
+        self.fail(f"expected {state}, got {manager.snapshot()['state']}")
+
+    def test_manual_order_is_private_and_cleared_without_rebuying(self):
+        prior = sms.last_code(), sms.activations(), sms.recent_events()
+        for name, expected in [("grizzly", "123456"), ("smsbower", "123456"), ("l", "654321"), ("h", "654321")]:
+            with self.subTest(name=name):
+                manager = self.manual_order(name)
+                FakeProviderHandler.state.clear()
+                idle = manager.snapshot()
+                self.assertEqual(manager.snapshot(), idle)
+                self.assertFalse(FakeProviderHandler.state.get("calls"))
+                self.assertTrue(idle["configured"])
+                manager.change("acquire", idle["revision"])
+                receipt = self.wait_state(manager, "received")
+                self.assertEqual(receipt["phone"], "447700900123")
+                self.assertEqual(receipt["code"], expected)
+                self.assertNotIn("activation_id", receipt)
+                self.assertNotIn("key", json.dumps(receipt))
+                self.assertNotIn("admin-token", json.dumps(receipt))
+                self.assertEqual(manager.snapshot()["code"], expected)
+                if name in ("grizzly", "smsbower"):
+                    calls = [call[2] for call in FakeProviderHandler.state["calls"]]
+                    self.assertEqual([c["action"] for c in calls], ["getNumber", "getStatus", "setStatus"])
+                    self.assertEqual(calls[-1]["status"], "6")
+                cleared = manager.change("clear", receipt["revision"])
+                self.assertEqual((cleared["state"], cleared["phone"], cleared["code"]), ("idle", "", ""))
+                with self.assertRaises(sms.SmsError):
+                    manager.change("acquire", idle["revision"])
+        self.assertEqual((sms.last_code(), sms.recent_events()), (prior[0], prior[2]))
+        self.assertEqual([o["activation_id"] for o in sms.activations()], [o["activation_id"] for o in prior[1]])
+
+    def test_manual_release_is_single_and_bound_to_original_provider(self):
+        manager = self.manual_order()
+        FakeProviderHandler.state["get_status"] = "STATUS_WAIT_CODE"
+        revision = manager.snapshot()["revision"]
+
+        def buy(_):
+            try:
+                return manager.change("acquire", revision)["state"]
+            except sms.SmsError as exc:
+                return exc.code
+
+        with ThreadPoolExecutor(4) as pool:
+            states = list(pool.map(buy, range(4)))
+        self.assertEqual(states.count("acquiring"), 1)
+        self.assertEqual(states.count("stale_order"), 3)
+        waiting = self.wait_state(manager, "waiting")
+        self.assertIn("手动取号", self.gate.block())
+        os.environ["CODEX_SWITCHER_SMS_PROVIDER"] = "l"
+        os.environ["CODEX_SWITCHER_SMS_API_KEY"] = "different-key"
+        self.assertEqual(manager.snapshot()["provider"], "grizzly")
+        manager.change("release", waiting["revision"])
+        with self.assertRaises(sms.SmsError):
+            manager.change("release", waiting["revision"])
+        done = self.wait_state(manager, "released")
+        self.assertEqual(done["phone"], "")
+        calls = FakeProviderHandler.state["calls"]
+        self.assertEqual(sum(call[2].get("action") == "getNumber" for call in calls), 1)
+        self.assertEqual(calls[-1][2], {"api_key": "test-key", "action": "setStatus", "status": "8", "id": "777"})
+        self.assertEqual(manager.change("clear", done["revision"])["provider"], "l")
+
+    def test_manual_rejects_old_price_and_missing_key_before_charging(self):
+        manager = self.manual_order()
+        idle = manager.snapshot()
+        os.environ["CODEX_SWITCHER_SMS_MAX_PRICE"] = "1.23"
+        with self.assertRaises(sms.SmsError) as stale:
+            manager.change("acquire", idle["revision"])
+        self.assertEqual(stale.exception.code, "stale_order")
+        os.environ["CODEX_SWITCHER_SMS_API_KEY"] = ""
+        idle = manager.snapshot()
+        self.assertFalse(idle["configured"])
+        with self.assertRaises(sms.SmsError):
+            manager.change("acquire", idle["revision"])
+        self.assertFalse(FakeProviderHandler.state.get("calls"))
+
+    def test_manual_retry_after_read_error_only_polls_the_original_order(self):
+        manager = self.manual_order()
+        with mock.patch.object(sms.SmsClient, "poll", side_effect=[OSError("secret"), "001234"]) as poll, \
+                mock.patch.object(config, "sms_poll_interval", return_value=0.1):
+            manager.change("acquire", manager.snapshot()["revision"])
+            result = self.wait_state(manager, "received")
+            self.assertEqual(result["code"], "001234")
+            self.assertEqual(result["message"], "")
+            self.assertEqual(poll.call_args_list, [mock.call("777"), mock.call("777")])
+            self.assertEqual([c[2]["action"] for c in FakeProviderHandler.state["calls"]], ["getNumber", "setStatus"])
+
+    def test_manual_code_arriving_during_release_is_preserved(self):
+        manager = self.manual_order()
+        started, resume = threading.Event(), threading.Event()
+
+        def pending(order):
+            started.set()
+            resume.wait(timeout=2)
+            return "000123"
+
+        with mock.patch.object(sms.SmsClient, "poll", side_effect=pending):
+            manager.change("acquire", manager.snapshot()["revision"])
+            self.assertTrue(started.wait(2))
+            manager.change("release", manager.snapshot()["revision"])
+            resume.set()
+            result = self.wait_state(manager, "received")
+            self.assertEqual(result["code"], "000123")
+            self.assertEqual([c[2]["status"] for c in FakeProviderHandler.state["calls"] if "status" in c[2]], ["6"])
+
+    def test_manual_timeout_honours_grizzly_delay_and_expires_result(self):
+        manager = self.manual_order()
+        FakeProviderHandler.state["get_status"] = "STATUS_WAIT_CODE"
+        with mock.patch.object(config, "sms_code_wait", return_value=0.05), \
+                mock.patch.object(sms, "MIN_CANCEL_DELAY", 0.25), \
+                mock.patch("codex_switcher.manual_sms.RESULT_SECONDS", 0.2):
+            manager.change("acquire", manager.snapshot()["revision"])
+            pending = self.wait_state(manager, "releasing")
+            self.assertGreater(pending["remaining"], 0)
+            self.assertFalse(any(c[2].get("status") for c in FakeProviderHandler.state["calls"]))
+            result = self.wait_state(manager, "released")
+            self.assertIn("超时", result["message"])
+            self.assertEqual(FakeProviderHandler.state["calls"][-1][2]["status"], "8")
+            self.wait_state(manager, "idle")
+
+    def test_manual_unknown_purchase_and_release_errors_are_redacted(self):
+        manager = self.manual_order()
+        with mock.patch.object(sms.SmsClient, "take", side_effect=TimeoutError("PRIVATE-SECRET")) as buy:
+            manager.change("acquire", manager.snapshot()["revision"])
+            result = self.wait_state(manager, "failed")
+            self.assertIn("核对订单", result["message"])
+            self.assertNotIn("PRIVATE", json.dumps(result))
+            buy.assert_called_once()
+        idle = manager.change("clear", result["revision"])
+        FakeProviderHandler.state["get_status"] = "STATUS_WAIT_CODE"
+        with mock.patch.object(sms.SmsClient, "release", side_effect=ValueError("PRIVATE-SECRET")):
+            manager.change("acquire", idle["revision"])
+            manager.change("release", self.wait_state(manager, "waiting")["revision"])
+            error = self.wait_state(manager, "failed")
+            self.assertIn("未确认", error["message"])
+            self.assertNotIn("PRIVATE", json.dumps(error))
 
     def test_public_config_hides_secrets(self):
         with mock.patch.dict(

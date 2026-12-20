@@ -423,6 +423,38 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(body["last_code"]["code"], "123456")
         self.assertEqual(len(body["events"]), 1)
 
+    def test_manual_sms_requires_local_dashboard_and_current_confirmation(self):
+        path = "/api/sms/manual"
+        headers = {"X-Switcher-Sms": "dashboard", "Origin": self.base}
+        client = sms.SmsClient("grizzly", "https://example.invalid", "fake-secret", "dr", "10", "1")
+        with mock.patch.object(sms.SmsClient, "current", return_value=client), \
+                mock.patch.object(sms.SmsClient, "take", side_effect=sms.SmsNoNumbers()) as take:
+            for unsafe in [{}, {**headers, "Origin": "https://example.invalid"}, {**headers, "Sec-Fetch-Site": "cross-site"}]:
+                status, response, _ = self.request("GET", path, headers=unsafe)
+                self.assertEqual(status, 403)
+                self.assertNotIn("Access-Control-Allow-Origin", response)
+            status, response, idle = self.request("GET", path, headers=headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(response["Cache-Control"], "no-store")
+            self.assertNotIn("Access-Control-Allow-Origin", response)
+            self.assertNotIn("fake-secret", json.dumps(idle))
+            data = {"action": "acquire", "revision": idle["revision"], "confirm": True}
+            for unsafe in [{}, {"X-Switcher-Sms": "dashboard"}, {**headers, "Origin": "null"}]:
+                self.assertEqual(self.request("POST", path, data, headers=unsafe)[0], 403)
+            self.assertEqual(self.request("POST", path, {**data, "confirm": False}, headers=headers)[0], 400)
+            self.assertEqual(self.request("POST", path, {**data, "activation_id": "other"}, headers=headers)[0], 400)
+            self.assertEqual(self.request("POST", path, data, headers={**headers, "Content-Type": "text/plain"})[0], 415)
+            take.assert_not_called()
+            self.assertEqual(self.request("POST", path, data, headers=headers)[0], 200)
+            self.assertEqual(self.request("POST", path, data, headers=headers)[0], 409)
+            for _ in range(20):
+                result = self.request("GET", path, headers=headers)[2]
+                if result["state"] == "failed":
+                    break
+                time.sleep(0.02)
+            self.assertIn("暂无可用号码", result["message"])
+            take.assert_called_once()
+
     def test_sms_test_and_cancel_endpoints(self):
         with mock.patch.object(
             sms, "acquire_number", return_value=("777", "447700900123")
@@ -442,6 +474,10 @@ class ApiTests(unittest.TestCase):
             status, _, body = self.request("POST", "/api/sms/cancel", {"confirm": True})
             self.assertEqual(status, 200)
             self.assertEqual(body["cancelled"], ["777"])
+            cancel.reset_mock()
+            status, _, body = self.request("POST", "/api/sms/cancel", {"confirm": True, "activation_id": "other"})
+            self.assertEqual(body["cancelled"], [])
+            cancel.assert_not_called()
             status, _, body = self.request("POST", "/api/sms/cancel", {})
             self.assertEqual(status, 400)
             self.assertEqual(body["error"], "confirmation_required")

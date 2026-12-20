@@ -74,6 +74,7 @@ function harness(route = () => undefined) {
     renderTrend: value => paints.push(['trend', value]),
     renderPool() {}, renderSwitchToggles() {}, renderSwitchOrder() {},
     safeCall(fn, ...args) { return fn(...args); },
+    refreshManualSms: async () => { moduleReads.push('manualSms'); },
     refreshSms: async () => { moduleReads.push('sms'); },
     refreshGoals: async () => { moduleReads.push('goals'); }, refreshLoginModal: async () => {},
   });
@@ -460,6 +461,26 @@ test('combined dashboard status renders auto switching without a redundant poll'
   assert.equal(h.values('auto').at(-1).interval,15);
   await h.ctx.refreshAutoSwitch();
   assert.equal(h.calls.filter(r=>r.url==='/api/auto-switch/status').length,1);
+});
+
+test('manual SMS polls only on the visible overview and syncs when the page returns', async () => {
+  const h = harness();
+  const overview = h.ctx.$('#overview');
+  overview.hidden = true;
+  await h.ctx.refresh();
+  const polls = () => h.moduleReads.filter(name => name === 'manualSms').length;
+  assert.equal(polls(), 0);
+  overview.hidden = false;
+  await h.ctx.refresh();
+  assert.equal(polls(), 1);
+  h.ctx.document.hidden = true;
+  h.advance(5000);
+  await h.ctx.pollDashboard();
+  assert.equal(polls(), 1);
+  h.ctx.document.hidden = false;
+  h.ctx.dashboardVisibilityChanged();
+  await flush();
+  assert.equal(polls(), 2);
 });
 
 test('one minute of stable polling reduces profile reads without slowing quota or switch state', async () => {

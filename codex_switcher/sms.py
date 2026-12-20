@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from . import config
@@ -199,11 +200,11 @@ def _record_code(activation_id: str, code: str) -> None:
 # --------------------------------------------------------------------- grizzly
 
 
-def _grizzly(params: dict) -> str:
-    api_key = config.sms_api_key()
+def _grizzly(params: dict, client: SmsClient | None = None) -> str:
+    api_key = client.key if client else config.sms_api_key()
     if not api_key:
         raise SmsError("not_configured", "缺少 SMS_API_KEY（GrizzlySMS）")
-    text = _get(config.sms_api_base(), {"api_key": api_key, **params})
+    text = _get(client.base if client else config.sms_api_base(), {"api_key": api_key, **params})
     if text == "BAD_KEY":
         raise SmsError("bad_key", "接码 API key 无效（BAD_KEY）")
     if text == "NO_BALANCE":
@@ -222,11 +223,11 @@ def _grizzly(params: dict) -> str:
 # -------------------------------------------------------------------- smsbower
 
 
-def _smsbower(params: dict) -> str:
-    api_key = config.smsbower_api_key()
+def _smsbower(params: dict, client: SmsClient | None = None) -> str:
+    api_key = client.key if client else config.smsbower_api_key()
     if not api_key:
         raise SmsError("not_configured", "缺少 SMSBOWER_API_KEY")
-    text = _get(config.smsbower_api_base(), {"api_key": api_key, **params})
+    text = _get(client.base if client else config.smsbower_api_base(), {"api_key": api_key, **params})
     if text == "BAD_KEY":
         raise SmsError("bad_key", "SMSBower API key 无效（BAD_KEY）")
     if text in ("BAD_SERVICE", "WRONG_SERVICE"):
@@ -266,114 +267,115 @@ def _admin_post(base: str, path: str, token: str, payload: dict) -> dict:
 # ---------------------------------------------------------------- public API
 
 
-def acquire_number(
-    service: str | None = None, country: str | None = None
-) -> tuple[str, str]:
-    """Take one number. Returns ``(activation_id, phone_digits)``."""
-    name = provider()
-    if not name:
-        raise SmsError(
-            "not_configured",
-            "接码未启用，请在「设置 → 接码」中选择平台并填写所需凭据。",
-        )
-    service = service or config.sms_service()
-    country = country or config.sms_country()
+@dataclass(frozen=True, repr=False)
+class SmsClient:
+    """One provider configuration. A pending order must not follow settings changes."""
 
-    if name == "grizzly":
-        params = {"action": "getNumber", "service": service, "country": country}
-        if config.sms_max_price():
-            params["maxPrice"] = config.sms_max_price()
-        text = _grizzly(params)
-        if not text.startswith("ACCESS_NUMBER:"):
-            raise SmsError("bad_response", f"getNumber 非预期响应：{text[:120]}")
-        parts = text.split(":")
-        if len(parts) < 3:
-            raise SmsError("bad_response", f"getNumber 响应格式异常：{text[:120]}")
-        activation_id, phone = parts[1].strip(), _digits(parts[2])
-        _remember(activation_id, phone, service, country)
-        _log("取号成功 provider=grizzly")
-        return activation_id, phone
+    name: str
+    base: str
+    key: str
+    service: str
+    country: str
+    max_price: str
+    prefix: str = ""
+    use_v2: bool = False
+    reusable: bool = False
 
-    if name == "smsbower":
-        use_v2 = config.smsbower_use_v2()
-        params = {
-            "action": "getNumberV2" if use_v2 else "getNumber",
-            "service": _smsbower_service(service),
-            "country": country,
-        }
-        if config.sms_max_price():
-            params["maxPrice"] = config.sms_max_price()
-        text = _smsbower(params)
-        if use_v2:
+    @classmethod
+    def current(cls, service=None, country=None):
+        name = provider()
+        service = service or config.sms_service()
+        country = country or config.sms_country()
+        price = config.sms_max_price()
+        if name == "grizzly":
+            return cls(name, config.sms_api_base(), config.sms_api_key(), service, country, price)
+        if name == "smsbower":
+            return cls(name, config.smsbower_api_base(), config.smsbower_api_key(),
+                       _smsbower_service(service), country, price, use_v2=config.smsbower_use_v2())
+        if name == "l":
+            return cls(name, config.l_api_base(), config.l_admin_auth_code(),
+                       service, country, price, prefix=config.l_phone_prefix())
+        if name == "h":
+            return cls(name, config.h_api_base(), config.h_admin_auth_code(), service, country,
+                       "", prefix=config.h_phone_prefix(), reusable=config.h_phone_acquire_mode() != "new")
+        return cls(name, "", "", service, country, price)
+
+    def _request(self, params):
+        if self.name == "grizzly":
+            return _grizzly(params, self)
+        if self.name == "smsbower":
+            return _smsbower(params, self)
+        if not self.name:
+            raise SmsError("not_configured", "请在设置中选择接码平台并填写凭据。")
+        raise SmsError("bad_provider", "未知接码平台")
+
+    def _admin(self, action, payload):
+        return _admin_post(self.base, f"/api/admin/{self.name}/{action}", self.key, payload)
+
+    def take(self) -> tuple[str, str]:
+        params = {"projectId" if self.name == "h" else "service": self.service,
+                  "country": self.country}
+        if self.max_price:
+            params["maxPrice"] = self.max_price
+        if self.name in ("l", "h"):
+            action = "take-reusable-phone" if self.reusable else "take-phone"
+            item = self._admin(action, params).get("item") or {}
+            activation_id = str(item.get("id") or "").strip()
+            phone = _with_prefix(str(item.get("phone") or ""), self.prefix)
+        elif self.use_v2:
+            text = self._request({"action": "getNumberV2", **params})
             try:
                 data = json.loads(text)
             except ValueError:
                 data = None
-            if isinstance(data, dict):
-                activation_id = str(
-                    data.get("activationId") or data.get("id") or ""
-                ).strip()
-                phone = _digits(
-                    str(data.get("phoneNumber") or data.get("phone") or "")
-                )
-                if activation_id and phone:
-                    _remember(activation_id, phone, service, country)
-                    _log("取号成功 provider=smsbower")
-                    return activation_id, phone
-            raise SmsError("bad_response", f"getNumberV2 响应异常：{text[:120]}")
-        if not text.startswith("ACCESS_NUMBER:"):
-            raise SmsError("bad_response", f"getNumber 非预期响应：{text[:120]}")
-        parts = text.split(":", 2)
-        if len(parts) < 3:
-            raise SmsError("bad_response", f"getNumber 响应格式异常：{text[:120]}")
-        activation_id, phone = parts[1].strip(), _digits(parts[2])
-        _remember(activation_id, phone, service, country)
-        _log("取号成功 provider=smsbower")
-        return activation_id, phone
-
-    if name == "l":
-        payload = {"service": service, "country": country}
-        if config.sms_max_price():
-            payload["maxPrice"] = config.sms_max_price()
-        data = _admin_post(
-            config.l_api_base(),
-            "/api/admin/l/take-phone",
-            config.l_admin_auth_code(),
-            payload,
-        )
-        item = data.get("item") or {}
-        activation_id = str(item.get("id") or "").strip()
-        phone = _with_prefix(
-            str(item.get("phone") or ""), config.l_phone_prefix()
-        )
+            if not isinstance(data, dict):
+                raise SmsError("bad_response", "getNumberV2 响应异常")
+            activation_id = str(data.get("activationId") or data.get("id") or "").strip()
+            phone = _digits(str(data.get("phoneNumber") or data.get("phone") or ""))
+        else:
+            text = self._request({"action": "getNumber", **params})
+            parts = text.split(":")
+            if len(parts) < 3 or parts[0] != "ACCESS_NUMBER":
+                raise SmsError("bad_response", "getNumber 响应格式异常")
+            activation_id, phone = parts[1].strip(), _digits(parts[2])
         if not activation_id or not phone:
-            raise SmsError("bad_response", f"take-phone 响应缺少 id/phone：{str(data)[:160]}")
-        _remember(activation_id, phone, service, country)
-        _log("取号成功 provider=l")
+            raise SmsError("bad_response", "取号响应缺少订单号或手机号")
         return activation_id, phone
 
-    if name == "h":
-        payload = {"projectId": service, "country": country}
-        path = (
-            "/api/admin/h/take-phone"
-            if config.h_phone_acquire_mode() == "new"
-            else "/api/admin/h/take-reusable-phone"
-        )
-        data = _admin_post(
-            config.h_api_base(), path, config.h_admin_auth_code(), payload
-        )
-        item = data.get("item") or {}
-        activation_id = str(item.get("id") or "").strip()
-        phone = _with_prefix(
-            str(item.get("phone") or ""), config.h_phone_prefix()
-        )
-        if not activation_id or not phone:
-            raise SmsError("bad_response", f"take-phone 响应缺少 id/phone：{str(data)[:160]}")
-        _remember(activation_id, phone, service, country)
-        _log("取号成功 provider=h")
-        return activation_id, phone
+    def poll(self, activation_id: str) -> str:
+        if self.name in ("l", "h"):
+            data = self._admin("fetch-code", {"id": activation_id})
+            return str(data.get("code") or "").strip()
+        text = self._request({"action": "getStatus", "id": activation_id})
+        if text.startswith("STATUS_OK:"):
+            return text.split(":", 1)[1].strip().strip("'")
+        if text == "STATUS_CANCEL":
+            raise SmsError("cancelled", "激活已被取消")
+        return ""
 
-    raise SmsError("bad_provider", f"未知接码平台：{name}")
+    def status(self, activation_id: str, status: int) -> str:
+        if self.name in ("l", "h") or (self.name == "smsbower" and status == 1):
+            return ""
+        return self._request({"action": "setStatus", "status": str(status), "id": activation_id})
+
+    def release(self, activation_id: str) -> None:
+        if self.name in ("l", "h"):
+            result = self._admin("release", {"id": activation_id})
+            if result.get("ok") is False or result.get("success") is False:
+                raise SmsError("release_failed", "未确认号码已释放")
+        elif self.status(activation_id, 8) not in ("ACCESS_CANCEL", "STATUS_CANCEL", "ACCESS_READY"):
+            raise SmsError("release_failed", "未确认号码已释放")
+
+
+def acquire_number(
+    service: str | None = None, country: str | None = None
+) -> tuple[str, str]:
+    """Take and track a login/test number. Manual orders use their own client."""
+    client = SmsClient.current(service, country)
+    activation_id, phone = client.take()
+    _remember(activation_id, phone, client.service, client.country)
+    _log(f"取号成功 provider={client.name}")
+    return activation_id, phone
 
 
 def wait_for_code(
@@ -390,7 +392,7 @@ def wait_for_code(
     responsible for cancelling it. ``on_wait`` is called after each poll with
     ``(elapsed_seconds, total_timeout_seconds)``.
     """
-    name = provider()
+    client = SmsClient.current()
     total = int(timeout or config.sms_code_wait())
     interval = int(poll_interval or config.sms_poll_interval())
     started = time.time()
@@ -398,46 +400,10 @@ def wait_for_code(
     while time.time() < deadline:
         if stop_event is not None and stop_event.is_set():
             raise SmsError("cancelled", "登录已取消，停止等待短信")
-        if name == "l":
-            data = _admin_post(
-                config.l_api_base(),
-                "/api/admin/l/fetch-code",
-                config.l_admin_auth_code(),
-                {"id": activation_id},
-            )
-            code = str(data.get("code") or "").strip()
-            if code:
-                _record_code(activation_id, code)
-                return code
-        elif name == "h":
-            data = _admin_post(
-                config.h_api_base(),
-                "/api/admin/h/fetch-code",
-                config.h_admin_auth_code(),
-                {"id": activation_id},
-            )
-            code = str(data.get("code") or "").strip()
-            if code:
-                _record_code(activation_id, code)
-                return code
-        elif name == "smsbower":
-            text = _smsbower({"action": "getStatus", "id": activation_id})
-            if text.startswith("STATUS_OK:"):
-                code = text.split(":", 1)[1].strip().strip("'")
-                _record_code(activation_id, code)
-                return code
-            if text == "STATUS_CANCEL":
-                raise SmsError("cancelled", "SMSBower 激活已被取消")
-        elif name == "grizzly":
-            text = _grizzly({"action": "getStatus", "id": activation_id})
-            if text.startswith("STATUS_OK:"):
-                code = text.split(":", 1)[1].strip()
-                _record_code(activation_id, code)
-                return code
-            if text == "STATUS_CANCEL":
-                raise SmsError("cancelled", "激活已被取消")
-        else:
-            raise SmsError("bad_provider", f"未知接码平台：{name}")
+        code = client.poll(activation_id)
+        if code:
+            _record_code(activation_id, code)
+            return code
         if on_wait is not None:
             on_wait(max(0.0, time.time() - started), total)
         if stop_event is not None and hasattr(stop_event, "wait"):
@@ -449,20 +415,8 @@ def wait_for_code(
 
 
 def set_status(activation_id: str, status: int) -> None:
-    name = provider()
-    if name in ("l", "h"):
-        return
-    if name == "smsbower":
-        if int(status) == 1:
-            return
-        _smsbower(
-            {"action": "setStatus", "status": str(status), "id": activation_id}
-        )
-        return
-    if name == "grizzly":
-        _grizzly(
-            {"action": "setStatus", "status": str(status), "id": activation_id}
-        )
+    if enabled():
+        SmsClient.current().status(activation_id, status)
 
 
 def complete(activation_id: str) -> None:
@@ -478,20 +432,7 @@ def complete(activation_id: str) -> None:
 def _cancel_now(activation_id: str) -> None:
     try:
         if provider() in ("l", "h"):
-            if provider() == "l":
-                _admin_post(
-                    config.l_api_base(),
-                    "/api/admin/l/release",
-                    config.l_admin_auth_code(),
-                    {"id": activation_id},
-                )
-            else:
-                _admin_post(
-                    config.h_api_base(),
-                    "/api/admin/h/release",
-                    config.h_admin_auth_code(),
-                    {"id": activation_id},
-                )
+            SmsClient.current().release(activation_id)
         else:
             set_status(activation_id, 8)
         _log("号码释放请求已完成")
